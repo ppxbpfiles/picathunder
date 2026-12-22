@@ -591,10 +591,10 @@ static void update_title(void)
 {
     wchar_t title[512];
     if (!g_app.has_image) {
-        SetWindowTextW(g_app.hwnd, L"Picathunder");
+        SetWindowTextW(g_app.hwnd, L"PICathunder");
         return;
     }
-    _snwprintf(title, 511, L"%ls (%d/%d) [%dx%d] - Picathunder",
+    _snwprintf(title, 511, L"%ls (%d/%d) [%dx%d] - PICathunder",
         basename_w(g_app.cur_path),
         g_app.dir_index + 1,
         g_app.dir_count > 0 ? g_app.dir_count : 1,
@@ -1133,7 +1133,7 @@ static void draw_hud(HDC hdc, int cw, int ch)
                 g_app.loaded.source_info,
                 img_cache_count());
         } else {
-            wcsncpy(info, L"  Picathunder - Drop an image or press [O] to open", 511);
+            wcsncpy(info, L"  PICathunder - Drop an image or press [O] to open", 511);
         }
         info[511] = L'\0';
         DrawTextW(hdc, info, -1, &top_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -2018,13 +2018,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
 
     if (g_app.windowed_mode) {
         g_app.hwnd = CreateWindowExW(
-            0, wc.lpszClassName, L"Picathunder",
+            0, wc.lpszClassName, L"PICathunder",
             WS_OVERLAPPEDWINDOW,
             g_app.mon_rect.left + 80, g_app.mon_rect.top + 60, 1024, 720,
             NULL, NULL, hInst, NULL);
     } else {
         g_app.hwnd = CreateWindowExW(
-            0, wc.lpszClassName, L"Picathunder",
+            0, wc.lpszClassName, L"PICathunder",
             WS_POPUP,
             g_app.mon_rect.left, g_app.mon_rect.top,
             g_app.mon_rect.right - g_app.mon_rect.left,
