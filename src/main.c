@@ -29,6 +29,7 @@ enum {
     IDM_SORT_RANDOM = 2004,
     IDM_SORT_DESC   = 2005,
     IDM_THUNDER_ON  = 2010,
+    IDM_THUNDER_ONE = 2016,
     IDM_COLORS_16   = 2011,
     IDM_COLORS_32   = 2012,
     IDM_COLORS_64   = 2013,
@@ -557,14 +558,14 @@ static void reset_view_transform(void)
 
 static double calc_fit_zoom(int cw, int ch, int iw, int ih)
 {
-    double margin = g_app.windowed_mode ? 0.98 : 0.90;
+    double margin = g_app.windowed_mode ? 0.98 : 0.92;
     double zx, zy, z;
     if (cw <= 0 || ch <= 0 || iw <= 0 || ih <= 0)
         return 1.0;
     zx = ((double)cw * margin) / (double)iw;
     zy = ((double)ch * margin) / (double)ih;
     z = (zx < zy) ? zx : zy;
-    if (z > 1.0) z = 1.0; /* Picasa style: don't upscale small images beyond 100% in fit mode */
+    if (z > 32.0) z = 32.0;
     return z;
 }
 
@@ -603,15 +604,25 @@ static void update_title(void)
     SetWindowTextW(g_app.hwnd, title);
 }
 
-static void start_or_skip_thunder(void)
+static void trigger_thunder_once(void)
 {
     pic_thunder_free(&g_app.thunder);
     g_app.thunder_active = 0;
 
-    if (g_app.thunder_enabled && g_app.has_image) {
+    if (g_app.has_image) {
         if (pic_thunder_init(&g_app.thunder, &g_app.loaded, g_app.num_colors)) {
             g_app.thunder_active = 1;
         }
+    }
+}
+
+static void start_or_skip_thunder(void)
+{
+    if (g_app.thunder_enabled) {
+        trigger_thunder_once();
+    } else {
+        pic_thunder_free(&g_app.thunder);
+        g_app.thunder_active = 0;
     }
 }
 
@@ -1393,7 +1404,9 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
     AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort, L"\u4E26\u3073\u66FF\u3048 (S)");
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hm, MF_STRING | (g_app.thunder_enabled ? MF_CHECKED : 0),
-        IDM_THUNDER_ON, L"\u7A32\u59BB\u30A8\u30D5\u30A7\u30AF\u30C8 (E)");
+        IDM_THUNDER_ON, L"\u7A32\u59BB\u30A8\u30D5\u30A7\u30AF\u30C8\u5E38\u6642ON (E)");
+    AppendMenuW(hm, MF_STRING,
+        IDM_THUNDER_ONE, L"\u7A32\u59BB\u30921\u56DE\u518D\u751F (P)");
     AppendMenuW(hm, MF_POPUP, (UINT_PTR)hCol, L"\u7A32\u59BB\u306E\u6E1B\u8272\u6570");
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hm, MF_STRING, IDM_FIT_ZOOM, L"\u753B\u9762\u30D5\u30A3\u30C3\u30C8 / \u7B49\u500D (C)");
@@ -1784,6 +1797,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             InvalidateRect(hwnd, NULL, FALSE);
             break;
         case IDM_THUNDER_ON:  toggle_thunder_mode(); break;
+        case IDM_THUNDER_ONE:
+            if (g_app.has_image) {
+                trigger_thunder_once();
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            break;
         case IDM_COLORS_16:
         case IDM_COLORS_32:
         case IDM_COLORS_64:
@@ -1887,9 +1906,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         case 'P':
             if (g_app.has_image) {
-                g_app.thunder_enabled = 1;
-                start_or_skip_thunder();
-                wake_hud();
+                trigger_thunder_once();
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;

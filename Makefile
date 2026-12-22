@@ -7,7 +7,7 @@ LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lshell32 -l
 
 SRCS := src/main.c src/img_loader.c src/img_cache.c src/pic_thunder.c
 TARGET := build/picathunder.exe
-VERSION ?= v0.1.0
+VERSION ?= v0.1.1
 
 .PHONY: all clean deps dist
 
