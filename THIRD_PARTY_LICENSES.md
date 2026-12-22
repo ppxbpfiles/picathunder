@@ -1,6 +1,6 @@
 # Third-Party Licenses
 
-`picthunder` のビルド済みバイナリ（`picthunder.exe`）には、以下のライブラリが静的リンクされています。
+`Picathunder` のビルド済みバイナリ（`picathunder.exe`）には、以下のライブラリが静的リンクされています。
 
 ## libjpeg-turbo
 

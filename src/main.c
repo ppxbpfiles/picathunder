@@ -157,7 +157,7 @@ static int get_ini_path(wchar_t *out, DWORD cap)
     while (len > 0 && out[len - 1] != L'\\' && out[len - 1] != L'/')
         len--;
     if (len + 20 >= cap) return 0;
-    wcscpy(out + len, L"picthunder.ini");
+    wcscpy(out + len, L"picathunder.ini");
     return 1;
 }
 
@@ -178,19 +178,19 @@ static void load_settings(void)
     if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES)
         return;
 
-    g_app.sort_mode       = (int)GetPrivateProfileIntW(L"picthunder", L"SortMode", SORT_NAME, ini);
+    g_app.sort_mode       = (int)GetPrivateProfileIntW(L"picathunder", L"SortMode", SORT_NAME, ini);
     if (g_app.sort_mode < 0 || g_app.sort_mode > SORT_RANDOM) g_app.sort_mode = SORT_NAME;
-    g_app.sort_desc       = GetPrivateProfileIntW(L"picthunder", L"SortDesc", 0, ini) ? 1 : 0;
-    g_app.thunder_enabled = GetPrivateProfileIntW(L"picthunder", L"ThunderEffect", 0, ini) ? 1 : 0;
-    g_app.num_colors      = (int)GetPrivateProfileIntW(L"picthunder", L"ThunderColors", 32, ini);
+    g_app.sort_desc       = GetPrivateProfileIntW(L"picathunder", L"SortDesc", 0, ini) ? 1 : 0;
+    g_app.thunder_enabled = GetPrivateProfileIntW(L"picathunder", L"ThunderEffect", 0, ini) ? 1 : 0;
+    g_app.num_colors      = (int)GetPrivateProfileIntW(L"picathunder", L"ThunderColors", 32, ini);
     if (g_app.num_colors != 2 && g_app.num_colors != 4 &&
         g_app.num_colors != 16 && g_app.num_colors != 32 && g_app.num_colors != 64)
         g_app.num_colors = 32;
-    g_app.speed_level     = (int)GetPrivateProfileIntW(L"picthunder", L"ThunderSpeed", 3, ini);
+    g_app.speed_level     = (int)GetPrivateProfileIntW(L"picathunder", L"ThunderSpeed", 3, ini);
     if (g_app.speed_level < 1 || g_app.speed_level > 5) g_app.speed_level = 3;
-    g_app.backdrop_mode   = GetPrivateProfileIntW(L"picthunder", L"BackdropMode", 1, ini) ? 1 : 0;
-    g_app.windowed_mode   = GetPrivateProfileIntW(L"picthunder", L"WindowedMode", 0, ini) ? 1 : 0;
-    g_app.filmstrip_enabled = GetPrivateProfileIntW(L"picthunder", L"Filmstrip", 1, ini) ? 1 : 0;
+    g_app.backdrop_mode   = GetPrivateProfileIntW(L"picathunder", L"BackdropMode", 1, ini) ? 1 : 0;
+    g_app.windowed_mode   = GetPrivateProfileIntW(L"picathunder", L"WindowedMode", 0, ini) ? 1 : 0;
+    g_app.filmstrip_enabled = GetPrivateProfileIntW(L"picathunder", L"Filmstrip", 1, ini) ? 1 : 0;
 }
 
 static void save_settings(void)
@@ -200,16 +200,16 @@ static void save_settings(void)
     if (!get_ini_path(ini, MAX_PATH * 2))
         return;
     _snwprintf(num, 15, L"%d", g_app.sort_mode);
-    WritePrivateProfileStringW(L"picthunder", L"SortMode", num, ini);
-    WritePrivateProfileStringW(L"picthunder", L"SortDesc", g_app.sort_desc ? L"1" : L"0", ini);
-    WritePrivateProfileStringW(L"picthunder", L"ThunderEffect", g_app.thunder_enabled ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"SortMode", num, ini);
+    WritePrivateProfileStringW(L"picathunder", L"SortDesc", g_app.sort_desc ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"ThunderEffect", g_app.thunder_enabled ? L"1" : L"0", ini);
     _snwprintf(num, 15, L"%d", g_app.num_colors);
-    WritePrivateProfileStringW(L"picthunder", L"ThunderColors", num, ini);
+    WritePrivateProfileStringW(L"picathunder", L"ThunderColors", num, ini);
     _snwprintf(num, 15, L"%d", g_app.speed_level);
-    WritePrivateProfileStringW(L"picthunder", L"ThunderSpeed", num, ini);
-    WritePrivateProfileStringW(L"picthunder", L"BackdropMode", g_app.backdrop_mode ? L"1" : L"0", ini);
-    WritePrivateProfileStringW(L"picthunder", L"WindowedMode", g_app.windowed_mode ? L"1" : L"0", ini);
-    WritePrivateProfileStringW(L"picthunder", L"Filmstrip", g_app.filmstrip_enabled ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"ThunderSpeed", num, ini);
+    WritePrivateProfileStringW(L"picathunder", L"BackdropMode", g_app.backdrop_mode ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"WindowedMode", g_app.windowed_mode ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"Filmstrip", g_app.filmstrip_enabled ? L"1" : L"0", ini);
 }
 
 /* -------------------------------------------------------------------------
@@ -591,10 +591,10 @@ static void update_title(void)
 {
     wchar_t title[512];
     if (!g_app.has_image) {
-        SetWindowTextW(g_app.hwnd, L"picthunder");
+        SetWindowTextW(g_app.hwnd, L"Picathunder");
         return;
     }
-    _snwprintf(title, 511, L"%ls (%d/%d) [%dx%d] - picthunder",
+    _snwprintf(title, 511, L"%ls (%d/%d) [%dx%d] - Picathunder",
         basename_w(g_app.cur_path),
         g_app.dir_index + 1,
         g_app.dir_count > 0 ? g_app.dir_count : 1,
@@ -1133,7 +1133,7 @@ static void draw_hud(HDC hdc, int cw, int ch)
                 g_app.loaded.source_info,
                 img_cache_count());
         } else {
-            wcsncpy(info, L"  picthunder - Drop an image or press [O] to open", 511);
+            wcsncpy(info, L"  Picathunder - Drop an image or press [O] to open", 511);
         }
         info[511] = L'\0';
         DrawTextW(hdc, info, -1, &top_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -2010,22 +2010,21 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     wc.hInstance = hInst;
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
-    wc.lpszClassName = L"PicThunderWndClass";
+    wc.lpszClassName = L"PicathunderWndClass";
     if (!RegisterClassExW(&wc)) {
-        img_cache_shutdown();
         img_loader_shutdown();
         return 1;
     }
 
     if (g_app.windowed_mode) {
         g_app.hwnd = CreateWindowExW(
-            0, wc.lpszClassName, L"picthunder",
+            0, wc.lpszClassName, L"Picathunder",
             WS_OVERLAPPEDWINDOW,
             g_app.mon_rect.left + 80, g_app.mon_rect.top + 60, 1024, 720,
             NULL, NULL, hInst, NULL);
     } else {
         g_app.hwnd = CreateWindowExW(
-            0, wc.lpszClassName, L"picthunder",
+            0, wc.lpszClassName, L"Picathunder",
             WS_POPUP,
             g_app.mon_rect.left, g_app.mon_rect.top,
             g_app.mon_rect.right - g_app.mon_rect.left,

@@ -1,4 +1,4 @@
-# picthunder (v0.1)
+# Picathunder (v0.1)
 
 X68000 向けに普及したやなぎさわ氏の PIC 形式で見られた「稲妻が走る」描画エフェクトを模擬した、Windows 64bit 向け画像ビューアです。  
 枠なしオーバーレイ表示・フィルムストリップ・単体での並び替え・先読みキャッシュを備え、WIC・`libjpeg-turbo`・64bit Susie 画像プラグイン（`*.sph`）に対応しています。
@@ -63,12 +63,12 @@ X68000 向けに普及したやなぎさわ氏の PIC 形式で見られた「�
 | `O` | ファイルを開くダイアログを表示 |
 | `Esc` / `Q` | 終了 |
 
-## 設定ファイル（`picthunder.ini`）
+## 設定ファイル（`picathunder.ini`）
 
-設定を変更すると、実行ファイルと同じフォルダの `picthunder.ini` へ自動保存されます。
+設定を変更すると、実行ファイルと同じフォルダの `picathunder.ini` へ自動保存されます。
 
 ```ini
-[picthunder]
+[picathunder]
 SortMode=0
 SortDesc=0
 ThunderEffect=0
@@ -99,7 +99,7 @@ make deps
 make all
 ```
 
-成果物: `build/picthunder.exe`
+成果物: `build/picathunder.exe`
 
 ## ライセンス
 

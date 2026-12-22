@@ -6,7 +6,7 @@ LDFLAGS := -mwindows -static-libgcc
 LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lshell32 -lole32 -luuid -lwindowscodecs -lmsimg32
 
 SRCS := src/main.c src/img_loader.c src/img_cache.c src/pic_thunder.c
-TARGET := build/picthunder.exe
+TARGET := build/picathunder.exe
 VERSION ?= v0.1.0
 
 .PHONY: all clean deps dist
@@ -39,9 +39,9 @@ dist: all
 	mkdir -p "$$stage/third_party/libjpeg-turbo"; \
 	cp $(TARGET) README.md LICENSE THIRD_PARTY_LICENSES.md "$$stage/"; \
 	cp $(LJP_DIR)/LICENSE.md $(LJP_DIR)/README.ijg "$$stage/third_party/libjpeg-turbo/"; \
-	rm -f "dist/picthunder-$(VERSION).zip"; \
-	(cd "$$stage" && 7z a -tzip -mx=9 "$(CURDIR)/dist/picthunder-$(VERSION).zip" . >/dev/null); \
-	echo "Created dist/picthunder-$(VERSION).zip"
+	rm -f "dist/picathunder-$(VERSION).zip"; \
+	(cd "$$stage" && 7z a -tzip -mx=9 "$(CURDIR)/dist/picathunder-$(VERSION).zip" . >/dev/null); \
+	echo "Created dist/picathunder-$(VERSION).zip"
 
 clean:
 	rm -rf build dist
