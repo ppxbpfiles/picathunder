@@ -1,6 +1,7 @@
 #include "img_loader.h"
 #include "img_cache.h"
 #include "pic_thunder.h"
+#include "fx_info.h"
 #include <commdlg.h>
 #include <shellapi.h>
 #include <stdlib.h>
@@ -38,6 +39,8 @@ enum {
     IDM_BACKDROP    = 2020,
     IDM_WINDOWED    = 2021,
     IDM_FILMSTRIP   = 2022,
+    IDM_INFO_OVL    = 2023,
+    IDM_PSEUDO4     = 2024,
     IDM_ROT_LEFT    = 2030,
     IDM_ROT_RIGHT   = 2031,
     IDM_FIT_ZOOM    = 2032,
@@ -88,6 +91,16 @@ typedef struct AppState {
     int         backdrop_mode;    /* 1=pseudo-translucent desktop capture, 0=solid dark */
     int         windowed_mode;    /* 0=borderless overlay (Picasa style), 1=normal window */
     int         filmstrip_enabled;/* 1=show Picasa filmstrip above bottom bar */
+    int         info_overlay;     /* 1=show top-left info card (I) */
+    int         pseudo4_enabled;  /* 1=MangaMeeya-style pseudo 4-color curve filter (G) */
+    wchar_t     curve_file[MAX_PATH];
+
+    /* Active effect buffer & metadata */
+    CurveLut    curve_lut;
+    uint8_t    *fx_bgr;
+    ExifSummary cur_exif;
+    uint64_t    cur_file_size;
+    FILETIME    cur_file_mtime;
 
     /* View transform */
     int         fit_mode;         /* 1=fit to screen, 0=custom zoom */
@@ -173,6 +186,9 @@ static void load_settings(void)
     g_app.backdrop_mode   = 1;
     g_app.windowed_mode   = 0;
     g_app.filmstrip_enabled = 1;
+    g_app.info_overlay    = 0;
+    g_app.pseudo4_enabled = 0;
+    g_app.curve_file[0]   = L'\0';
 
     if (!get_ini_path(ini, MAX_PATH * 2))
         return;
@@ -192,6 +208,61 @@ static void load_settings(void)
     g_app.backdrop_mode   = GetPrivateProfileIntW(L"picathunder", L"BackdropMode", 1, ini) ? 1 : 0;
     g_app.windowed_mode   = GetPrivateProfileIntW(L"picathunder", L"WindowedMode", 0, ini) ? 1 : 0;
     g_app.filmstrip_enabled = GetPrivateProfileIntW(L"picathunder", L"Filmstrip", 1, ini) ? 1 : 0;
+    g_app.info_overlay    = GetPrivateProfileIntW(L"picathunder", L"InfoOverlay", 0, ini) ? 1 : 0;
+    g_app.pseudo4_enabled = GetPrivateProfileIntW(L"picathunder", L"Pseudo4Color", 0, ini) ? 1 : 0;
+    GetPrivateProfileStringW(L"picathunder", L"CurveFile", L"", g_app.curve_file, MAX_PATH, ini);
+}
+
+static void init_curve_lut(void)
+{
+    wchar_t path[MAX_PATH * 2];
+    DWORD len;
+
+    if (g_app.curve_file[0]) {
+        if (fx_curve_load_file(g_app.curve_file, &g_app.curve_lut))
+            return;
+        /* Also try relative to exe directory */
+        len = GetModuleFileNameW(NULL, path, MAX_PATH * 2);
+        if (len > 0 && len < MAX_PATH * 2) {
+            while (len > 0 && path[len - 1] != L'\\' && path[len - 1] != L'/') len--;
+            path[len] = L'\0';
+            if (len + wcslen(g_app.curve_file) + 1 < MAX_PATH * 2) {
+                wcscat(path, g_app.curve_file);
+                if (fx_curve_load_file(path, &g_app.curve_lut))
+                    return;
+            }
+        }
+    }
+
+    /* Auto-detect optional 4color4.cur next to executable */
+    len = GetModuleFileNameW(NULL, path, MAX_PATH * 2);
+    if (len > 0 && len < MAX_PATH * 2) {
+        while (len > 0 && path[len - 1] != L'\\' && path[len - 1] != L'/') len--;
+        if (len + 16 < MAX_PATH * 2) {
+            wcscpy(path + len, L"4color4.cur");
+            if (fx_curve_load_file(path, &g_app.curve_lut))
+                return;
+        }
+    }
+
+    fx_curve_init_builtin_4color(&g_app.curve_lut);
+}
+
+static void rebuild_fx_buffer(void)
+{
+    free(g_app.fx_bgr);
+    g_app.fx_bgr = NULL;
+    if (!g_app.pseudo4_enabled || !g_app.has_image || !g_app.loaded.bgr)
+        return;
+    {
+        size_t bytes = (size_t)g_app.loaded.stride * (size_t)g_app.loaded.h;
+        g_app.fx_bgr = (uint8_t *)malloc(bytes);
+        if (g_app.fx_bgr) {
+            fx_curve_apply_bgr24(
+                &g_app.curve_lut, g_app.loaded.bgr, g_app.fx_bgr,
+                g_app.loaded.w, g_app.loaded.h, g_app.loaded.stride);
+        }
+    }
 }
 
 static void save_settings(void)
@@ -211,6 +282,9 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"BackdropMode", g_app.backdrop_mode ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"WindowedMode", g_app.windowed_mode ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"Filmstrip", g_app.filmstrip_enabled ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"InfoOverlay", g_app.info_overlay ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"Pseudo4Color", g_app.pseudo4_enabled ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"CurveFile", g_app.curve_file, ini);
 }
 
 /* -------------------------------------------------------------------------
@@ -641,6 +715,18 @@ static int load_image_file(const wchar_t *path, int rebuild_dir)
     wcsncpy(g_app.cur_path, path, MAX_PATH * 2 - 1);
     g_app.cur_path[MAX_PATH * 2 - 1] = L'\0';
 
+    {
+        WIN32_FILE_ATTRIBUTE_DATA fad;
+        g_app.cur_file_size = 0;
+        memset(&g_app.cur_file_mtime, 0, sizeof(g_app.cur_file_mtime));
+        if (GetFileAttributesExW(path, GetFileExInfoStandard, &fad)) {
+            g_app.cur_file_size = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
+            g_app.cur_file_mtime = fad.ftLastWriteTime;
+        }
+        fx_read_jpeg_exif(path, &g_app.cur_exif);
+    }
+
+    rebuild_fx_buffer();
     reset_view_transform();
     start_or_skip_thunder();
 
@@ -710,6 +796,7 @@ static void rotate_current_image(int cw90)
 
     pic_thunder_free(&g_app.thunder);
     g_app.thunder_active = 0;
+    rebuild_fx_buffer();
     reset_view_transform();
     wake_hud();
     update_title();
@@ -1070,6 +1157,99 @@ static void draw_filmstrip(HDC hdc, int cw, int bar_top)
     g_app.strip_count = count;
 }
 
+static void draw_info_overlay(HDC hdc, int cw, int ch)
+{
+    wchar_t lines[10][160];
+    int nlines = 0;
+    int max_w = 0, i;
+    int line_h = 18;
+    int pad_x = 12, pad_y = 9;
+    RECT card;
+    double cur_z;
+
+    if (!g_app.info_overlay || !g_app.has_image)
+        return;
+
+    cur_z = g_app.fit_mode
+        ? calc_fit_zoom(cw, ch, g_app.loaded.w, g_app.loaded.h)
+        : g_app.zoom;
+
+    _snwprintf(lines[nlines++], 159, L"%ls", basename_w(g_app.cur_path));
+    _snwprintf(lines[nlines++], 159, L"\u4F4D\u7F6E: %d / %d  (%ls)",
+        g_app.dir_index + 1, g_app.dir_count > 0 ? g_app.dir_count : 1, sort_label_w());
+    _snwprintf(lines[nlines++], 159, L"\u89E3\u50CF\u5EA6: %d x %d  (%d%%)",
+        g_app.loaded.w, g_app.loaded.h, (int)(cur_z * 100.0 + 0.5));
+
+    if (g_app.cur_file_size >= 1024ULL * 1024ULL) {
+        _snwprintf(lines[nlines++], 159, L"\u30B5\u30A4\u30BA: %.2f MB",
+            (double)g_app.cur_file_size / (1024.0 * 1024.0));
+    } else if (g_app.cur_file_size >= 1024ULL) {
+        _snwprintf(lines[nlines++], 159, L"\u30B5\u30A4\u30BA: %.1f KB",
+            (double)g_app.cur_file_size / 1024.0);
+    } else {
+        _snwprintf(lines[nlines++], 159, L"\u30B5\u30A4\u30BA: %llu B",
+            (unsigned long long)g_app.cur_file_size);
+    }
+
+    if (g_app.cur_file_mtime.dwLowDateTime || g_app.cur_file_mtime.dwHighDateTime) {
+        FILETIME lft;
+        SYSTEMTIME st;
+        if (FileTimeToLocalFileTime(&g_app.cur_file_mtime, &lft) &&
+            FileTimeToSystemTime(&lft, &st)) {
+            _snwprintf(lines[nlines++], 159, L"\u66F4\u65B0: %04u-%02u-%02u %02u:%02u:%02u",
+                st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        }
+    }
+
+    _snwprintf(lines[nlines++], 159, L"\u30C7\u30B3\u30FC\u30C0: %ls  |  Cache: %d",
+        g_app.loaded.source_info, img_cache_count());
+
+    if (g_app.pseudo4_enabled) {
+        _snwprintf(lines[nlines++], 159, L"\u30A8\u30D5\u30A7\u30AF\u30C8: %ls", g_app.curve_lut.name);
+    }
+
+    if (g_app.cur_exif.valid) {
+        if (g_app.cur_exif.model[0] && nlines < 10)
+            _snwprintf(lines[nlines++], 159, L"\u30AB\u30E1\u30E9: %ls", g_app.cur_exif.model);
+        if (g_app.cur_exif.datetime[0] && nlines < 10)
+            _snwprintf(lines[nlines++], 159, L"\u64AE\u5F71: %ls", g_app.cur_exif.datetime);
+        if (g_app.cur_exif.exposure[0] && nlines < 10)
+            _snwprintf(lines[nlines++], 159, L"EXIF: %ls", g_app.cur_exif.exposure);
+    }
+
+    SelectObject(hdc, g_app.hfont_small);
+    for (i = 0; i < nlines; i++) {
+        SIZE sz = {0, 0};
+        lines[i][159] = L'\0';
+        GetTextExtentPoint32W(hdc, lines[i], (int)wcslen(lines[i]), &sz);
+        if (sz.cx > max_w) max_w = sz.cx;
+    }
+    if (max_w > cw - 40) max_w = cw - 40;
+    if (max_w < 160) max_w = 160;
+
+    SetRect(&card, 14, 30, 14 + max_w + pad_x * 2, 30 + nlines * line_h + pad_y * 2);
+    fill_alpha_rect(hdc, &card, RGB(14, 16, 22), 205);
+
+    {
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(70, 76, 92));
+        HGDIOBJ old_p = SelectObject(hdc, pen);
+        HGDIOBJ old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, card.left, card.top, card.right, card.bottom);
+        SelectObject(hdc, old_p);
+        SelectObject(hdc, old_b);
+        DeleteObject(pen);
+    }
+
+    SetBkMode(hdc, TRANSPARENT);
+    for (i = 0; i < nlines; i++) {
+        RECT lr;
+        SetRect(&lr, card.left + pad_x, card.top + pad_y + i * line_h,
+                card.right - pad_x, card.top + pad_y + (i + 1) * line_h);
+        SetTextColor(hdc, (i == 0) ? RGB(255, 255, 255) : RGB(210, 218, 232));
+        DrawTextW(hdc, lines[i], -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+}
+
 static void draw_top_right_controls(HDC hdc, int cw)
 {
     int btn_w = 38, btn_h = 28;
@@ -1150,6 +1330,7 @@ static void draw_hud(HDC hdc, int cw, int ch)
         DrawTextW(hdc, info, -1, &top_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
+    draw_info_overlay(hdc, cw, ch);
     draw_top_right_controls(hdc, cw);
 
     if (!g_app.hud_visible) {
@@ -1262,9 +1443,10 @@ static void paint_scene(HWND hwnd)
     /* 2. Draw image (with subtle Picasa-style drop shadow & thin frame) */
     SetRectEmpty(&g_app.last_img_rect);
     if (g_app.has_image && g_app.loaded.bgr) {
-        const uint8_t *pixels = (g_app.thunder_active && g_app.thunder.canvas_bgr)
+        const uint8_t *pixels = (g_app.thunder_active && g_app.thunder.canvas_bgr &&
+                                 g_app.thunder.phase != PIC_PHASE_DONE)
             ? g_app.thunder.canvas_bgr
-            : g_app.loaded.bgr;
+            : ((g_app.pseudo4_enabled && g_app.fx_bgr) ? g_app.fx_bgr : g_app.loaded.bgr);
         int iw = g_app.loaded.w;
         int ih = g_app.loaded.h;
         double z = g_app.fit_mode ? calc_fit_zoom(cw, ch, iw, ih) : g_app.zoom;
@@ -1408,11 +1590,15 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
     AppendMenuW(hm, MF_STRING,
         IDM_THUNDER_ONE, L"\u7A32\u59BB\u30921\u56DE\u518D\u751F (P)");
     AppendMenuW(hm, MF_POPUP, (UINT_PTR)hCol, L"\u7A32\u59BB\u306E\u6E1B\u8272\u6570");
+    AppendMenuW(hm, MF_STRING | (g_app.pseudo4_enabled ? MF_CHECKED : 0),
+        IDM_PSEUDO4, L"\u7591\u4F3C4\u8272\u5857\u308A\u30A8\u30D5\u30A7\u30AF\u30C8 (G)");
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hm, MF_STRING, IDM_FIT_ZOOM, L"\u753B\u9762\u30D5\u30A3\u30C3\u30C8 / \u7B49\u500D (C)");
     AppendMenuW(hm, MF_STRING, IDM_ROT_LEFT, L"\u5DE6\u306B90\u5EA6\u56DE\u8EE2 (L)");
     AppendMenuW(hm, MF_STRING, IDM_ROT_RIGHT, L"\u53F3\u306B90\u5EA6\u56DE\u8EE2 (R)");
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(hm, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),
+        IDM_INFO_OVL, L"\u753B\u50CF\u60C5\u5831\u3092\u8868\u793A (I)");
     AppendMenuW(hm, MF_STRING | (g_app.filmstrip_enabled ? MF_CHECKED : 0),
         IDM_FILMSTRIP, L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7\u8868\u793A (B)");
     AppendMenuW(hm, MF_STRING | (g_app.backdrop_mode ? MF_CHECKED : 0),
@@ -1817,6 +2003,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (g_app.thunder_enabled) start_or_skip_thunder();
             InvalidateRect(hwnd, NULL, FALSE);
             break;
+        case IDM_INFO_OVL:
+            g_app.info_overlay = !g_app.info_overlay;
+            save_settings();
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
+        case IDM_PSEUDO4:
+            g_app.pseudo4_enabled = !g_app.pseudo4_enabled;
+            save_settings();
+            rebuild_fx_buffer();
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
         case IDM_FILMSTRIP:
             g_app.filmstrip_enabled = !g_app.filmstrip_enabled;
             save_settings();
@@ -1909,6 +2106,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 trigger_thunder_once();
                 InvalidateRect(hwnd, NULL, FALSE);
             }
+            return 0;
+        case 'I':
+            g_app.info_overlay = !g_app.info_overlay;
+            save_settings();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        case 'G':
+            g_app.pseudo4_enabled = !g_app.pseudo4_enabled;
+            save_settings();
+            rebuild_fx_buffer();
+            InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         case 'B':
             g_app.filmstrip_enabled = !g_app.filmstrip_enabled;
@@ -2007,6 +2215,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     memset(&g_app, 0, sizeof(g_app));
     QueryPerformanceFrequency(&g_app.qpc_freq);
     load_settings();
+    init_curve_lut();
 
     img_loader_init();
 
@@ -2079,6 +2288,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     if (g_app.hfont_ui) DeleteObject(g_app.hfont_ui);
     if (g_app.hfont_small) DeleteObject(g_app.hfont_small);
     free_dir_list();
+    free(g_app.fx_bgr);
     pic_thunder_free(&g_app.thunder);
     img_loader_free(&g_app.loaded);
     img_cache_shutdown();

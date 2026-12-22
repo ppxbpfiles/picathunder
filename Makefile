@@ -5,9 +5,9 @@ CFLAGS := -O2 -Wall -Wextra -Wno-cast-function-type -DUNICODE -D_UNICODE -D_WIN3
 LDFLAGS := -mwindows -static-libgcc
 LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lshell32 -lole32 -luuid -lwindowscodecs -lmsimg32
 
-SRCS := src/main.c src/img_loader.c src/img_cache.c src/pic_thunder.c
+SRCS := src/main.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c
 TARGET := build/picathunder.exe
-VERSION ?= v0.1.1
+VERSION ?= v0.1.2
 
 .PHONY: all clean deps dist
 
@@ -28,7 +28,7 @@ deps:
 build:
 	mkdir -p build
 
-$(TARGET): $(SRCS) src/img_loader.h src/img_cache.h src/pic_thunder.h $(LJP_DIR)/lib64/libturbojpeg.a | build
+$(TARGET): $(SRCS) src/img_loader.h src/img_cache.h src/pic_thunder.h src/fx_info.h $(LJP_DIR)/lib64/libturbojpeg.a | build
 	$(CC64) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) $(LIBS)
 	x86_64-w64-mingw32-strip --strip-unneeded $@
 
