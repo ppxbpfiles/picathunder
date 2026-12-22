@@ -1,0 +1,47 @@
+CC64 := x86_64-w64-mingw32-gcc
+LJP_VER := 3.2.2
+LJP_DIR := third_party/libjpeg-turbo
+CFLAGS := -O2 -Wall -Wextra -Wno-cast-function-type -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 -municode -I$(LJP_DIR)/include
+LDFLAGS := -mwindows -static-libgcc
+LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lshell32 -lole32 -luuid -lwindowscodecs -lmsimg32
+
+SRCS := src/main.c src/img_loader.c src/img_cache.c src/pic_thunder.c
+TARGET := build/picthunder.exe
+VERSION ?= v0.1.0
+
+.PHONY: all clean deps dist
+
+all: $(TARGET)
+
+deps:
+	@mkdir -p $(LJP_DIR)/include $(LJP_DIR)/lib64
+	@tmp=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp"' EXIT; \
+	base="https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/$(LJP_VER)"; \
+	curl -fsSL -o "$$tmp/x64.exe" "$$base/libjpeg-turbo-$(LJP_VER)-gcc-x64.exe"; \
+	7z x -y -o"$$tmp/x64" "$$tmp/x64.exe" "include/turbojpeg.h" "lib/libturbojpeg.a" "doc/LICENSE.md" "doc/README.ijg" >/dev/null; \
+	cp "$$tmp/x64/include/turbojpeg.h" "$(LJP_DIR)/include/turbojpeg.h"; \
+	cp "$$tmp/x64/lib/libturbojpeg.a" "$(LJP_DIR)/lib64/libturbojpeg.a"; \
+	cp "$$tmp/x64/doc/LICENSE.md" "$(LJP_DIR)/LICENSE.md"; \
+	cp "$$tmp/x64/doc/README.ijg" "$(LJP_DIR)/README.ijg"
+
+build:
+	mkdir -p build
+
+$(TARGET): $(SRCS) src/img_loader.h src/img_cache.h src/pic_thunder.h $(LJP_DIR)/lib64/libturbojpeg.a | build
+	$(CC64) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) $(LIBS)
+	x86_64-w64-mingw32-strip --strip-unneeded $@
+
+dist: all
+	@mkdir -p dist
+	@stage=$$(mktemp -d); \
+	trap 'rm -rf "$$stage"' EXIT; \
+	mkdir -p "$$stage/third_party/libjpeg-turbo"; \
+	cp $(TARGET) README.md LICENSE THIRD_PARTY_LICENSES.md "$$stage/"; \
+	cp $(LJP_DIR)/LICENSE.md $(LJP_DIR)/README.ijg "$$stage/third_party/libjpeg-turbo/"; \
+	rm -f "dist/picthunder-$(VERSION).zip"; \
+	(cd "$$stage" && 7z a -tzip -mx=9 "$(CURDIR)/dist/picthunder-$(VERSION).zip" . >/dev/null); \
+	echo "Created dist/picthunder-$(VERSION).zip"
+
+clean:
+	rm -rf build dist

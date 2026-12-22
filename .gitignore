@@ -1,0 +1,7 @@
+build/
+dist/
+*.o
+*.tmp
+picthunder.ini
+third_party/libjpeg-turbo/include/
+third_party/libjpeg-turbo/lib64/
