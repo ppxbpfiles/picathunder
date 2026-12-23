@@ -25,15 +25,23 @@ typedef struct CurveLut {
 /* Reads lightweight EXIF info from JPEG APP1 (returns 1 if any EXIF field was found). */
 int fx_read_jpeg_exif(const wchar_t *path, ExifSummary *out);
 
-/* Initializes built-in MangaMeeya-style pseudo 4-color LUT. */
+/* Initializes built-in pseudo 4-color LUT. */
 void fx_curve_init_builtin_4color(CurveLut *lut);
 
-/* Loads a GIMP .cur (GiCoCu format) or Photoshop .amp curve file. Returns 1 on success. */
+/* Loads a .cur or .amp tone curve file. Returns 1 on success. */
 int fx_curve_load_file(const wchar_t *path, CurveLut *lut);
 
 /* Applies CurveLut to top-down BGR24 buffer (`src` -> `dst`, same dimensions & stride). */
 void fx_curve_apply_bgr24(
     const CurveLut *lut,
+    const uint8_t *src,
+    uint8_t *dst,
+    int w,
+    int h,
+    int stride);
+
+/* Highlights sharp in-focus edges (Focus Peaking) in vivid red (`src` and `dst` may alias). */
+void fx_apply_focus_peaking_bgr24(
     const uint8_t *src,
     uint8_t *dst,
     int w,

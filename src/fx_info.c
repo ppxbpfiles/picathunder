@@ -200,7 +200,7 @@ int fx_read_jpeg_exif(const wchar_t *path, ExifSummary *out)
 }
 
 /* -------------------------------------------------------------------------
- * MangaMeeya-style Pseudo 4-Color Tone Curve Filter (+ GIMP .cur / .amp)
+ * Pseudo 4-Color Tone Curve Filter (+ .cur / .amp)
  * ------------------------------------------------------------------------- */
 
 typedef struct ColorStop {
@@ -299,7 +299,7 @@ int fx_curve_load_file(const wchar_t *path, CurveLut *lut)
     CloseHandle(hf);
     buf[got] = '\0';
 
-    /* Case 1: Photoshop .amp binary format (768, 1024, or 1280 bytes) */
+    /* Case 1: .amp binary curve format (768, 1024, or 1280 bytes) */
     if (got == 768 || got == 1024 || got == 1280) {
         uint8_t v_lut[256];
         int i;
@@ -321,7 +321,7 @@ int fx_curve_load_file(const wchar_t *path, CurveLut *lut)
         return 1;
     }
 
-    /* Case 2: GIMP 1.x / GiCoCu text .cur format ("# GIMP Curves File") */
+    /* Case 2: Text .cur curve format */
     {
         char *text = (char *)buf;
         uint8_t ch_lut[5][256];
@@ -422,4 +422,76 @@ void fx_curve_apply_bgr24(
             }
         }
     }
+}
+
+void fx_apply_focus_peaking_bgr24(
+    const uint8_t *src,
+    uint8_t *dst,
+    int w,
+    int h,
+    int stride)
+{
+    uint8_t *lum;
+    int y, x;
+    int step;
+    const int thresh = 38;
+
+    if (!src || !dst || w <= 4 || h <= 4)
+        return;
+
+    if (src != dst)
+        memcpy(dst, src, (size_t)stride * (size_t)h);
+
+    lum = (uint8_t *)malloc((size_t)w * (size_t)h);
+    if (!lum)
+        return;
+
+    /* Fast luminance plane: (R + 2*G + B) >> 2 */
+    for (y = 0; y < h; y++) {
+        const uint8_t *srow = src + (size_t)y * (size_t)stride;
+        uint8_t *lrow = lum + (size_t)y * (size_t)w;
+        for (x = 0; x < w; x++) {
+            lrow[x] = (uint8_t)((srow[x * 3 + 0] + ((int)srow[x * 3 + 1] << 1) + srow[x * 3 + 2]) >> 2);
+        }
+    }
+
+    /* For high-res photos, use 2-px radius as well so focus lines stay visible when fit to card */
+    step = (w >= 2200 || h >= 2200) ? 2 : 1;
+
+    for (y = step; y < h - step; y++) {
+        const uint8_t *lu = lum + (size_t)(y - 1) * (size_t)w;
+        const uint8_t *lc = lum + (size_t)y * (size_t)w;
+        const uint8_t *ld = lum + (size_t)(y + 1) * (size_t)w;
+        const uint8_t *lu2 = (step == 2) ? (lum + (size_t)(y - 2) * (size_t)w) : NULL;
+        const uint8_t *ld2 = (step == 2) ? (lum + (size_t)(y + 2) * (size_t)w) : NULL;
+        uint8_t *drow = dst + (size_t)y * (size_t)stride;
+
+        for (x = step; x < w - step; x++) {
+            int c = lc[x];
+            int lap = 4 * c - lc[x - 1] - lc[x + 1] - lu[x] - ld[x];
+            if (lap < 0) lap = -lap;
+
+            if (step == 2) {
+                int lap2 = 4 * c - lc[x - 2] - lc[x + 2] - lu2[x] - ld2[x];
+                if (lap2 < 0) lap2 = -lap2;
+                /* Slight weight on 1-px sharpness so true fine focus wins over coarse edges */
+                lap2 = (lap2 * 3) >> 2;
+                if (lap2 > lap) lap = lap2;
+            }
+
+            if (lap >= thresh) {
+                int a = 128 + (lap - thresh) * 4;
+                int ia;
+                uint8_t *px = drow + (size_t)x * 3;
+                if (a > 240) a = 240;
+                ia = 256 - a;
+                /* Vivid red highlight: B=30, G=35, R=255 */
+                px[0] = (uint8_t)((px[0] * ia + 30  * a) >> 8);
+                px[1] = (uint8_t)((px[1] * ia + 35  * a) >> 8);
+                px[2] = (uint8_t)((px[2] * ia + 255 * a) >> 8);
+            }
+        }
+    }
+
+    free(lum);
 }

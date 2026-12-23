@@ -1,15 +1,19 @@
 #include "img_cache.h"
+#include <sqlite3.h>
+#include <turbojpeg.h>
 #include <objbase.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include <wctype.h>
 
 #define CACHE_MAX_SLOTS   12
 #define CACHE_MAX_BYTES   (192ULL * 1024ULL * 1024ULL)
-#define THUMB_MAX_SLOTS   160
-#define THUMB_MAX_DIM     96
+#define THUMB_MAX_SLOTS   480
+#define THUMB_MAX_DIM     260
 #define PREFETCH_MAX_Q    8
-#define THUMB_MAX_Q       64
+#define THUMB_MAX_Q       128
 #define PREFETCH_WORKERS  3
 
 typedef struct CacheEntry {
@@ -31,7 +35,7 @@ static size_t           g_total_bytes = 0;
 static uint64_t         g_clock = 0;
 static int              g_max_dim = 2048;
 
-/* Thumbnail LRU cache (for Picasa filmstrip) */
+/* Thumbnail LRU cache (for filmstrip) */
 static CacheEntry       g_thumbs[THUMB_MAX_SLOTS];
 static uint64_t         g_thumb_clock = 0;
 
@@ -46,13 +50,320 @@ static uint64_t         g_q_gen = 0;
 static wchar_t         *g_tqueue[THUMB_MAX_Q];
 static int              g_tq_count = 0;
 static uint64_t         g_tq_gen = 0;
+static int              g_tbatch_total = 0;
+static int              g_tbatch_done = 0;
+static int              g_tactive_cnt = 0;
+static wchar_t          g_tcur_name[260];
 
 static wchar_t         *g_inflight[PREFETCH_WORKERS];
+static volatile LONG    g_disk_cache_enabled = 1;
+static CRITICAL_SECTION g_db_cs;
+static int              g_db_cs_init = 0;
+static sqlite3         *g_db = NULL;
+static sqlite3_stmt    *g_stmt_get = NULL;
+static sqlite3_stmt    *g_stmt_put = NULL;
+static int              g_db_open_failed = 0;
+static int              g_db_writes_since_prune = 0;
+
+#define DISK_CACHE_MAX_BYTES    (256LL * 1024LL * 1024LL)
+#define DISK_CACHE_TARGET_BYTES (200LL * 1024LL * 1024LL)
+
+static uint64_t hash_path_fnv1a(const wchar_t *path)
+{
+    uint64_t h = 14695981039346656037ULL;
+    while (*path) {
+        uint16_t c = (uint16_t)towlower(*path++);
+        h ^= (uint8_t)(c & 0xFFu);
+        h *= 1099511628211ULL;
+        h ^= (uint8_t)((c >> 8) & 0xFFu);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static int64_t now_unix_sec(void)
+{
+    FILETIME ft;
+    ULARGE_INTEGER ui;
+    GetSystemTimeAsFileTime(&ft);
+    ui.LowPart = ft.dwLowDateTime;
+    ui.HighPart = ft.dwHighDateTime;
+    return (int64_t)((ui.QuadPart / 10000000ULL) - 11644473600ULL);
+}
+
+static int db_ensure_open_locked(void)
+{
+    wchar_t exe[MAX_PATH * 2];
+    wchar_t wdb[MAX_PATH * 2];
+    char u8db[MAX_PATH * 6];
+    DWORD len;
+
+    if (g_db) return 1;
+    if (g_db_open_failed) return 0;
+
+    len = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+    if (len == 0 || len >= MAX_PATH * 2 - 20) {
+        g_db_open_failed = 1;
+        return 0;
+    }
+    while (len > 0 && exe[len - 1] != L'\\' && exe[len - 1] != L'/') len--;
+    exe[len] = L'\0';
+    _snwprintf(wdb, MAX_PATH * 2 - 1, L"%lsthumbcache.db", exe);
+    wdb[MAX_PATH * 2 - 1] = L'\0';
+
+    if (WideCharToMultiByte(CP_UTF8, 0, wdb, -1, u8db, sizeof(u8db), NULL, NULL) <= 0) {
+        g_db_open_failed = 1;
+        return 0;
+    }
+
+    if (sqlite3_open_v2(u8db, &g_db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL) != SQLITE_OK) {
+        if (g_db) { sqlite3_close(g_db); g_db = NULL; }
+        g_db_open_failed = 1;
+        return 0;
+    }
+
+    sqlite3_busy_timeout(g_db, 3000);
+    sqlite3_exec(g_db,
+        "PRAGMA journal_mode=WAL;"
+        "PRAGMA synchronous=NORMAL;"
+        "PRAGMA temp_store=MEMORY;"
+        "CREATE TABLE IF NOT EXISTS thumbs ("
+        "  path_hash INTEGER PRIMARY KEY,"
+        "  fsize     INTEGER NOT NULL,"
+        "  mtime_lo  INTEGER NOT NULL,"
+        "  mtime_hi  INTEGER NOT NULL,"
+        "  w         INTEGER NOT NULL,"
+        "  h         INTEGER NOT NULL,"
+        "  last_used INTEGER NOT NULL,"
+        "  jpeg      BLOB NOT NULL"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_thumbs_used ON thumbs(last_used);",
+        NULL, NULL, NULL);
+
+    if (sqlite3_prepare_v2(g_db,
+            "SELECT jpeg FROM thumbs WHERE path_hash=?1 AND fsize=?2 AND mtime_lo=?3 AND mtime_hi=?4;",
+            -1, &g_stmt_get, NULL) != SQLITE_OK ||
+        sqlite3_prepare_v2(g_db,
+            "INSERT OR REPLACE INTO thumbs (path_hash,fsize,mtime_lo,mtime_hi,w,h,last_used,jpeg) "
+            "VALUES (?1,?2,?3,?4,?5,?6,?7,?8);",
+            -1, &g_stmt_put, NULL) != SQLITE_OK) {
+        if (g_stmt_get) { sqlite3_finalize(g_stmt_get); g_stmt_get = NULL; }
+        if (g_stmt_put) { sqlite3_finalize(g_stmt_put); g_stmt_put = NULL; }
+        sqlite3_close(g_db);
+        g_db = NULL;
+        g_db_open_failed = 1;
+        return 0;
+    }
+    return 1;
+}
+
+static void db_close_locked(void)
+{
+    if (g_stmt_get) { sqlite3_finalize(g_stmt_get); g_stmt_get = NULL; }
+    if (g_stmt_put) { sqlite3_finalize(g_stmt_put); g_stmt_put = NULL; }
+    if (g_db) { sqlite3_close(g_db); g_db = NULL; }
+}
+
+static void db_prune_if_needed_locked(void)
+{
+    sqlite3_stmt *st = NULL;
+    int64_t total = 0;
+
+    if (!g_db) return;
+    if (sqlite3_prepare_v2(g_db, "SELECT COALESCE(SUM(LENGTH(jpeg)),0) FROM thumbs;", -1, &st, NULL) == SQLITE_OK) {
+        if (sqlite3_step(st) == SQLITE_ROW)
+            total = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    if (total <= DISK_CACHE_MAX_BYTES)
+        return;
+
+    /* Delete oldest entries until under target budget */
+    while (total > DISK_CACHE_TARGET_BYTES) {
+        int changes;
+        sqlite3_exec(g_db,
+            "DELETE FROM thumbs WHERE path_hash IN ("
+            "  SELECT path_hash FROM thumbs ORDER BY last_used ASC LIMIT 500"
+            ");",
+            NULL, NULL, NULL);
+        changes = sqlite3_changes(g_db);
+        if (changes <= 0) break;
+        total = 0;
+        if (sqlite3_prepare_v2(g_db, "SELECT COALESCE(SUM(LENGTH(jpeg)),0) FROM thumbs;", -1, &st, NULL) == SQLITE_OK) {
+            if (sqlite3_step(st) == SQLITE_ROW)
+                total = sqlite3_column_int64(st, 0);
+            sqlite3_finalize(st);
+        }
+    }
+}
+
+static int disk_cache_load(const wchar_t *path, uint64_t fsize, FILETIME mtime, LoadedImage *out)
+{
+    uint8_t *jbuf = NULL;
+    size_t jsz = 0;
+    tjhandle tj = NULL;
+    int w = 0, h = 0, subsamp = 0, cs = 0, stride;
+    uint8_t *bgr = NULL;
+    int64_t hkey;
+
+    memset(out, 0, sizeof(*out));
+    if (!g_db_cs_init || !InterlockedCompareExchange(&g_disk_cache_enabled, 0, 0))
+        return 0;
+    if (!path || !path[0] || wcsncmp(path, L"zip://", 6) == 0)
+        return 0;
+
+    hkey = (int64_t)hash_path_fnv1a(path);
+
+    EnterCriticalSection(&g_db_cs);
+    if (db_ensure_open_locked() && g_stmt_get) {
+        sqlite3_reset(g_stmt_get);
+        sqlite3_bind_int64(g_stmt_get, 1, hkey);
+        sqlite3_bind_int64(g_stmt_get, 2, (int64_t)fsize);
+        sqlite3_bind_int64(g_stmt_get, 3, (int64_t)mtime.dwLowDateTime);
+        sqlite3_bind_int64(g_stmt_get, 4, (int64_t)mtime.dwHighDateTime);
+        if (sqlite3_step(g_stmt_get) == SQLITE_ROW) {
+            const void *blob = sqlite3_column_blob(g_stmt_get, 0);
+            int blen = sqlite3_column_bytes(g_stmt_get, 0);
+            if (blob && blen > 0 && blen <= (4 << 20)) {
+                jbuf = (uint8_t *)malloc((size_t)blen);
+                if (jbuf) {
+                    memcpy(jbuf, blob, (size_t)blen);
+                    jsz = (size_t)blen;
+                }
+            }
+        }
+        sqlite3_reset(g_stmt_get);
+    }
+    LeaveCriticalSection(&g_db_cs);
+
+    if (!jbuf || jsz == 0) {
+        free(jbuf);
+        return 0;
+    }
+
+    tj = tjInitDecompress();
+    if (!tj) { free(jbuf); return 0; }
+    if (tjDecompressHeader3(tj, jbuf, (unsigned long)jsz, &w, &h, &subsamp, &cs) != 0 ||
+        w <= 0 || h <= 0 || w > THUMB_MAX_DIM * 2 || h > THUMB_MAX_DIM * 2) {
+        tjDestroy(tj);
+        free(jbuf);
+        return 0;
+    }
+    stride = (w * 3 + 3) & ~3;
+    bgr = (uint8_t *)malloc((size_t)stride * (size_t)h);
+    if (!bgr) {
+        tjDestroy(tj);
+        free(jbuf);
+        return 0;
+    }
+    if (tjDecompress2(tj, jbuf, (unsigned long)jsz, bgr, w, stride, h, TJPF_BGR, TJFLAG_FASTDCT) != 0) {
+        free(bgr);
+        tjDestroy(tj);
+        free(jbuf);
+        return 0;
+    }
+    tjDestroy(tj);
+    free(jbuf);
+
+    out->w = w;
+    out->h = h;
+    out->stride = stride;
+    out->bgr = bgr;
+    wcsncpy(out->source_info, L"SQLiteCache", 127);
+    out->source_info[127] = L'\0';
+    return 1;
+}
+
+static void disk_cache_save(const wchar_t *path, uint64_t fsize, FILETIME mtime, const LoadedImage *thumb)
+{
+    tjhandle tj;
+    unsigned char *jbuf = NULL;
+    unsigned long jsz = 0;
+    int64_t hkey;
+
+    if (!g_db_cs_init || !InterlockedCompareExchange(&g_disk_cache_enabled, 0, 0))
+        return;
+    if (!path || !path[0] || wcsncmp(path, L"zip://", 6) == 0)
+        return;
+    if (!thumb || !thumb->bgr || thumb->w <= 0 || thumb->h <= 0)
+        return;
+
+    tj = tjInitCompress();
+    if (!tj) return;
+    if (tjCompress2(tj, thumb->bgr, thumb->w, thumb->stride, thumb->h,
+                    TJPF_BGR, &jbuf, &jsz, TJSAMP_420, 82, TJFLAG_FASTDCT) != 0 || !jbuf || jsz == 0) {
+        if (jbuf) tjFree(jbuf);
+        tjDestroy(tj);
+        return;
+    }
+    tjDestroy(tj);
+
+    hkey = (int64_t)hash_path_fnv1a(path);
+
+    EnterCriticalSection(&g_db_cs);
+    if (db_ensure_open_locked() && g_stmt_put) {
+        sqlite3_reset(g_stmt_put);
+        sqlite3_bind_int64(g_stmt_put, 1, hkey);
+        sqlite3_bind_int64(g_stmt_put, 2, (int64_t)fsize);
+        sqlite3_bind_int64(g_stmt_put, 3, (int64_t)mtime.dwLowDateTime);
+        sqlite3_bind_int64(g_stmt_put, 4, (int64_t)mtime.dwHighDateTime);
+        sqlite3_bind_int(g_stmt_put,   5, thumb->w);
+        sqlite3_bind_int(g_stmt_put,   6, thumb->h);
+        sqlite3_bind_int64(g_stmt_put, 7, now_unix_sec());
+        sqlite3_bind_blob(g_stmt_put,  8, jbuf, (int)jsz, SQLITE_TRANSIENT);
+        sqlite3_step(g_stmt_put);
+        sqlite3_reset(g_stmt_put);
+        if (++g_db_writes_since_prune >= 200) {
+            g_db_writes_since_prune = 0;
+            db_prune_if_needed_locked();
+        }
+    }
+    LeaveCriticalSection(&g_db_cs);
+    tjFree(jbuf);
+}
+
+void img_cache_set_disk_cache(int enable)
+{
+    InterlockedExchange(&g_disk_cache_enabled, enable ? 1 : 0);
+}
+
+int img_cache_get_disk_cache(void)
+{
+    return InterlockedCompareExchange(&g_disk_cache_enabled, 0, 0) ? 1 : 0;
+}
+
+int img_cache_clear_disk_cache(void)
+{
+    int removed = 0;
+    if (!g_db_cs_init)
+        return 0;
+
+    EnterCriticalSection(&g_db_cs);
+    if (db_ensure_open_locked()) {
+        sqlite3_stmt *st = NULL;
+        if (sqlite3_prepare_v2(g_db, "SELECT COUNT(*) FROM thumbs;", -1, &st, NULL) == SQLITE_OK) {
+            if (sqlite3_step(st) == SQLITE_ROW)
+                removed = sqlite3_column_int(st, 0);
+            sqlite3_finalize(st);
+        }
+        sqlite3_exec(g_db, "DELETE FROM thumbs; VACUUM;", NULL, NULL, NULL);
+    }
+    LeaveCriticalSection(&g_db_cs);
+    return removed;
+}
 
 static int get_stat(const wchar_t *path, uint64_t *out_size, FILETIME *out_mtime)
 {
     WIN32_FILE_ATTRIBUTE_DATA fad;
-    if (!path || !GetFileAttributesExW(path, GetFileExInfoStandard, &fad))
+    if (!path || !path[0])
+        return 0;
+    if (wcsncmp(path, L"zip://", 6) == 0) {
+        *out_size = 1;
+        out_mtime->dwLowDateTime = 0;
+        out_mtime->dwHighDateTime = 0;
+        return 1;
+    }
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad))
         return 0;
     *out_size = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
     *out_mtime = fad.ftLastWriteTime;
@@ -355,6 +666,18 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
                 job_gen = g_tq_gen;
                 is_thumb_job = 1;
                 g_inflight[worker_id] = job_path;
+                g_tactive_cnt++;
+                {
+                    const wchar_t *p = job_path;
+                    const wchar_t *base = p;
+                    while (*p) {
+                        if (*p == L'\\' || *p == L'/' || *p == L'|')
+                            base = p + 1;
+                        p++;
+                    }
+                    wcsncpy(g_tcur_name, base, 259);
+                    g_tcur_name[259] = L'\0';
+                }
                 break;
             }
         }
@@ -377,8 +700,18 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
                 if (!already && !InterlockedCompareExchange(&g_stop, 0, 0)) {
                     LoadedImage img;
                     int dim = is_thumb_job ? THUMB_MAX_DIM : g_max_dim;
-                    if (img_loader_load(job_path, dim, &img)) {
+                    int loaded_ok = 0;
+                    int from_disk = 0;
+                    if (is_thumb_job && disk_cache_load(job_path, fsize, mtime, &img)) {
+                        loaded_ok = 1;
+                        from_disk = 1;
+                    } else if (img_loader_load(job_path, dim, &img)) {
+                        loaded_ok = 1;
+                    }
+                    if (loaded_ok) {
                         int stored_thumb = 0;
+                        if (is_thumb_job && !from_disk)
+                            disk_cache_save(job_path, fsize, mtime, &img);
                         EnterCriticalSection(&g_cs);
                         if (!InterlockedCompareExchange(&g_stop, 0, 0)) {
                             if (is_thumb_job) {
@@ -404,7 +737,15 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
 
         EnterCriticalSection(&g_cs);
         g_inflight[worker_id] = NULL;
+        if (is_thumb_job) {
+            if (g_tactive_cnt > 0) g_tactive_cnt--;
+            if (g_tq_gen == job_gen) g_tbatch_done++;
+            if (g_tactive_cnt == 0 && g_tq_count == 0)
+                g_tcur_name[0] = L'\0';
+        }
         LeaveCriticalSection(&g_cs);
+        if (is_thumb_job && g_notify_hwnd && !InterlockedCompareExchange(&g_stop, 0, 0))
+            PostMessageW(g_notify_hwnd, WM_APP_THUMB_READY, 0, 0);
         free(job_path);
     }
 
@@ -418,6 +759,10 @@ void img_cache_init(int max_dim, HWND notify_hwnd)
     if (!g_cs_init) {
         InitializeCriticalSection(&g_cs);
         g_cs_init = 1;
+    }
+    if (!g_db_cs_init) {
+        InitializeCriticalSection(&g_db_cs);
+        g_db_cs_init = 1;
     }
     g_max_dim = (max_dim > 0) ? max_dim : 2048;
     g_notify_hwnd = notify_hwnd;
@@ -470,6 +815,13 @@ void img_cache_shutdown(void)
         LeaveCriticalSection(&g_cs);
         DeleteCriticalSection(&g_cs);
         g_cs_init = 0;
+    }
+    if (g_db_cs_init) {
+        EnterCriticalSection(&g_db_cs);
+        db_close_locked();
+        LeaveCriticalSection(&g_db_cs);
+        DeleteCriticalSection(&g_db_cs);
+        g_db_cs_init = 0;
     }
 }
 
@@ -549,24 +901,25 @@ void img_cache_set_prefetch(const wchar_t *const *paths, int count)
 
 int img_cache_get_thumb(const wchar_t *path, LoadedImage *out)
 {
-    uint64_t fsize = 0;
-    FILETIME mtime = {0, 0};
-    int hit = 0;
+    int i, hit = 0;
 
-    memset(out, 0, sizeof(*out));
+    if (out)
+        memset(out, 0, sizeof(*out));
     if (!g_cs_init || !path || !path[0])
         return 0;
-    if (!get_stat(path, &fsize, &mtime))
-        return 0;
 
+    /* Pure in-memory lookup: never block the UI thread with NAS/filesystem stat.
+       Staleness is verified asynchronously by background prefetch workers. */
     EnterCriticalSection(&g_cs);
-    {
-        int idx = find_thumb_locked(path, fsize, mtime);
-        if (idx >= 0) {
-            if (clone_image(&g_thumbs[idx].img, out)) {
-                g_thumbs[idx].stamp = ++g_thumb_clock;
+    for (i = 0; i < THUMB_MAX_SLOTS; i++) {
+        if (g_thumbs[i].path && _wcsicmp(g_thumbs[i].path, path) == 0) {
+            if (!out) {
+                hit = 1;
+            } else if (clone_image(&g_thumbs[i].img, out)) {
+                g_thumbs[i].stamp = ++g_thumb_clock;
                 hit = 1;
             }
+            break;
         }
     }
     LeaveCriticalSection(&g_cs);
@@ -586,6 +939,9 @@ void img_cache_set_thumb_prefetch(const wchar_t *const *paths, int count)
     }
     g_tq_count = 0;
     g_tq_gen++;
+    g_tbatch_total = 0;
+    g_tbatch_done = 0;
+    g_tcur_name[0] = L'\0';
 
     if (paths && count > 0) {
         for (i = 0; i < count && g_tq_count < THUMB_MAX_Q; i++) {
@@ -596,10 +952,33 @@ void img_cache_set_thumb_prefetch(const wchar_t *const *paths, int count)
             }
         }
     }
+    g_tbatch_total = g_tq_count;
+    g_tbatch_done = 0;
     LeaveCriticalSection(&g_cs);
 
     if (g_sem_work && g_tq_count > 0)
         ReleaseSemaphore(g_sem_work, g_tq_count, NULL);
+}
+
+void img_cache_get_thumb_progress(int *out_done, int *out_total, int *out_pending,
+                                  wchar_t *out_cur_name, int cur_name_cap)
+{
+    if (out_done) *out_done = 0;
+    if (out_total) *out_total = 0;
+    if (out_pending) *out_pending = 0;
+    if (out_cur_name && cur_name_cap > 0) out_cur_name[0] = L'\0';
+    if (!g_cs_init)
+        return;
+
+    EnterCriticalSection(&g_cs);
+    if (out_done) *out_done = g_tbatch_done;
+    if (out_total) *out_total = g_tbatch_total;
+    if (out_pending) *out_pending = g_tactive_cnt + g_tq_count;
+    if (out_cur_name && cur_name_cap > 0) {
+        wcsncpy(out_cur_name, g_tcur_name, (size_t)(cur_name_cap - 1));
+        out_cur_name[cur_name_cap - 1] = L'\0';
+    }
+    LeaveCriticalSection(&g_cs);
 }
 
 void img_cache_clear(void)
@@ -620,6 +999,9 @@ void img_cache_clear(void)
     }
     g_tq_count = 0;
     g_tq_gen++;
+    g_tbatch_total = 0;
+    g_tbatch_done = 0;
+    g_tcur_name[0] = L'\0';
     for (i = 0; i < CACHE_MAX_SLOTS; i++)
         free_slot_locked(i);
     LeaveCriticalSection(&g_cs);

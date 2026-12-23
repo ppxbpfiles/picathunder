@@ -3,5 +3,6 @@ dist/
 *.o
 *.tmp
 picathunder.ini
+thumbcache.db*
 third_party/libjpeg-turbo/include/
 third_party/libjpeg-turbo/lib64/

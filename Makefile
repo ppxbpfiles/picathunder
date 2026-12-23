@@ -1,13 +1,16 @@
 CC64 := x86_64-w64-mingw32-gcc
 LJP_VER := 3.2.2
 LJP_DIR := third_party/libjpeg-turbo
-CFLAGS := -O2 -Wall -Wextra -Wno-cast-function-type -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 -municode -I$(LJP_DIR)/include
+SQLITE_DIR := third_party/sqlite3
+CFLAGS := -O2 -Wall -Wextra -Wno-cast-function-type -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 -municode -I$(LJP_DIR)/include -I$(SQLITE_DIR)
+SQLITE_CFLAGS := -O2 -w -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DEPRECATED -DSQLITE_DEFAULT_MEMSTATUS=0
 LDFLAGS := -mwindows -static-libgcc
-LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lshell32 -lole32 -luuid -lwindowscodecs -lmsimg32
+LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lshell32 -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32 -lmscms
 
-SRCS := src/main.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c
+SRCS := src/main.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c src/zip_reader.c src/color_mgmt.c src/img_edit.c src/settings_dlg.c
+SQLITE_OBJ := build/sqlite3.o
 TARGET := build/picathunder.exe
-VERSION ?= v0.1.2
+VERSION ?= v0.1.3
 
 .PHONY: all clean deps dist
 
@@ -28,8 +31,11 @@ deps:
 build:
 	mkdir -p build
 
-$(TARGET): $(SRCS) src/img_loader.h src/img_cache.h src/pic_thunder.h src/fx_info.h $(LJP_DIR)/lib64/libturbojpeg.a | build
-	$(CC64) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) $(LIBS)
+$(SQLITE_OBJ): $(SQLITE_DIR)/sqlite3.c $(SQLITE_DIR)/sqlite3.h | build
+	$(CC64) $(SQLITE_CFLAGS) -c $< -o $@
+
+$(TARGET): $(SRCS) $(SQLITE_OBJ) src/img_loader.h src/img_cache.h src/pic_thunder.h src/fx_info.h src/color_mgmt.h src/img_edit.h src/settings_dlg.h $(LJP_DIR)/lib64/libturbojpeg.a | build
+	$(CC64) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) $(SQLITE_OBJ) $(LIBS)
 	x86_64-w64-mingw32-strip --strip-unneeded $@
 
 dist: all

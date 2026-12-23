@@ -6,6 +6,9 @@
 #endif
 #include <windows.h>
 #include <stdint.h>
+#include <stddef.h>
+
+typedef struct ZipArchive ZipArchive;
 
 typedef struct LoadedImage {
     int       w;
@@ -15,12 +18,34 @@ typedef struct LoadedImage {
     wchar_t   source_info[128];
 } LoadedImage;
 
+/* Decoder priority order */
+enum {
+    DECODER_ORDER_DEFAULT     = 0, /* Built-in JPEG -> WIC -> Susie */
+    DECODER_ORDER_WIC_SUSIE   = 1, /* WIC -> Susie (no built-in JPEG) */
+    DECODER_ORDER_SUSIE_FIRST = 2, /* Susie -> Built-in JPEG -> WIC */
+    DECODER_ORDER_SUSIE_WIC   = 3, /* Susie -> WIC (no built-in JPEG) */
+    DECODER_ORDER_WIC_ONLY    = 4, /* WIC only */
+    DECODER_ORDER_SUSIE_ONLY  = 5  /* Susie only */
+};
+
 void img_loader_init(void);
 void img_loader_shutdown(void);
+void img_loader_set_susie_dir(const wchar_t *dir);
+void img_loader_set_decoder_config(int order, const wchar_t *susie_priority, const wchar_t *susie_exclude);
 
-/* Loads an image file via WIC or Susie 00IN (*.sph) plugins into top-down BGR24.
- * If max_dim > 0 and image exceeds max_dim on either side, scales down preserving aspect ratio. */
-int img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out);
+/* Binds/unbinds an active ZipArchive for virtual paths like "zip://123" */
+void img_loader_set_zip(ZipArchive *z);
+
+/* RAW full-develop mode (0 = fast embedded preview, 1 = full demosaic via libraw.dll) */
+void img_loader_set_raw_develop(int enable);
+int  img_loader_get_raw_develop(void);
+int  img_loader_has_libraw(void);
+
+/* Loads from memory buffer (JPEG via libjpeg-turbo, others via WIC) */
+int  img_loader_load_mem(const uint8_t *data, size_t size, int max_dim, const wchar_t *src_tag, LoadedImage *out);
+
+/* Loads an image file (or "zip://<index>" virtual path) into top-down BGR24. */
+int  img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out);
 
 void img_loader_free(LoadedImage *img);
 

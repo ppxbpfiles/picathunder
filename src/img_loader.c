@@ -1,4 +1,6 @@
 #include "img_loader.h"
+#include "zip_reader.h"
+#include "color_mgmt.h"
 #include <turbojpeg.h>
 #include <wincodec.h>
 #include <stdlib.h>
@@ -29,8 +31,190 @@ typedef struct SusiePlugin {
 static SusiePlugin g_plugins[MAX_SUSIE_PLUGINS];
 static int g_num_plugins = 0;
 static int g_plugins_loaded = 0;
+static wchar_t g_susie_custom_dir[MAX_PATH * 2] = L"";
+static int g_decoder_order = DECODER_ORDER_DEFAULT;
+static wchar_t g_susie_priority[512] = L"";
+static wchar_t g_susie_exclude[512] = L"";
 static CRITICAL_SECTION g_susie_cs;
 static int g_susie_cs_init = 0;
+static ZipArchive *g_active_zip = NULL;
+static volatile LONG g_raw_develop_mode = 0;
+
+/* -------------------------------------------------------------------------
+ * Optional dynamic libraw.dll integration (LGPL-clean runtime loading)
+ * ------------------------------------------------------------------------- */
+
+typedef enum LibRawImageFormat {
+    LR_IMAGE_JPEG   = 1,
+    LR_IMAGE_BITMAP = 2
+} LibRawImageFormat;
+
+typedef struct LibRawProcessedImage {
+    enum LibRawImageFormat type;
+    unsigned short height;
+    unsigned short width;
+    unsigned short colors;
+    unsigned short bits;
+    unsigned int   data_size;
+    unsigned char  data[1];
+} LibRawProcessedImage;
+
+typedef void *(*lr_init_fn)(unsigned int flags);
+typedef int   (*lr_open_buffer_fn)(void *lr, const void *buf, size_t size);
+typedef int   (*lr_unpack_fn)(void *lr);
+typedef int   (*lr_unpack_thumb_fn)(void *lr);
+typedef int   (*lr_dcraw_process_fn)(void *lr);
+typedef LibRawProcessedImage *(*lr_make_mem_image_fn)(void *lr, int *errc);
+typedef LibRawProcessedImage *(*lr_make_mem_thumb_fn)(void *lr, int *errc);
+typedef void  (*lr_clear_mem_fn)(LibRawProcessedImage *img);
+typedef void  (*lr_close_fn)(void *lr);
+typedef void  (*lr_set_int_fn)(void *lr, int val);
+
+typedef struct LibRawApi {
+    int                  probed;
+    int                  loaded;
+    HMODULE              mod;
+    lr_init_fn           init;
+    lr_open_buffer_fn    open_buffer;
+    lr_unpack_fn         unpack;
+    lr_unpack_thumb_fn   unpack_thumb;
+    lr_dcraw_process_fn  dcraw_process;
+    lr_make_mem_image_fn make_mem_image;
+    lr_make_mem_thumb_fn make_mem_thumb;
+    lr_clear_mem_fn      clear_mem;
+    lr_close_fn          close;
+    lr_set_int_fn        set_output_bps;
+    lr_set_int_fn        set_output_color;
+} LibRawApi;
+
+static LibRawApi g_libraw;
+
+static int is_raw_ext_w(const wchar_t *path)
+{
+    const wchar_t *dot = wcsrchr(path, L'.');
+    static const wchar_t *const exts[] = {
+        L"dng", L"cr2", L"cr3", L"crw", L"nef", L"nrw",
+        L"arw", L"srf", L"sr2", L"raf", L"orf", L"rw2",
+        L"pef", L"srw", L"3fr", L"mrw", L"rwl", L"raw"
+    };
+    size_t i;
+    if (!dot || !dot[1]) return 0;
+    dot++;
+    for (i = 0; i < sizeof(exts) / sizeof(exts[0]); i++) {
+        if (_wcsicmp(dot, exts[i]) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static HMODULE try_load_libraw_dll(const wchar_t *dir)
+{
+    static const wchar_t *const names[] = {
+        L"libraw.dll", L"libraw_r.dll", L"libraw-23.dll", L"libraw-20.dll"
+    };
+    size_t i;
+    for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        HMODULE m = NULL;
+        if (dir && dir[0]) {
+            wchar_t full[MAX_PATH * 2];
+            _snwprintf(full, MAX_PATH * 2 - 1, L"%ls%ls", dir, names[i]);
+            full[MAX_PATH * 2 - 1] = L'\0';
+            m = LoadLibraryExW(full, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+            if (!m) m = LoadLibraryW(full);
+        } else {
+            m = LoadLibraryW(names[i]);
+        }
+        if (m) return m;
+    }
+    return NULL;
+}
+
+static void get_exe_dir(wchar_t *buf, DWORD cap);
+
+static int ensure_libraw(void)
+{
+    HMODULE m = NULL;
+    wchar_t dir[MAX_PATH * 2];
+    wchar_t sub[MAX_PATH * 2];
+
+    if (g_susie_cs_init) EnterCriticalSection(&g_susie_cs);
+    if (g_libraw.probed) {
+        int ok = g_libraw.loaded;
+        if (g_susie_cs_init) LeaveCriticalSection(&g_susie_cs);
+        return ok;
+    }
+    g_libraw.probed = 1;
+
+    get_exe_dir(dir, MAX_PATH * 2);
+    if (dir[0]) {
+        m = try_load_libraw_dll(dir);
+        if (!m) {
+            _snwprintf(sub, MAX_PATH * 2 - 1, L"%lsplugins\\", dir);
+            sub[MAX_PATH * 2 - 1] = L'\0';
+            m = try_load_libraw_dll(sub);
+        }
+        if (!m) {
+            _snwprintf(sub, MAX_PATH * 2 - 1, L"%lsspi\\", dir);
+            sub[MAX_PATH * 2 - 1] = L'\0';
+            m = try_load_libraw_dll(sub);
+        }
+    }
+    if (!m)
+        m = try_load_libraw_dll(NULL);
+
+    if (m) {
+        g_libraw.mod            = m;
+        g_libraw.init           = (lr_init_fn)GetProcAddress(m, "libraw_init");
+        g_libraw.open_buffer    = (lr_open_buffer_fn)GetProcAddress(m, "libraw_open_buffer");
+        g_libraw.unpack         = (lr_unpack_fn)GetProcAddress(m, "libraw_unpack");
+        g_libraw.unpack_thumb   = (lr_unpack_thumb_fn)GetProcAddress(m, "libraw_unpack_thumb");
+        g_libraw.dcraw_process  = (lr_dcraw_process_fn)GetProcAddress(m, "libraw_dcraw_process");
+        g_libraw.make_mem_image = (lr_make_mem_image_fn)GetProcAddress(m, "libraw_dcraw_make_mem_image");
+        g_libraw.make_mem_thumb = (lr_make_mem_thumb_fn)GetProcAddress(m, "libraw_dcraw_make_mem_thumb");
+        g_libraw.clear_mem      = (lr_clear_mem_fn)GetProcAddress(m, "libraw_dcraw_clear_mem");
+        g_libraw.close          = (lr_close_fn)GetProcAddress(m, "libraw_close");
+        g_libraw.set_output_bps   = (lr_set_int_fn)GetProcAddress(m, "libraw_set_output_bps");
+        g_libraw.set_output_color = (lr_set_int_fn)GetProcAddress(m, "libraw_set_output_color");
+
+        if (g_libraw.init && g_libraw.open_buffer && g_libraw.unpack &&
+            g_libraw.dcraw_process && g_libraw.make_mem_image &&
+            g_libraw.clear_mem && g_libraw.close) {
+            g_libraw.loaded = 1;
+        } else {
+            FreeLibrary(m);
+            memset(&g_libraw, 0, sizeof(g_libraw));
+            g_libraw.probed = 1;
+        }
+    }
+
+    {
+        int ok = g_libraw.loaded;
+        if (g_susie_cs_init) LeaveCriticalSection(&g_susie_cs);
+        return ok;
+    }
+}
+
+void img_loader_set_raw_develop(int enable)
+{
+    InterlockedExchange(&g_raw_develop_mode, enable ? 1 : 0);
+}
+
+int img_loader_get_raw_develop(void)
+{
+    return (int)InterlockedCompareExchange(&g_raw_develop_mode, 0, 0);
+}
+
+int img_loader_has_libraw(void)
+{
+    return ensure_libraw();
+}
+
+void img_loader_set_zip(ZipArchive *z)
+{
+    if (g_susie_cs_init) EnterCriticalSection(&g_susie_cs);
+    g_active_zip = z;
+    if (g_susie_cs_init) LeaveCriticalSection(&g_susie_cs);
+}
 
 static void get_exe_dir(wchar_t *buf, DWORD cap)
 {
@@ -117,6 +301,63 @@ static void scan_susie_dir(const wchar_t *dir)
     FindClose(hFind);
 }
 
+/* Returns 1-based position if plugin `name` matches a comma/semicolon-separated token in `list`, else 0 */
+static int susie_token_rank(const wchar_t *name, const wchar_t *list)
+{
+    const wchar_t *p = list;
+    int rank = 0;
+    if (!name || !name[0] || !list || !list[0])
+        return 0;
+    while (*p) {
+        const wchar_t *start, *end;
+        wchar_t tok[128];
+        size_t len;
+        while (*p == L' ' || *p == L'\t' || *p == L',' || *p == L';') p++;
+        if (!*p) break;
+        start = p;
+        while (*p && *p != L',' && *p != L';') p++;
+        end = p;
+        while (end > start && (end[-1] == L' ' || end[-1] == L'\t')) end--;
+        len = (size_t)(end - start);
+        if (len == 0) continue;
+        rank++;
+        if (len >= 127) len = 127;
+        memcpy(tok, start, len * sizeof(wchar_t));
+        tok[len] = L'\0';
+        if (_wcsicmp(name, tok) == 0)
+            return rank;
+        /* Also allow omitting ".sph" extension */
+        if (len + 4 < 128 && wcschr(tok, L'.') == NULL) {
+            wcscat(tok, L".sph");
+            if (_wcsicmp(name, tok) == 0)
+                return rank;
+        }
+    }
+    return 0;
+}
+
+static void sort_susie_plugins_by_priority(void)
+{
+    int i, j;
+    if (!g_susie_priority[0] || g_num_plugins <= 1)
+        return;
+    /* Stable insertion sort: prioritized plugins first by rank, then original order */
+    for (i = 1; i < g_num_plugins; i++) {
+        SusiePlugin key = g_plugins[i];
+        int kr = susie_token_rank(key.name, g_susie_priority);
+        if (kr == 0) kr = 100000;
+        j = i - 1;
+        while (j >= 0) {
+            int jr = susie_token_rank(g_plugins[j].name, g_susie_priority);
+            if (jr == 0) jr = 100000;
+            if (jr <= kr) break;
+            g_plugins[j + 1] = g_plugins[j];
+            j--;
+        }
+        g_plugins[j + 1] = key;
+    }
+}
+
 static void ensure_susie_plugins(void)
 {
     wchar_t dir[MAX_PATH * 2];
@@ -126,21 +367,77 @@ static void ensure_susie_plugins(void)
         return;
     g_plugins_loaded = 1;
 
-    get_exe_dir(dir, MAX_PATH * 2);
-    if (!dir[0])
-        return;
+    /* 1. Optional user-specified Susie plugin folder */
+    if (g_susie_custom_dir[0]) {
+        size_t len = wcslen(g_susie_custom_dir);
+        wcsncpy(sub, g_susie_custom_dir, MAX_PATH * 2 - 2);
+        sub[MAX_PATH * 2 - 2] = L'\0';
+        if (len > 0 && sub[len - 1] != L'\\' && sub[len - 1] != L'/') {
+            sub[len] = L'\\';
+            sub[len + 1] = L'\0';
+        }
+        scan_susie_dir(sub);
+    }
 
-    /* Search exe dir, exe_dir\spi\, exe_dir\plugins\, and parent dir */
-    scan_susie_dir(dir);
-    _snwprintf(sub, MAX_PATH * 2 - 1, L"%lsspi\\", dir);
-    sub[MAX_PATH * 2 - 1] = L'\0';
-    scan_susie_dir(sub);
-    _snwprintf(sub, MAX_PATH * 2 - 1, L"%lsplugins\\", dir);
-    sub[MAX_PATH * 2 - 1] = L'\0';
-    scan_susie_dir(sub);
-    _snwprintf(sub, MAX_PATH * 2 - 1, L"%ls..\\", dir);
-    sub[MAX_PATH * 2 - 1] = L'\0';
-    scan_susie_dir(sub);
+    get_exe_dir(dir, MAX_PATH * 2);
+    if (dir[0]) {
+        /* 2. Standard viewer locations: exe dir, exe_dir\spi\, exe_dir\plugins\ */
+        scan_susie_dir(dir);
+        _snwprintf(sub, MAX_PATH * 2 - 1, L"%lsspi\\", dir);
+        sub[MAX_PATH * 2 - 1] = L'\0';
+        scan_susie_dir(sub);
+        _snwprintf(sub, MAX_PATH * 2 - 1, L"%lsplugins\\", dir);
+        sub[MAX_PATH * 2 - 1] = L'\0';
+        scan_susie_dir(sub);
+    }
+
+    sort_susie_plugins_by_priority();
+}
+
+void img_loader_set_decoder_config(int order, const wchar_t *susie_priority, const wchar_t *susie_exclude)
+{
+    if (g_susie_cs_init)
+        EnterCriticalSection(&g_susie_cs);
+    if (order < DECODER_ORDER_DEFAULT || order > DECODER_ORDER_SUSIE_ONLY)
+        order = DECODER_ORDER_DEFAULT;
+    g_decoder_order = order;
+    if (susie_priority && susie_priority[0]) {
+        wcsncpy(g_susie_priority, susie_priority, 511);
+        g_susie_priority[511] = L'\0';
+    } else {
+        g_susie_priority[0] = L'\0';
+    }
+    if (susie_exclude && susie_exclude[0]) {
+        wcsncpy(g_susie_exclude, susie_exclude, 511);
+        g_susie_exclude[511] = L'\0';
+    } else {
+        g_susie_exclude[0] = L'\0';
+    }
+    if (g_plugins_loaded)
+        sort_susie_plugins_by_priority();
+    if (g_susie_cs_init)
+        LeaveCriticalSection(&g_susie_cs);
+}
+
+void img_loader_set_susie_dir(const wchar_t *dir)
+{
+    int i;
+    if (g_susie_cs_init)
+        EnterCriticalSection(&g_susie_cs);
+    if (dir && dir[0]) {
+        wcsncpy(g_susie_custom_dir, dir, MAX_PATH * 2 - 1);
+        g_susie_custom_dir[MAX_PATH * 2 - 1] = L'\0';
+    } else {
+        g_susie_custom_dir[0] = L'\0';
+    }
+    for (i = 0; i < g_num_plugins; i++) {
+        if (g_plugins[i].mod)
+            FreeLibrary(g_plugins[i].mod);
+    }
+    g_num_plugins = 0;
+    g_plugins_loaded = 0;
+    if (g_susie_cs_init)
+        LeaveCriticalSection(&g_susie_cs);
 }
 
 void img_loader_init(void)
@@ -150,6 +447,7 @@ void img_loader_init(void)
         g_susie_cs_init = 1;
     }
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    color_mgmt_init();
 }
 
 void img_loader_shutdown(void)
@@ -163,11 +461,16 @@ void img_loader_shutdown(void)
     }
     g_num_plugins = 0;
     g_plugins_loaded = 0;
+    if (g_libraw.mod) {
+        FreeLibrary(g_libraw.mod);
+        memset(&g_libraw, 0, sizeof(g_libraw));
+    }
     if (g_susie_cs_init) {
         LeaveCriticalSection(&g_susie_cs);
         DeleteCriticalSection(&g_susie_cs);
         g_susie_cs_init = 0;
     }
+    color_mgmt_shutdown();
     CoUninitialize();
 }
 
@@ -259,6 +562,59 @@ static int resize_bgr24(LoadedImage *img, int max_dim)
     img->h = dh;
     img->stride = dstride;
     return 1;
+}
+
+static void append_icc_tag(wchar_t *src_info)
+{
+    size_t len = wcslen(src_info);
+    if (len + 7 < 128)
+        wcscat(src_info, L" [ICC]");
+}
+
+static void apply_wic_frame_icc(
+    IWICImagingFactory *factory,
+    IWICBitmapFrameDecode *frame,
+    LoadedImage *out,
+    int max_dim)
+{
+    UINT cnt = 0;
+    uint8_t *icc = NULL;
+    size_t icc_sz = 0;
+
+    if (!color_mgmt_get_enabled() || (max_dim > 0 && max_dim <= 256))
+        return;
+
+    if (frame && factory && SUCCEEDED(frame->lpVtbl->GetColorContexts(frame, 0, NULL, &cnt)) && cnt > 0) {
+        IWICColorContext *ctx = NULL;
+        if (SUCCEEDED(factory->lpVtbl->CreateColorContext(factory, &ctx)) && ctx) {
+            UINT got = 0;
+            if (SUCCEEDED(frame->lpVtbl->GetColorContexts(frame, 1, &ctx, &got)) && got >= 1) {
+                WICColorContextType ctype = WICColorContextUninitialized;
+                if (SUCCEEDED(ctx->lpVtbl->GetType(ctx, &ctype)) && ctype == WICColorContextProfile) {
+                    UINT cb = 0;
+                    if (SUCCEEDED(ctx->lpVtbl->GetProfileBytes(ctx, 0, NULL, &cb)) &&
+                        cb >= 128 && cb <= (8u << 20)) {
+                        icc = (uint8_t *)malloc(cb);
+                        if (icc) {
+                            UINT actual = 0;
+                            if (SUCCEEDED(ctx->lpVtbl->GetProfileBytes(ctx, cb, icc, &actual)) && actual >= 128) {
+                                icc_sz = actual;
+                            } else {
+                                free(icc);
+                                icc = NULL;
+                            }
+                        }
+                    }
+                }
+            }
+            ctx->lpVtbl->Release(ctx);
+        }
+    }
+
+    if (color_mgmt_apply_bgr24(out->bgr, out->w, out->h, out->stride, icc, icc_sz))
+        append_icc_tag(out->source_info);
+
+    free(icc);
 }
 
 /* -------------------------------------------------------------------------
@@ -370,6 +726,7 @@ static int load_via_wic(const wchar_t *path, int max_dim, LoadedImage *out)
     out->stride = stride;
     out->bgr = bgr;
     wcsncpy(out->source_info, L"WIC", 127);
+    apply_wic_frame_icc(factory, frame, out, max_dim);
     bgr = NULL;
     ok = 1;
 
@@ -493,6 +850,9 @@ static int load_via_susie(const wchar_t *path, int max_dim, LoadedImage *out)
         SusiePlugin *p = &g_plugins[i];
         HLOCAL hbi = NULL, hbm = NULL;
         int ret = -1;
+
+        if (susie_token_rank(p->name, g_susie_exclude) > 0)
+            continue;
 
         if (p->is_sup_w && p->get_pic_w) {
             if (!p->is_sup_w(path, hdr))
@@ -640,6 +1000,15 @@ static int load_via_libjpeg_turbo(const wchar_t *path, int max_dim, LoadedImage 
     if (max_dim > 0 && (out->w > max_dim || out->h > max_dim))
         resize_bgr24(out, max_dim);
 
+    if (color_mgmt_get_enabled() && !(max_dim > 0 && max_dim <= 256)) {
+        uint8_t *icc = NULL;
+        size_t icc_sz = 0;
+        color_mgmt_extract_jpeg_icc(file_buf, (size_t)fsize.QuadPart, &icc, &icc_sz);
+        if (color_mgmt_apply_bgr24(out->bgr, out->w, out->h, out->stride, icc, icc_sz))
+            append_icc_tag(out->source_info);
+        free(icc);
+    }
+
 done:
     free(bgr);
     if (tj) tjDestroy(tj);
@@ -647,20 +1016,572 @@ done:
     return ok;
 }
 
+static int decode_jpeg_mem(const uint8_t *data, size_t size, int max_dim, const wchar_t *src_tag, LoadedImage *out)
+{
+    tjhandle tj = NULL;
+    int w = 0, h = 0, subsamp = 0, cs = 0;
+    int tw, th, stride;
+    uint8_t *bgr = NULL;
+    int ok = 0;
+
+    if (!data || size < 4 || data[0] != 0xFF || data[1] != 0xD8 || data[2] != 0xFF)
+        return 0;
+
+    tj = tjInitDecompress();
+    if (!tj) return 0;
+
+    if (tjDecompressHeader3(tj, data, (unsigned long)size, &w, &h, &subsamp, &cs) != 0 ||
+        w <= 0 || h <= 0 || w > 16384 || h > 16384)
+        goto done;
+
+    tw = w;
+    th = h;
+    if (max_dim > 0 && (w > max_dim || h > max_dim)) {
+        int nfactors = 0;
+        tjscalingfactor *factors = tjGetScalingFactors(&nfactors);
+        if (factors && nfactors > 0) {
+            int i, best_w = w, best_h = h;
+            for (i = 0; i < nfactors; i++) {
+                int sw = TJSCALED(w, factors[i]);
+                int sh = TJSCALED(h, factors[i]);
+                if ((sw >= max_dim || sh >= max_dim) && sw < best_w) {
+                    best_w = sw;
+                    best_h = sh;
+                }
+            }
+            tw = best_w;
+            th = best_h;
+        }
+    }
+
+    stride = (tw * 3 + 3) & ~3;
+    bgr = (uint8_t *)malloc((size_t)stride * (size_t)th);
+    if (!bgr) goto done;
+
+    if (tjDecompress2(tj, data, (unsigned long)size,
+                      bgr, tw, stride, th, TJPF_BGR, TJFLAG_FASTDCT) != 0)
+        goto done;
+
+    out->w = tw;
+    out->h = th;
+    out->stride = stride;
+    out->bgr = bgr;
+    wcsncpy(out->source_info, src_tag ? src_tag : L"turbojpeg", 127);
+    bgr = NULL;
+    ok = 1;
+
+    if (max_dim > 0 && (out->w > max_dim || out->h > max_dim))
+        resize_bgr24(out, max_dim);
+
+    if (color_mgmt_get_enabled() && !(max_dim > 0 && max_dim <= 256)) {
+        uint8_t *icc = NULL;
+        size_t icc_sz = 0;
+        color_mgmt_extract_jpeg_icc(data, size, &icc, &icc_sz);
+        if (color_mgmt_apply_bgr24(out->bgr, out->w, out->h, out->stride, icc, icc_sz))
+            append_icc_tag(out->source_info);
+        free(icc);
+    }
+
+done:
+    free(bgr);
+    if (tj) tjDestroy(tj);
+    return ok;
+}
+
+static int decode_wic_mem(const uint8_t *data, size_t size, int max_dim, const wchar_t *src_tag, LoadedImage *out)
+{
+    IWICImagingFactory *factory = NULL;
+    IWICStream *stream = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    IWICBitmapFrameDecode *frame = NULL;
+    IWICFormatConverter *conv = NULL;
+    IWICBitmapScaler *scaler = NULL;
+    IWICBitmapSource *src = NULL;
+    UINT w = 0, h = 0, tw = 0, th = 0;
+    int stride;
+    uint8_t *bgra = NULL, *bgr = NULL;
+    HRESULT hr;
+    int ok = 0;
+
+    if (!data || size == 0 || size > 0x7FFFFFFFu) return 0;
+
+    hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                          &IID_IWICImagingFactory, (void **)&factory);
+    if (FAILED(hr) || !factory) return 0;
+
+    hr = factory->lpVtbl->CreateStream(factory, &stream);
+    if (FAILED(hr) || !stream) goto done;
+
+    hr = stream->lpVtbl->InitializeFromMemory(stream, (BYTE *)data, (DWORD)size);
+    if (FAILED(hr)) goto done;
+
+    hr = factory->lpVtbl->CreateDecoderFromStream(
+        factory, (IStream *)stream, NULL, WICDecodeMetadataCacheOnDemand, &decoder);
+    if (FAILED(hr) || !decoder) goto done;
+
+    hr = decoder->lpVtbl->GetFrame(decoder, 0, &frame);
+    if (FAILED(hr) || !frame) goto done;
+
+    hr = frame->lpVtbl->GetSize(frame, &w, &h);
+    if (FAILED(hr) || w == 0 || h == 0 || w > 16384 || h > 16384) goto done;
+
+    tw = w; th = h;
+    if (max_dim > 0 && ((int)w > max_dim || (int)h > max_dim)) {
+        if (w >= h) { tw = (UINT)max_dim; th = (UINT)((double)h * (double)max_dim / (double)w + 0.5); }
+        else        { th = (UINT)max_dim; tw = (UINT)((double)w * (double)max_dim / (double)h + 0.5); }
+        if (tw < 1) tw = 1;
+        if (th < 1) th = 1;
+    }
+
+    src = (IWICBitmapSource *)frame;
+    if (tw != w || th != h) {
+        hr = factory->lpVtbl->CreateBitmapScaler(factory, &scaler);
+        if (SUCCEEDED(hr) && scaler &&
+            SUCCEEDED(scaler->lpVtbl->Initialize(scaler, src, tw, th, WICBitmapInterpolationModeFant))) {
+            src = (IWICBitmapSource *)scaler;
+            w = tw; h = th;
+        }
+    }
+
+    hr = factory->lpVtbl->CreateFormatConverter(factory, &conv);
+    if (FAILED(hr) || !conv) goto done;
+    hr = conv->lpVtbl->Initialize(conv, src, &GUID_WICPixelFormat32bppBGRA,
+        WICBitmapDitherTypeNone, NULL, 0.0, WICBitmapPaletteTypeCustom);
+    if (FAILED(hr)) goto done;
+
+    bgra = (uint8_t *)malloc((size_t)w * (size_t)h * 4u);
+    stride = ((int)w * 3 + 3) & ~3;
+    bgr = (uint8_t *)malloc((size_t)stride * (size_t)h);
+    if (!bgra || !bgr) goto done;
+
+    if (FAILED(conv->lpVtbl->CopyPixels(conv, NULL, w * 4u, w * h * 4u, bgra)))
+        goto done;
+
+    {
+        UINT y, x;
+        for (y = 0; y < h; y++) {
+            const uint8_t *srow = bgra + (size_t)y * (size_t)w * 4u;
+            uint8_t *drow = bgr + (size_t)y * (size_t)stride;
+            for (x = 0; x < w; x++) {
+                uint32_t a = srow[x * 4 + 3];
+                drow[x * 3 + 0] = (uint8_t)((srow[x * 4 + 0] * a + 127u) / 255u);
+                drow[x * 3 + 1] = (uint8_t)((srow[x * 4 + 1] * a + 127u) / 255u);
+                drow[x * 3 + 2] = (uint8_t)((srow[x * 4 + 2] * a + 127u) / 255u);
+            }
+            if ((int)(w * 3) < stride)
+                memset(drow + w * 3, 0, (size_t)(stride - (int)(w * 3)));
+        }
+    }
+
+    out->w = (int)w;
+    out->h = (int)h;
+    out->stride = stride;
+    out->bgr = bgr;
+    wcsncpy(out->source_info, src_tag ? src_tag : L"WIC(mem)", 127);
+    apply_wic_frame_icc(factory, frame, out, max_dim);
+    bgr = NULL;
+    ok = 1;
+
+done:
+    free(bgra);
+    free(bgr);
+    if (conv) conv->lpVtbl->Release(conv);
+    if (scaler) scaler->lpVtbl->Release(scaler);
+    if (frame) frame->lpVtbl->Release(frame);
+    if (decoder) decoder->lpVtbl->Release(decoder);
+    if (stream) stream->lpVtbl->Release(stream);
+    if (factory) factory->lpVtbl->Release(factory);
+    return ok;
+}
+
+static int decode_susie_mem(
+    const uint8_t *data,
+    size_t size,
+    const wchar_t *hint_name,
+    int max_dim,
+    LoadedImage *out)
+{
+    uint8_t hdr[2048];
+    size_t copy_len;
+    int i;
+    const wchar_t *wname = (hint_name && hint_name[0]) ? hint_name : L"image.bin";
+    char aname[MAX_PATH * 2];
+
+    if (!data || size == 0)
+        return 0;
+
+    if (g_susie_cs_init)
+        EnterCriticalSection(&g_susie_cs);
+    ensure_susie_plugins();
+    if (g_num_plugins == 0) {
+        if (g_susie_cs_init)
+            LeaveCriticalSection(&g_susie_cs);
+        return 0;
+    }
+
+    memset(hdr, 0, sizeof(hdr));
+    copy_len = (size < sizeof(hdr)) ? size : sizeof(hdr);
+    memcpy(hdr, data, copy_len);
+    WideCharToMultiByte(CP_ACP, 0, wname, -1, aname, sizeof(aname), NULL, NULL);
+
+    for (i = 0; i < g_num_plugins; i++) {
+        SusiePlugin *p = &g_plugins[i];
+        HLOCAL hbi = NULL, hbm = NULL;
+        int ret = -1;
+
+        /* Skip ifcover* and user-excluded plugins */
+        if (_wcsnicmp(p->name, L"ifcover", 7) == 0)
+            continue;
+        if (susie_token_rank(p->name, g_susie_exclude) > 0)
+            continue;
+
+        if (p->is_sup_w && p->get_pic_w) {
+            if (!p->is_sup_w(wname, hdr))
+                continue;
+            ret = p->get_pic_w((const wchar_t *)data, (LONG_PTR)size, 1, &hbi, &hbm, NULL, 0);
+        } else if (p->is_sup_a && p->get_pic_a) {
+            if (!p->is_sup_a(aname, hdr))
+                continue;
+            ret = p->get_pic_a((const char *)data, (LONG_PTR)size, 1, &hbi, &hbm, NULL, 0);
+        }
+
+        if (ret == 0 && hbi && hbm) {
+            wchar_t tag[128];
+            int ok;
+            _snwprintf(tag, 127, L"Archive/%ls", p->name);
+            tag[127] = L'\0';
+            ok = dib_to_loaded_image(hbi, hbm, max_dim, tag, out);
+            LocalFree(hbi);
+            LocalFree(hbm);
+            if (ok) {
+                if (g_susie_cs_init)
+                    LeaveCriticalSection(&g_susie_cs);
+                return 1;
+            }
+        } else {
+            if (hbi) LocalFree(hbi);
+            if (hbm) LocalFree(hbm);
+        }
+    }
+
+    if (g_susie_cs_init)
+        LeaveCriticalSection(&g_susie_cs);
+    return 0;
+}
+
+int img_loader_load_mem(const uint8_t *data, size_t size, int max_dim, const wchar_t *src_tag, LoadedImage *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!data || size == 0) return 0;
+    if (decode_jpeg_mem(data, size, max_dim, src_tag ? src_tag : L"Archive/turbojpeg", out))
+        return 1;
+    if (decode_wic_mem(data, size, max_dim, src_tag ? src_tag : L"Archive/WIC", out))
+        return 1;
+    if (decode_susie_mem(data, size, src_tag, max_dim, out))
+        return 1;
+    return 0;
+}
+
+static int read_file_bytes(const wchar_t *path, size_t max_bytes, uint8_t **out_buf, size_t *out_sz)
+{
+    HANDLE h;
+    LARGE_INTEGER fsz;
+    uint8_t *buf;
+    DWORD rd = 0;
+    size_t total = 0;
+
+    *out_buf = NULL;
+    *out_sz = 0;
+
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    if (!GetFileSizeEx(h, &fsz) || fsz.QuadPart <= 0 || (uint64_t)fsz.QuadPart > (uint64_t)max_bytes) {
+        CloseHandle(h);
+        return 0;
+    }
+
+    buf = (uint8_t *)malloc((size_t)fsz.QuadPart);
+    if (!buf) {
+        CloseHandle(h);
+        return 0;
+    }
+
+    while (total < (size_t)fsz.QuadPart) {
+        DWORD chunk = (DWORD)((size_t)fsz.QuadPart - total > (16u << 20)
+                              ? (16u << 20) : ((size_t)fsz.QuadPart - total));
+        if (!ReadFile(h, buf + total, chunk, &rd, NULL) || rd == 0) {
+            free(buf);
+            CloseHandle(h);
+            return 0;
+        }
+        total += rd;
+    }
+    CloseHandle(h);
+    *out_buf = buf;
+    *out_sz = total;
+    return 1;
+}
+
+static int convert_libraw_bitmap(
+    const LibRawProcessedImage *pimg,
+    int max_dim,
+    const wchar_t *tag,
+    LoadedImage *out)
+{
+    int sw = (int)pimg->width;
+    int sh = (int)pimg->height;
+    int dw = sw, dh = sh;
+    int stride, y, x;
+    uint8_t *bgr;
+
+    if (sw <= 0 || sh <= 0 || (pimg->colors != 3 && pimg->colors != 1))
+        return 0;
+    if (pimg->bits != 8 && pimg->bits != 16)
+        return 0;
+
+    if (max_dim > 0 && (sw > max_dim || sh > max_dim)) {
+        if (sw >= sh) {
+            dw = max_dim;
+            dh = (int)((int64_t)sh * max_dim / sw);
+        } else {
+            dh = max_dim;
+            dw = (int)((int64_t)sw * max_dim / sh);
+        }
+        if (dw < 1) dw = 1;
+        if (dh < 1) dh = 1;
+    }
+
+    stride = (dw * 3 + 3) & ~3;
+    bgr = (uint8_t *)malloc((size_t)stride * (size_t)dh);
+    if (!bgr)
+        return 0;
+
+    for (y = 0; y < dh; y++) {
+        int sy = (dh == sh) ? y : (int)((int64_t)y * sh / dh);
+        uint8_t *drow = bgr + (size_t)y * (size_t)stride;
+        for (x = 0; x < dw; x++) {
+            int sx = (dw == sw) ? x : (int)((int64_t)x * sw / dw);
+            size_t si = ((size_t)sy * (size_t)sw + (size_t)sx) * (size_t)pimg->colors;
+            uint8_t r, g, b;
+            if (pimg->bits == 8) {
+                if (pimg->colors == 3) {
+                    r = pimg->data[si + 0];
+                    g = pimg->data[si + 1];
+                    b = pimg->data[si + 2];
+                } else {
+                    r = g = b = pimg->data[si];
+                }
+            } else {
+                const uint16_t *p16 = (const uint16_t *)pimg->data;
+                if (pimg->colors == 3) {
+                    r = (uint8_t)(p16[si + 0] >> 8);
+                    g = (uint8_t)(p16[si + 1] >> 8);
+                    b = (uint8_t)(p16[si + 2] >> 8);
+                } else {
+                    r = g = b = (uint8_t)(p16[si] >> 8);
+                }
+            }
+            drow[x * 3 + 0] = b;
+            drow[x * 3 + 1] = g;
+            drow[x * 3 + 2] = r;
+        }
+        if (dw * 3 < stride)
+            memset(drow + dw * 3, 0, (size_t)(stride - dw * 3));
+    }
+
+    out->w = dw;
+    out->h = dh;
+    out->stride = stride;
+    out->bgr = bgr;
+    wcsncpy(out->source_info, tag, 127);
+    return 1;
+}
+
+static int load_raw_embedded_jpeg_mem(
+    const uint8_t *buf,
+    size_t sz,
+    int max_dim,
+    LoadedImage *out)
+{
+    tjhandle tj = tjInitDecompress();
+    size_t i, best_pos = 0;
+    uint64_t best_area = 0;
+
+    if (!tj)
+        return 0;
+
+    for (i = 0; i + 16 < sz; i++) {
+        if (buf[i] == 0xFF && buf[i + 1] == 0xD8 && buf[i + 2] == 0xFF) {
+            uint8_t m = buf[i + 3];
+            if ((m >= 0xE0 && m <= 0xEF) || m == 0xDB || m == 0xC0 || m == 0xC4) {
+                int w = 0, h = 0, subsamp = 0, cs = 0;
+                if (tjDecompressHeader3(tj, buf + i, (unsigned long)(sz - i),
+                                        &w, &h, &subsamp, &cs) == 0) {
+                    uint64_t area = (uint64_t)w * (uint64_t)h;
+                    if (w >= 64 && h >= 64 && area > best_area) {
+                        best_area = area;
+                        best_pos = i;
+                    }
+                }
+            }
+        }
+    }
+    tjDestroy(tj);
+
+    if (best_area == 0)
+        return 0;
+    return decode_jpeg_mem(buf + best_pos, sz - best_pos, max_dim, L"RAW(Preview)", out);
+}
+
+static int load_via_raw(const wchar_t *path, int max_dim, LoadedImage *out)
+{
+    uint8_t *buf = NULL;
+    size_t sz = 0;
+    int develop = img_loader_get_raw_develop();
+    int is_thumb = (max_dim > 0 && max_dim <= 256);
+    int ok = 0;
+
+    if (!is_raw_ext_w(path))
+        return 0;
+
+    if (!read_file_bytes(path, 128u << 20, &buf, &sz))
+        return 0;
+
+    if (ensure_libraw()) {
+        void *lr = g_libraw.init(0);
+        if (lr) {
+            if (g_libraw.open_buffer(lr, buf, sz) == 0) {
+                if (develop && !is_thumb) {
+                    if (g_libraw.set_output_bps)   g_libraw.set_output_bps(lr, 8);
+                    if (g_libraw.set_output_color) g_libraw.set_output_color(lr, 1);
+                    if (g_libraw.unpack(lr) == 0 && g_libraw.dcraw_process(lr) == 0) {
+                        int errc = 0;
+                        LibRawProcessedImage *pimg = g_libraw.make_mem_image(lr, &errc);
+                        if (pimg) {
+                            if (pimg->type == LR_IMAGE_BITMAP)
+                                ok = convert_libraw_bitmap(pimg, max_dim, L"LibRaw(RAW)", out);
+                            g_libraw.clear_mem(pimg);
+                        }
+                    }
+                } else if (g_libraw.unpack_thumb && g_libraw.make_mem_thumb) {
+                    if (g_libraw.unpack_thumb(lr) == 0) {
+                        int errc = 0;
+                        LibRawProcessedImage *pimg = g_libraw.make_mem_thumb(lr, &errc);
+                        if (pimg) {
+                            if (pimg->type == LR_IMAGE_JPEG)
+                                ok = decode_jpeg_mem(pimg->data, pimg->data_size, max_dim, L"LibRaw(Thumb)", out);
+                            else if (pimg->type == LR_IMAGE_BITMAP)
+                                ok = convert_libraw_bitmap(pimg, max_dim, L"LibRaw(Thumb)", out);
+                            g_libraw.clear_mem(pimg);
+                        }
+                    }
+                }
+            }
+            g_libraw.close(lr);
+        }
+    }
+
+    if (!ok)
+        ok = load_raw_embedded_jpeg_mem(buf, sz, max_dim, out);
+
+    free(buf);
+    return ok;
+}
+
+static int decode_mem_with_order(const uint8_t *buf, size_t sz, const wchar_t *hint_name, int max_dim, LoadedImage *out)
+{
+    int ord = g_decoder_order;
+    switch (ord) {
+    case DECODER_ORDER_WIC_SUSIE:
+        if (decode_wic_mem(buf, sz, max_dim, L"Archive/WIC", out)) return 1;
+        if (decode_susie_mem(buf, sz, hint_name, max_dim, out)) return 1;
+        return 0;
+    case DECODER_ORDER_SUSIE_FIRST:
+        if (decode_susie_mem(buf, sz, hint_name, max_dim, out)) return 1;
+        if (decode_jpeg_mem(buf, sz, max_dim, L"Archive/turbojpeg", out)) return 1;
+        if (decode_wic_mem(buf, sz, max_dim, L"Archive/WIC", out)) return 1;
+        return 0;
+    case DECODER_ORDER_SUSIE_WIC:
+        if (decode_susie_mem(buf, sz, hint_name, max_dim, out)) return 1;
+        if (decode_wic_mem(buf, sz, max_dim, L"Archive/WIC", out)) return 1;
+        return 0;
+    case DECODER_ORDER_WIC_ONLY:
+        return decode_wic_mem(buf, sz, max_dim, L"Archive/WIC", out);
+    case DECODER_ORDER_SUSIE_ONLY:
+        return decode_susie_mem(buf, sz, hint_name, max_dim, out);
+    case DECODER_ORDER_DEFAULT:
+    default:
+        if (decode_jpeg_mem(buf, sz, max_dim, L"Archive/turbojpeg", out)) return 1;
+        if (decode_wic_mem(buf, sz, max_dim, L"Archive/WIC", out)) return 1;
+        if (decode_susie_mem(buf, sz, hint_name, max_dim, out)) return 1;
+        return 0;
+    }
+}
+
 int img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out)
 {
+    int ord = g_decoder_order;
     memset(out, 0, sizeof(*out));
     if (!path || !path[0])
         return 0;
 
-    /* Fast path: libjpeg-turbo direct decode for JPEGs */
-    if (load_via_libjpeg_turbo(path, max_dim, out))
+    /* Virtual ZIP entry path: "zip://<index>" */
+    if (wcsncmp(path, L"zip://", 6) == 0) {
+        size_t idx = (size_t)_wtoi(path + 6);
+        ZipArchive *z = NULL;
+        uint8_t *buf = NULL;
+        size_t sz = 0;
+        wchar_t hint_name[MAX_PATH] = L"";
+        int ok = 0;
+        if (g_susie_cs_init) EnterCriticalSection(&g_susie_cs);
+        z = g_active_zip;
+        if (z) {
+            const ZipEntry *e = zip_reader_get(z, idx);
+            if (e && e->path) {
+                wcsncpy(hint_name, e->path, MAX_PATH - 1);
+                hint_name[MAX_PATH - 1] = L'\0';
+            }
+            ok = zip_reader_extract(z, idx, 64ULL * 1024ULL * 1024ULL, &buf, &sz);
+        }
+        if (g_susie_cs_init) LeaveCriticalSection(&g_susie_cs);
+        if (ok && buf) {
+            int res = decode_mem_with_order(buf, sz, hint_name[0] ? hint_name : NULL, max_dim, out);
+            free(buf);
+            return res;
+        }
+        free(buf);
+        return 0;
+    }
+
+    /* RAW fast preview / optional libraw.dll full demosaic */
+    if (load_via_raw(path, max_dim, out))
         return 1;
-    /* WIC for PNG / BMP / GIF / TIFF / etc. */
-    if (load_via_wic(path, max_dim, out))
-        return 1;
-    /* Susie 00IN plugins (*.sph) */
-    if (load_via_susie(path, max_dim, out))
-        return 1;
-    return 0;
+
+    switch (ord) {
+    case DECODER_ORDER_WIC_SUSIE:
+        if (load_via_wic(path, max_dim, out)) return 1;
+        if (load_via_susie(path, max_dim, out)) return 1;
+        return 0;
+    case DECODER_ORDER_SUSIE_FIRST:
+        if (load_via_susie(path, max_dim, out)) return 1;
+        if (load_via_libjpeg_turbo(path, max_dim, out)) return 1;
+        if (load_via_wic(path, max_dim, out)) return 1;
+        return 0;
+    case DECODER_ORDER_SUSIE_WIC:
+        if (load_via_susie(path, max_dim, out)) return 1;
+        if (load_via_wic(path, max_dim, out)) return 1;
+        return 0;
+    case DECODER_ORDER_WIC_ONLY:
+        return load_via_wic(path, max_dim, out);
+    case DECODER_ORDER_SUSIE_ONLY:
+        return load_via_susie(path, max_dim, out);
+    case DECODER_ORDER_DEFAULT:
+    default:
+        if (load_via_libjpeg_turbo(path, max_dim, out)) return 1;
+        if (load_via_wic(path, max_dim, out)) return 1;
+        if (load_via_susie(path, max_dim, out)) return 1;
+        return 0;
+    }
 }

@@ -1,0 +1,51 @@
+#ifndef PICATHUNDER_IMG_EDIT_H
+#define PICATHUNDER_IMG_EDIT_H
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include "img_loader.h"
+
+/* Deep-copies a LoadedImage (returns 1 on success). */
+int img_edit_clone(const LoadedImage *src, LoadedImage *dst);
+
+/* Flips image in-place: horizontal (horiz=1) or vertical (horiz=0). */
+void img_edit_flip(LoadedImage *img, int horiz);
+
+/* Crops image to [x0, y0, x1, y1) in image pixel coordinates. */
+int img_edit_crop(LoadedImage *img, int x0, int y0, int x1, int y1);
+
+/* High-quality area/bilinear resize to (new_w, new_h). */
+int img_edit_resize(LoadedImage *img, int new_w, int new_h);
+
+/*
+ * Rotates image by `angle_deg` (positive = clockwise, negative = counter-clockwise)
+ * using bilinear interpolation. When `auto_crop` is non-zero and |angle_deg| <= 20,
+ * automatically crops to the largest inscribed rectangle to avoid dark corner wedges.
+ */
+int img_edit_rotate_arbitrary(LoadedImage *img, double angle_deg, int auto_crop);
+
+/* Quick tone adjustments (in-place). */
+void img_edit_auto_levels(LoadedImage *img);
+void img_edit_brightness_contrast(LoadedImage *img, int bright_delta, int contrast_delta);
+void img_edit_sharpen(LoadedImage *img);
+void img_edit_grayscale(LoadedImage *img);
+
+/* Saves LoadedImage to JPEG (libjpeg-turbo, quality 1..100), PNG (WIC), or BMP. */
+int img_edit_save_file(const LoadedImage *img, const wchar_t *path, int jpeg_quality);
+
+/* Copies LoadedImage as CF_DIB to Windows clipboard. */
+int img_edit_copy_to_clipboard(HWND hwnd, const LoadedImage *img);
+
+/* Shows a lightweight modal Resize dialog; returns 1 if user clicked OK. */
+int img_edit_resize_dialog(HWND parent, int cur_w, int cur_h, int *out_w, int *out_h);
+
+/* Drawing & annotation tools (all coordinates in image pixel space). */
+void img_edit_draw_line(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color, int thickness);
+void img_edit_fill_rect(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color);
+void img_edit_flood_fill(LoadedImage *img, int sx, int sy, COLORREF color, int tolerance);
+int  img_edit_draw_text(LoadedImage *img, int x, int y, const wchar_t *text, COLORREF color, int font_px);
+int  img_edit_text_dialog(HWND parent, wchar_t *out_text, size_t out_cap, int *io_font_px);
+
+#endif /* PICATHUNDER_IMG_EDIT_H */
