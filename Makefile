@@ -5,7 +5,7 @@ SQLITE_DIR := third_party/sqlite3
 CFLAGS := -O2 -Wall -Wextra -Wno-cast-function-type -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 -municode -I$(LJP_DIR)/include -I$(SQLITE_DIR)
 SQLITE_CFLAGS := -O2 -w -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_OMIT_DEPRECATED -DSQLITE_DEFAULT_MEMSTATUS=0
 LDFLAGS := -mwindows -static-libgcc
-LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lshell32 -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32 -lmscms
+LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lcomctl32 -lshell32 -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32 -lmscms
 
 SRCS := src/main.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c src/zip_reader.c src/color_mgmt.c src/img_edit.c src/settings_dlg.c
 SQLITE_OBJ := build/sqlite3.o

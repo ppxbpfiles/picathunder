@@ -24,14 +24,26 @@ enum {
     DECODER_ORDER_WIC_SUSIE   = 1, /* WIC -> Susie (no built-in JPEG) */
     DECODER_ORDER_SUSIE_FIRST = 2, /* Susie -> Built-in JPEG -> WIC */
     DECODER_ORDER_SUSIE_WIC   = 3, /* Susie -> WIC (no built-in JPEG) */
-    DECODER_ORDER_WIC_ONLY    = 4, /* WIC only */
-    DECODER_ORDER_SUSIE_ONLY  = 5  /* Susie only */
+    DECODER_ORDER_WIC_ONLY       = 4, /* WIC only */
+    DECODER_ORDER_SUSIE_ONLY     = 5, /* Susie only */
+    DECODER_ORDER_JPEG_SUSIE_WIC = 6, /* Built-in JPEG -> Susie -> WIC */
+    DECODER_ORDER_MAX            = 6
 };
+
+typedef struct SusiePluginDesc {
+    wchar_t name[128];
+    wchar_t info[160];
+    wchar_t default_exts[160];
+    wchar_t custom_exts[160];
+    int     enabled;
+} SusiePluginDesc;
 
 void img_loader_init(void);
 void img_loader_shutdown(void);
 void img_loader_set_susie_dir(const wchar_t *dir);
-void img_loader_set_decoder_config(int order, const wchar_t *susie_priority, const wchar_t *susie_exclude);
+void img_loader_set_decoder_config(int order, const wchar_t *susie_priority,
+                                   const wchar_t *susie_exclude, const wchar_t *susie_ext_rules);
+int  img_loader_list_susie_plugins(SusiePluginDesc *out, int max_count);
 
 /* Binds/unbinds an active ZipArchive for virtual paths like "zip://123" */
 void img_loader_set_zip(ZipArchive *z);

@@ -15,6 +15,7 @@ typedef struct PicaSettings {
     int     color_mgmt;
     int     disk_thumb_cache;
     int     spread_mode;
+    int     auto_spread_archive;
     int     manga_rtl;
     int     page_flip_fx;
     int     page_flip_spread_only;
@@ -26,6 +27,7 @@ typedef struct PicaSettings {
     int     decoder_order;
     wchar_t susie_priority[512];
     wchar_t susie_exclude[512];
+    wchar_t susie_ext_rules[2048];
     wchar_t select_folder[MAX_PATH];
     wchar_t susie_dir[MAX_PATH];
     wchar_t ext_app[3][MAX_PATH];

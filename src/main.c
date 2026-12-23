@@ -193,7 +193,9 @@ typedef struct AppState {
     int         filmstrip_enabled;/* 1=show filmstrip above bottom bar */
     int         info_overlay;     /* 1=show top-left info card (I) */
     int         pseudo4_enabled;  /* 1=pseudo 4-color curve filter (G) */
-    int         spread_mode;      /* 1=2-page manga spread (W) */
+    int         spread_mode;          /* 1=2-page manga spread (W) */
+    int         auto_spread_archive;  /* 1=auto-enable 2-page spread when opening an archive */
+    int         spread_auto_saved;    /* -1=none, 0/1=pre-archive spread_mode to restore on exit */
     int         manga_rtl;        /* 1=right-to-left manga reading order (M) */
     int         page_flip_fx;     /* 1=page flip transition (A) */
     int         page_flip_spread_only; /* 1=only animate page flip in 2-page spread mode (default 1) */
@@ -206,6 +208,7 @@ typedef struct AppState {
     int         decoder_order;           /* DECODER_ORDER_* */
     wchar_t     susie_priority[512];     /* Comma-separated preferred *.sph list */
     wchar_t     susie_exclude[512];      /* Comma-separated excluded *.sph list */
+    wchar_t     susie_ext_rules[2048];   /* Pipe-separated "plugin.sph=*.ext;..." rules */
     wchar_t     ext_app[3][MAX_PATH];
     wchar_t     ext_app_name[3][64];
 
@@ -441,6 +444,8 @@ static void load_settings(void)
     g_app.info_overlay    = 0;
     g_app.pseudo4_enabled = 0;
     g_app.spread_mode     = 0;
+    g_app.auto_spread_archive = 0;
+    g_app.spread_auto_saved = -1;
     g_app.manga_rtl       = 1;
     g_app.page_flip_fx    = 1;
     g_app.page_flip_spread_only = 1;
@@ -481,6 +486,7 @@ static void load_settings(void)
     g_app.info_overlay    = GetPrivateProfileIntW(L"picathunder", L"InfoOverlay", 0, ini) ? 1 : 0;
     g_app.pseudo4_enabled = GetPrivateProfileIntW(L"picathunder", L"Pseudo4Color", 0, ini) ? 1 : 0;
     g_app.spread_mode     = GetPrivateProfileIntW(L"picathunder", L"SpreadMode", 0, ini) ? 1 : 0;
+    g_app.auto_spread_archive = GetPrivateProfileIntW(L"picathunder", L"AutoSpreadArchive", 0, ini) ? 1 : 0;
     g_app.manga_rtl       = GetPrivateProfileIntW(L"picathunder", L"MangaRTL", 1, ini) ? 1 : 0;
     g_app.page_flip_fx    = GetPrivateProfileIntW(L"picathunder", L"PageFlipEffect", 1, ini) ? 1 : 0;
     g_app.page_flip_spread_only = GetPrivateProfileIntW(L"picathunder", L"PageFlipSpreadOnly", 1, ini) ? 1 : 0;
@@ -505,12 +511,13 @@ static void load_settings(void)
     if (!g_app.select_folder[0]) wcscpy(g_app.select_folder, L"_selected");
     GetPrivateProfileStringW(L"picathunder", L"SusiePluginDir", L"", g_app.susie_dir, MAX_PATH, ini);
     g_app.decoder_order = (int)GetPrivateProfileIntW(L"picathunder", L"DecoderOrder", 0, ini);
-    if (g_app.decoder_order < 0 || g_app.decoder_order > DECODER_ORDER_SUSIE_ONLY)
+    if (g_app.decoder_order < 0 || g_app.decoder_order > DECODER_ORDER_MAX)
         g_app.decoder_order = 0;
     GetPrivateProfileStringW(L"picathunder", L"SusiePriority", L"", g_app.susie_priority, 512, ini);
     GetPrivateProfileStringW(L"picathunder", L"SusieExclude",  L"", g_app.susie_exclude,  512, ini);
+    GetPrivateProfileStringW(L"picathunder", L"SusieExtRules", L"", g_app.susie_ext_rules, 2048, ini);
     img_loader_set_susie_dir(g_app.susie_dir);
-    img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude);
+    img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude, g_app.susie_ext_rules);
     zip_reader_set_dll_dir(g_app.susie_dir);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp1", L"", g_app.ext_app[0], MAX_PATH, ini);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp1Name", L"\u5916\u90E8\u30BD\u30D5\u30C81", g_app.ext_app_name[0], 64, ini);
@@ -601,7 +608,11 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"HudPinned", g_app.hud_pinned ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"InfoOverlay", g_app.info_overlay ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"Pseudo4Color", g_app.pseudo4_enabled ? L"1" : L"0", ini);
-    WritePrivateProfileStringW(L"picathunder", L"SpreadMode", g_app.spread_mode ? L"1" : L"0", ini);
+    {
+        int save_spread = (g_app.spread_auto_saved >= 0) ? g_app.spread_auto_saved : g_app.spread_mode;
+        WritePrivateProfileStringW(L"picathunder", L"SpreadMode", save_spread ? L"1" : L"0", ini);
+    }
+    WritePrivateProfileStringW(L"picathunder", L"AutoSpreadArchive", g_app.auto_spread_archive ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"MangaRTL", g_app.manga_rtl ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"PageFlipEffect", g_app.page_flip_fx ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"PageFlipSpreadOnly", g_app.page_flip_spread_only ? L"1" : L"0", ini);
@@ -618,6 +629,7 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"DecoderOrder", num, ini);
     WritePrivateProfileStringW(L"picathunder", L"SusiePriority", g_app.susie_priority, ini);
     WritePrivateProfileStringW(L"picathunder", L"SusieExclude",  g_app.susie_exclude,  ini);
+    WritePrivateProfileStringW(L"picathunder", L"SusieExtRules", g_app.susie_ext_rules, ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp1", g_app.ext_app[0], ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp2", g_app.ext_app[1], ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp3", g_app.ext_app[2], ini);
@@ -1332,6 +1344,10 @@ static void close_active_zip(void)
         zip_reader_close(g_app.zip_arc);
         g_app.zip_arc = NULL;
         g_app.zip_path[0] = L'\0';
+        if (g_app.spread_auto_saved >= 0) {
+            g_app.spread_mode = g_app.spread_auto_saved;
+            g_app.spread_auto_saved = -1;
+        }
     }
 }
 
@@ -1399,6 +1415,11 @@ static int open_zip_archive_list(const wchar_t *zip_file)
     g_app.zip_path[MAX_PATH * 2 - 1] = L'\0';
     img_loader_set_zip(z);
     img_cache_clear();
+    if (g_app.auto_spread_archive && !g_app.spread_mode) {
+        if (g_app.spread_auto_saved < 0)
+            g_app.spread_auto_saved = g_app.spread_mode;
+        g_app.spread_mode = 1;
+    }
 
     qsort(g_app.dir_entries, (size_t)g_app.dir_count, sizeof(DirEntry), cmp_dir_entry);
     g_app.dir_index = 0;
@@ -5130,7 +5151,7 @@ static void paint_gallery(HDC hdc, int cw, int ch)
     SelectObject(hdc, g_app.hfont_small);
     SetTextColor(hdc, RGB(205, 212, 226));
     DrawTextW(hdc,
-        L"[\u30AF\u30EA\u30C3\u30AF/Enter] \u958B\u304F | [Space/\u898B\u51FA\u3057\u30AF\u30EA\u30C3\u30AF] \u9078\u629E | [G] \u30B0\u30EB\u30FC\u30D7\u5207\u66FF | [V] \u52DD\u3061\u629C\u304D | [F10/K] \u9078\u5B9A | [Tab/Esc] \u623B\u308B",
+        L"[\u30AF\u30EA\u30C3\u30AF/Enter/Tab] \u958B\u304F | [Space/\u898B\u51FA\u3057\u30AF\u30EA\u30C3\u30AF] \u9078\u629E | [G] \u30B0\u30EB\u30FC\u30D7\u5207\u66FF | [V] \u52DD\u3061\u629C\u304D | [F10/K] \u9078\u5B9A | [Esc] \u623B\u308B",
         -1, &bot_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     draw_top_right_controls(hdc, cw);
@@ -5963,7 +5984,7 @@ static void open_settings_dialog(HWND hwnd)
     int old_rtl = g_app.manga_rtl;
     int old_dec = g_app.decoder_order;
     wchar_t old_susie[MAX_PATH];
-    wchar_t old_pri[512], old_exc[512];
+    wchar_t old_pri[512], old_exc[512], old_ext[2048];
 
     memset(&ps, 0, sizeof(ps));
     ps.windowed_mode     = g_app.windowed_mode;
@@ -5973,7 +5994,8 @@ static void open_settings_dialog(HWND hwnd)
     ps.info_overlay      = g_app.info_overlay;
     ps.color_mgmt        = g_app.color_mgmt;
     ps.disk_thumb_cache  = g_app.disk_thumb_cache;
-    ps.spread_mode       = g_app.spread_mode;
+    ps.spread_mode         = (g_app.spread_auto_saved >= 0) ? g_app.spread_auto_saved : g_app.spread_mode;
+    ps.auto_spread_archive = g_app.auto_spread_archive;
     ps.manga_rtl         = g_app.manga_rtl;
     ps.page_flip_fx          = g_app.page_flip_fx;
     ps.page_flip_spread_only = g_app.page_flip_spread_only;
@@ -5983,10 +6005,12 @@ static void open_settings_dialog(HWND hwnd)
     ps.speed_level       = g_app.speed_level;
     ps.pseudo4_enabled   = g_app.pseudo4_enabled;
     ps.decoder_order     = g_app.decoder_order;
-    wcsncpy(ps.susie_priority, g_app.susie_priority, 511);
-    wcsncpy(ps.susie_exclude,  g_app.susie_exclude,  511);
-    wcsncpy(old_pri,           g_app.susie_priority, 511); old_pri[511] = L'\0';
-    wcsncpy(old_exc,           g_app.susie_exclude,  511); old_exc[511] = L'\0';
+    wcsncpy(ps.susie_priority,  g_app.susie_priority,  511);
+    wcsncpy(ps.susie_exclude,   g_app.susie_exclude,   511);
+    wcsncpy(ps.susie_ext_rules, g_app.susie_ext_rules, 2047);
+    wcsncpy(old_pri,            g_app.susie_priority,  511);  old_pri[511]  = L'\0';
+    wcsncpy(old_exc,            g_app.susie_exclude,   511);  old_exc[511]  = L'\0';
+    wcsncpy(old_ext,            g_app.susie_ext_rules, 2047); old_ext[2047] = L'\0';
     wcsncpy(ps.select_folder, g_app.select_folder, MAX_PATH - 1);
     wcsncpy(ps.susie_dir,     g_app.susie_dir,     MAX_PATH - 1);
     wcsncpy(old_susie,        g_app.susie_dir,     MAX_PATH - 1);
@@ -5995,8 +6019,11 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(ps.ext_app[1], g_app.ext_app[1], MAX_PATH - 1);
     wcsncpy(ps.ext_app[2], g_app.ext_app[2], MAX_PATH - 1);
 
-    if (!settings_dlg_show(hwnd, &ps))
+    if (!settings_dlg_show(hwnd, &ps)) {
+        img_loader_set_susie_dir(g_app.susie_dir);
+        img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude, g_app.susie_ext_rules);
         return;
+    }
 
     g_app.windowed_mode     = ps.windowed_mode;
     g_app.backdrop_mode     = ps.backdrop_mode;
@@ -6007,7 +6034,14 @@ static void open_settings_dialog(HWND hwnd)
     g_app.color_mgmt        = ps.color_mgmt;
     g_app.disk_thumb_cache  = ps.disk_thumb_cache;
     img_cache_set_disk_cache(g_app.disk_thumb_cache);
-    g_app.spread_mode       = ps.spread_mode;
+    g_app.auto_spread_archive = ps.auto_spread_archive;
+    if (g_app.zip_arc && g_app.auto_spread_archive) {
+        g_app.spread_auto_saved = ps.spread_mode;
+        g_app.spread_mode = 1;
+    } else {
+        g_app.spread_auto_saved = -1;
+        g_app.spread_mode = ps.spread_mode;
+    }
     g_app.manga_rtl         = ps.manga_rtl;
     g_app.page_flip_fx          = ps.page_flip_fx;
     g_app.page_flip_spread_only = ps.page_flip_spread_only;
@@ -6017,8 +6051,9 @@ static void open_settings_dialog(HWND hwnd)
     g_app.speed_level       = ps.speed_level;
     g_app.pseudo4_enabled   = ps.pseudo4_enabled;
     g_app.decoder_order     = ps.decoder_order;
-    wcsncpy(g_app.susie_priority, ps.susie_priority, 511); g_app.susie_priority[511] = L'\0';
-    wcsncpy(g_app.susie_exclude,  ps.susie_exclude,  511); g_app.susie_exclude[511]  = L'\0';
+    wcsncpy(g_app.susie_priority,  ps.susie_priority,  511);  g_app.susie_priority[511]  = L'\0';
+    wcsncpy(g_app.susie_exclude,   ps.susie_exclude,   511);  g_app.susie_exclude[511]   = L'\0';
+    wcsncpy(g_app.susie_ext_rules, ps.susie_ext_rules, 2047); g_app.susie_ext_rules[2047] = L'\0';
     wcsncpy(g_app.select_folder, ps.select_folder, MAX_PATH - 1);
     g_app.select_folder[MAX_PATH - 1] = L'\0';
     wcsncpy(g_app.susie_dir, ps.susie_dir, MAX_PATH - 1);
@@ -6033,13 +6068,14 @@ static void open_settings_dialog(HWND hwnd)
         int dec_changed = (old_dec != g_app.decoder_order ||
                            _wcsicmp(old_pri, g_app.susie_priority) != 0 ||
                            _wcsicmp(old_exc, g_app.susie_exclude) != 0 ||
+                           _wcsicmp(old_ext, g_app.susie_ext_rules) != 0 ||
                            _wcsicmp(old_susie, g_app.susie_dir) != 0);
         if (_wcsicmp(old_susie, g_app.susie_dir) != 0) {
             img_loader_set_susie_dir(g_app.susie_dir);
             zip_reader_set_dll_dir(g_app.susie_dir);
         }
         if (dec_changed) {
-            img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude);
+            img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude, g_app.susie_ext_rules);
             img_cache_clear();
         }
         if (old_icc != g_app.color_mgmt) {
@@ -7413,9 +7449,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             GetClientRect(hwnd, &rc_g);
             switch (wParam) {
             case VK_ESCAPE:
-            case VK_TAB:
                 g_app.gal_active = 0;
                 InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            case VK_TAB:
+                gal_close_and_open_pos(g_app.gal_hover >= 0 ? g_app.gal_hover : g_app.gal_focus);
                 return 0;
             case VK_RETURN:
                 gal_close_and_open_pos(g_app.gal_focus);

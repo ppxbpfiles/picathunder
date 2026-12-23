@@ -398,6 +398,9 @@ static Z7Format           g_z7_formats[Z7_MAX_FORMATS];
 static int                g_z7_num_formats = 0;
 static wchar_t            g_z7_custom_dir[MAX_PATH * 2] = L"";
 
+static volatile LONG        g_urar_init_state = 0;
+static int                  g_urar_ready      = 0;
+
 void zip_reader_set_dll_dir(const wchar_t *dir)
 {
     if (dir && dir[0]) {
@@ -408,6 +411,8 @@ void zip_reader_set_dll_dir(const wchar_t *dir)
     }
     if (!g_z7_ready && InterlockedCompareExchange(&g_z7_init_state, 0, 0) == 2)
         InterlockedExchange(&g_z7_init_state, 0);
+    if (!g_urar_ready && InterlockedCompareExchange(&g_urar_init_state, 0, 0) == 2)
+        InterlockedExchange(&g_urar_init_state, 0);
 }
 
 static int z7_is_wanted_format(const wchar_t *name)
@@ -979,7 +984,11 @@ struct ZipArchive {
     HANDLE           hFile;
     uint64_t         size;
     int              is_7z;
+    int              is_unrar;
     int              is_solid;
+    wchar_t          arc_path[MAX_PATH * 2];
+    HANDLE           unrar_stream;
+    size_t           unrar_stream_pos;
     Z7InArchive     *z7_arc;
     Z7InStream      *z7_stream;
     Z7CacheSlot      z7_cache[Z7_CACHE_SLOTS];
@@ -1408,9 +1417,284 @@ static ZipArchive *zip_reader_open_7z(const wchar_t *path)
     return z;
 }
 
+/* -------------------------------------------------------------------------
+ * Optional dynamic UnRAR64.dll streaming backend for .rar / .cbr
+ * Keeps an open RAR_OM_EXTRACT handle for sequential solid-RAR speed.
+ * ------------------------------------------------------------------------- */
+
+#define URAR_OM_LIST        0
+#define URAR_OM_EXTRACT     1
+#define URAR_SKIP           0
+#define URAR_TEST           1
+#define URAR_UCM_PROCDATA   1
+#define URAR_RHDF_ENCRYPTED 0x04
+#define URAR_RHDF_SOLID     0x10
+#define URAR_RHDF_DIRECTORY 0x20
+
+typedef int (CALLBACK *URAR_Callback_fn)(UINT msg, LPARAM UserData, LPARAM P1, LPARAM P2);
+
+typedef struct URAR_OpenArchiveDataEx {
+    char            *ArcName;
+    wchar_t         *ArcNameW;
+    unsigned int     OpenMode;
+    unsigned int     OpenResult;
+    char            *CmtBuf;
+    unsigned int     CmtBufSize;
+    unsigned int     CmtSize;
+    unsigned int     CmtState;
+    unsigned int     Flags;
+    URAR_Callback_fn Callback;
+    LPARAM           UserData;
+    unsigned int     OpFlags;
+    wchar_t         *CmtBufW;
+    unsigned int     Reserved[25];
+} URAR_OpenArchiveDataEx;
+
+typedef struct URAR_HeaderDataEx {
+    char         ArcName[1024];
+    wchar_t      ArcNameW[1024];
+    char         FileName[1024];
+    wchar_t      FileNameW[1024];
+    unsigned int Flags;
+    unsigned int PackSize;
+    unsigned int PackSizeHigh;
+    unsigned int UnpSize;
+    unsigned int UnpSizeHigh;
+    unsigned int HostOS;
+    unsigned int FileCRC;
+    unsigned int FileTime;
+    unsigned int UnpVer;
+    unsigned int Method;
+    unsigned int FileAttr;
+    char        *CmtBuf;
+    unsigned int CmtBufSize;
+    unsigned int CmtSize;
+    unsigned int CmtState;
+    unsigned int DictSize;
+    unsigned int HashType;
+    char         Hash[32];
+    unsigned int RedirType;
+    wchar_t     *RedirName;
+    unsigned int RedirNameSize;
+    unsigned int DirTarget;
+    unsigned int MtimeLow;
+    unsigned int MtimeHigh;
+    unsigned int CtimeLow;
+    unsigned int CtimeHigh;
+    unsigned int AtimeLow;
+    unsigned int AtimeHigh;
+    wchar_t     *ArcNameEx;
+    unsigned int ArcNameExSize;
+    wchar_t     *FileNameEx;
+    unsigned int FileNameExSize;
+    unsigned int Reserved[982];
+} URAR_HeaderDataEx;
+
+typedef HANDLE (WINAPI *URAR_OpenArchiveEx_fn)(URAR_OpenArchiveDataEx *);
+typedef int    (WINAPI *URAR_CloseArchive_fn)(HANDLE);
+typedef int    (WINAPI *URAR_ReadHeaderEx_fn)(HANDLE, URAR_HeaderDataEx *);
+typedef int    (WINAPI *URAR_ProcessFileW_fn)(HANDLE, int, wchar_t *, wchar_t *);
+typedef void   (WINAPI *URAR_SetCallback_fn)(HANDLE, URAR_Callback_fn, LPARAM);
+
+static HMODULE              g_urar_mod        = NULL;
+static URAR_OpenArchiveEx_fn g_urar_open      = NULL;
+static URAR_CloseArchive_fn  g_urar_close     = NULL;
+static URAR_ReadHeaderEx_fn  g_urar_read_hdr  = NULL;
+static URAR_ProcessFileW_fn  g_urar_proc_w    = NULL;
+static URAR_SetCallback_fn   g_urar_set_cb    = NULL;
+
+static HMODULE unrar_load_dll(void)
+{
+    wchar_t exe_dir[MAX_PATH * 2];
+    wchar_t cand[MAX_PATH * 2];
+    wchar_t *slash;
+    HMODULE m = NULL;
+
+    if (g_z7_custom_dir[0]) {
+        size_t len = wcslen(g_z7_custom_dir);
+        _snwprintf(cand, MAX_PATH * 2 - 1, L"%ls%lsUnRAR64.dll",
+            g_z7_custom_dir,
+            (len > 0 && g_z7_custom_dir[len - 1] != L'\\' && g_z7_custom_dir[len - 1] != L'/') ? L"\\" : L"");
+        cand[MAX_PATH * 2 - 1] = L'\0';
+        m = LoadLibraryExW(cand, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (m) return m;
+    }
+
+    if (GetModuleFileNameW(NULL, exe_dir, MAX_PATH * 2) > 0) {
+        slash = wcsrchr(exe_dir, L'\\');
+        if (slash) {
+            *(slash + 1) = L'\0';
+            _snwprintf(cand, MAX_PATH * 2 - 1, L"%lsUnRAR64.dll", exe_dir);
+            cand[MAX_PATH * 2 - 1] = L'\0';
+            m = LoadLibraryExW(cand, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+            if (m) return m;
+
+            _snwprintf(cand, MAX_PATH * 2 - 1, L"%lsplugins\\UnRAR64.dll", exe_dir);
+            cand[MAX_PATH * 2 - 1] = L'\0';
+            m = LoadLibraryExW(cand, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+            if (m) return m;
+
+            _snwprintf(cand, MAX_PATH * 2 - 1, L"%lsspi\\UnRAR64.dll", exe_dir);
+            cand[MAX_PATH * 2 - 1] = L'\0';
+            m = LoadLibraryExW(cand, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+            if (m) return m;
+        }
+    }
+    return LoadLibraryW(L"UnRAR64.dll");
+}
+
+static int unrar_ensure_loaded(void)
+{
+    if (InterlockedCompareExchange(&g_urar_init_state, 0, 0) == 2)
+        return g_urar_ready;
+    if (InterlockedCompareExchange(&g_urar_init_state, 1, 0) != 0) {
+        while (InterlockedCompareExchange(&g_urar_init_state, 0, 0) != 2)
+            Sleep(1);
+        return g_urar_ready;
+    }
+    g_urar_mod = unrar_load_dll();
+    if (g_urar_mod) {
+        g_urar_open     = (URAR_OpenArchiveEx_fn)GetProcAddress(g_urar_mod, "RAROpenArchiveEx");
+        g_urar_close    = (URAR_CloseArchive_fn)GetProcAddress(g_urar_mod, "RARCloseArchive");
+        g_urar_read_hdr = (URAR_ReadHeaderEx_fn)GetProcAddress(g_urar_mod, "RARReadHeaderEx");
+        g_urar_proc_w   = (URAR_ProcessFileW_fn)GetProcAddress(g_urar_mod, "RARProcessFileW");
+        g_urar_set_cb   = (URAR_SetCallback_fn)GetProcAddress(g_urar_mod, "RARSetCallback");
+        g_urar_ready    = (g_urar_open && g_urar_close && g_urar_read_hdr && g_urar_proc_w && g_urar_set_cb) ? 1 : 0;
+    }
+    InterlockedExchange(&g_urar_init_state, 2);
+    return g_urar_ready;
+}
+
+typedef struct UnrarMemCtx {
+    uint8_t *buf;
+    size_t   size;
+    size_t   cap;
+    size_t   max_bytes;
+    int      overflow;
+} UnrarMemCtx;
+
+static int CALLBACK unrar_mem_cb(UINT msg, LPARAM user_data, LPARAM p1, LPARAM p2)
+{
+    UnrarMemCtx *ctx = (UnrarMemCtx *)user_data;
+    if (msg == URAR_UCM_PROCDATA && ctx && p1 && p2 > 0) {
+        size_t n = (size_t)p2;
+        if (ctx->size + n > ctx->max_bytes) {
+            ctx->overflow = 1;
+            return -1;
+        }
+        if (ctx->size + n > ctx->cap) {
+            size_t nc = ctx->cap ? ctx->cap * 2 : 65536;
+            uint8_t *nb;
+            while (nc < ctx->size + n) nc *= 2;
+            if (nc > ctx->max_bytes) nc = ctx->max_bytes;
+            nb = (uint8_t *)realloc(ctx->buf, nc);
+            if (!nb) {
+                ctx->overflow = 1;
+                return -1;
+            }
+            ctx->buf = nb;
+            ctx->cap = nc;
+        }
+        memcpy(ctx->buf + ctx->size, (const void *)p1, n);
+        ctx->size += n;
+        return 1;
+    }
+    return -1; /* cancel password/volume prompts */
+}
+
+static int is_rar_ext_w(const wchar_t *path)
+{
+    const wchar_t *dot = path ? wcsrchr(path, L'.') : NULL;
+    if (!dot) return 0;
+    return (_wcsicmp(dot, L".rar") == 0 || _wcsicmp(dot, L".cbr") == 0);
+}
+
+static ZipArchive *zip_reader_open_unrar(const wchar_t *path)
+{
+    URAR_OpenArchiveDataEx oad;
+    URAR_HeaderDataEx *hdr;
+    HANDLE h;
+    ZipArchive *z;
+    size_t cap = 64;
+
+    if (!path || !path[0] || !is_rar_ext_w(path))
+        return NULL;
+    if (!unrar_ensure_loaded())
+        return NULL;
+
+    memset(&oad, 0, sizeof(oad));
+    oad.ArcNameW = (wchar_t *)path;
+    oad.OpenMode = URAR_OM_LIST;
+    h = g_urar_open(&oad);
+    if (!h || oad.OpenResult != 0) {
+        if (h) g_urar_close(h);
+        return NULL;
+    }
+
+    hdr = (URAR_HeaderDataEx *)calloc(1, sizeof(URAR_HeaderDataEx));
+    z = (ZipArchive *)calloc(1, sizeof(ZipArchive));
+    if (!hdr || !z) {
+        free(hdr);
+        free(z);
+        g_urar_close(h);
+        return NULL;
+    }
+
+    InitializeCriticalSection(&z->cs);
+    z->hFile = INVALID_HANDLE_VALUE;
+    z->is_unrar = 1;
+    z->is_solid = (oad.Flags & 0x0008u) ? 1 : 0;
+    wcsncpy(z->arc_path, path, MAX_PATH * 2 - 1);
+    z->arc_path[MAX_PATH * 2 - 1] = L'\0';
+    z->entries = (ZipEntry *)calloc(cap, sizeof(ZipEntry));
+    if (!z->entries) {
+        free(hdr);
+        g_urar_close(h);
+        zip_reader_close(z);
+        return NULL;
+    }
+
+    while (g_urar_read_hdr(h, hdr) == 0) {
+        ZipEntry *e;
+        if (z->num_entries >= cap) {
+            size_t nc = cap * 2;
+            ZipEntry *ne = (ZipEntry *)realloc(z->entries, nc * sizeof(ZipEntry));
+            if (!ne) break;
+            memset(ne + cap, 0, (nc - cap) * sizeof(ZipEntry));
+            z->entries = ne;
+            cap = nc;
+        }
+        e = &z->entries[z->num_entries++];
+        e->path = _wcsdup(hdr->FileNameW);
+        e->comp_size = ((uint64_t)hdr->PackSizeHigh << 32) | (uint64_t)hdr->PackSize;
+        e->uncomp_size = ((uint64_t)hdr->UnpSizeHigh << 32) | (uint64_t)hdr->UnpSize;
+        e->is_dir = (hdr->Flags & URAR_RHDF_DIRECTORY) ? 1 : 0;
+        e->is_encrypted = (hdr->Flags & URAR_RHDF_ENCRYPTED) ? 1 : 0;
+        if (hdr->Flags & URAR_RHDF_SOLID)
+            z->is_solid = 1;
+        if (g_urar_proc_w(h, URAR_SKIP, NULL, NULL) != 0)
+            break;
+    }
+
+    free(hdr);
+    g_urar_close(h);
+
+    if (z->num_entries == 0) {
+        zip_reader_close(z);
+        return NULL;
+    }
+    return z;
+}
+
 ZipArchive *zip_reader_open(const wchar_t *path)
 {
-    ZipArchive *z = zip_reader_open_native(path);
+    ZipArchive *z;
+    if (is_rar_ext_w(path)) {
+        z = zip_reader_open_unrar(path);
+        if (z) return z;
+        return zip_reader_open_7z(path);
+    }
+    z = zip_reader_open_native(path);
     if (z) {
         /* If ZIP uses unsupported compression (e.g. Deflate64/LZMA), try 7z.dll */
         size_t i;
@@ -1448,6 +1732,10 @@ void zip_reader_close(ZipArchive *z)
             free(z->entries[i].path);
         free(z->entries);
     }
+    if (z->unrar_stream && g_urar_close) {
+        g_urar_close(z->unrar_stream);
+        z->unrar_stream = NULL;
+    }
     if (z->z7_arc) {
         z->z7_arc->lpVtbl->Close(z->z7_arc);
         z->z7_arc->lpVtbl->Release(z->z7_arc);
@@ -1474,7 +1762,7 @@ const ZipEntry *zip_reader_get(const ZipArchive *z, size_t index)
 
 int zip_reader_is_7z(const ZipArchive *z)
 {
-    return (z && z->is_7z) ? 1 : 0;
+    return (z && (z->is_7z || z->is_unrar)) ? 1 : 0;
 }
 
 int zip_reader_extract(
@@ -1499,6 +1787,105 @@ int zip_reader_extract(
     e = &z->entries[index];
     if (e->is_dir || e->is_encrypted) return 0;
     if (e->uncomp_size > (uint64_t)max_bytes) return 0;
+
+    if (z->is_unrar) {
+        int slot, ok = 0;
+        URAR_HeaderDataEx *hdr;
+
+        EnterCriticalSection(&z->cs);
+
+        slot = z7_cache_find_locked(z, index);
+        if (slot >= 0) {
+            uint8_t *copy = (uint8_t *)malloc(z->z7_cache[slot].size);
+            if (copy) {
+                memcpy(copy, z->z7_cache[slot].data, z->z7_cache[slot].size);
+                z->z7_cache[slot].stamp = ++z->z7_cache_clock;
+                *out_buf = copy;
+                *out_size = z->z7_cache[slot].size;
+                ok = 1;
+            }
+            LeaveCriticalSection(&z->cs);
+            return ok;
+        }
+
+        if (!z->unrar_stream || z->unrar_stream_pos > index) {
+            URAR_OpenArchiveDataEx oad;
+            if (z->unrar_stream) {
+                g_urar_close(z->unrar_stream);
+                z->unrar_stream = NULL;
+            }
+            memset(&oad, 0, sizeof(oad));
+            oad.ArcNameW = z->arc_path;
+            oad.OpenMode = URAR_OM_EXTRACT;
+            z->unrar_stream = g_urar_open(&oad);
+            z->unrar_stream_pos = 0;
+            if (!z->unrar_stream || oad.OpenResult != 0) {
+                if (z->unrar_stream) {
+                    g_urar_close(z->unrar_stream);
+                    z->unrar_stream = NULL;
+                }
+                LeaveCriticalSection(&z->cs);
+                return 0;
+            }
+        }
+
+        hdr = (URAR_HeaderDataEx *)calloc(1, sizeof(URAR_HeaderDataEx));
+        if (hdr) {
+            while (z->unrar_stream_pos <= index) {
+                size_t cur = z->unrar_stream_pos;
+                if (g_urar_read_hdr(z->unrar_stream, hdr) != 0) {
+                    g_urar_close(z->unrar_stream);
+                    z->unrar_stream = NULL;
+                    z->unrar_stream_pos = 0;
+                    break;
+                }
+                z->unrar_stream_pos++;
+
+                if (cur < index) {
+                    if (g_urar_proc_w(z->unrar_stream, URAR_SKIP, NULL, NULL) != 0) {
+                        g_urar_close(z->unrar_stream);
+                        z->unrar_stream = NULL;
+                        z->unrar_stream_pos = 0;
+                        break;
+                    }
+                } else {
+                    UnrarMemCtx ctx;
+                    int pret;
+                    memset(&ctx, 0, sizeof(ctx));
+                    ctx.max_bytes = max_bytes;
+                    if (e->uncomp_size > 0 && e->uncomp_size <= max_bytes) {
+                        ctx.buf = (uint8_t *)malloc((size_t)e->uncomp_size);
+                        if (ctx.buf) ctx.cap = (size_t)e->uncomp_size;
+                    }
+                    g_urar_set_cb(z->unrar_stream, unrar_mem_cb, (LPARAM)&ctx);
+                    pret = g_urar_proc_w(z->unrar_stream, URAR_TEST, NULL, NULL);
+                    g_urar_set_cb(z->unrar_stream, NULL, 0);
+                    if (pret == 0 && !ctx.overflow && ctx.buf && ctx.size > 0) {
+                        uint8_t *copy = (uint8_t *)malloc(ctx.size);
+                        if (copy) {
+                            memcpy(copy, ctx.buf, ctx.size);
+                            *out_buf = copy;
+                            *out_size = ctx.size;
+                            ok = 1;
+                        }
+                        z7_cache_put_locked(z, index, ctx.buf, ctx.size);
+                    } else {
+                        free(ctx.buf);
+                        if (pret != 0) {
+                            g_urar_close(z->unrar_stream);
+                            z->unrar_stream = NULL;
+                            z->unrar_stream_pos = 0;
+                        }
+                    }
+                    break;
+                }
+            }
+            free(hdr);
+        }
+
+        LeaveCriticalSection(&z->cs);
+        return ok;
+    }
 
     if (z->is_7z) {
         Z7BatchItem items[Z7_BATCH_MAX];

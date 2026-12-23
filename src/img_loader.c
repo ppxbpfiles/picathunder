@@ -21,6 +21,8 @@ typedef int (WINAPI *SpiGetPluginInfoA_fn)(int, LPSTR, int);
 typedef struct SusiePlugin {
     HMODULE             mod;
     wchar_t             name[128];
+    wchar_t             info[160];
+    wchar_t             default_exts[160];
     SpiIsSupportedW_fn  is_sup_w;
     SpiIsSupportedA_fn  is_sup_a;
     SpiGetPictureW_fn   get_pic_w;
@@ -35,6 +37,7 @@ static wchar_t g_susie_custom_dir[MAX_PATH * 2] = L"";
 static int g_decoder_order = DECODER_ORDER_DEFAULT;
 static wchar_t g_susie_priority[512] = L"";
 static wchar_t g_susie_exclude[512] = L"";
+static wchar_t g_susie_ext_rules[2048] = L"";
 static CRITICAL_SECTION g_susie_cs;
 static int g_susie_cs_init = 0;
 static ZipArchive *g_active_zip = NULL;
@@ -283,9 +286,31 @@ static void scan_susie_dir(const wchar_t *dir)
 
         {
             SusiePlugin *p = &g_plugins[g_num_plugins];
+            char ibuf[256];
+            int ext_idx;
             memset(p, 0, sizeof(*p));
             p->mod = mod;
             wcsncpy(p->name, fd.cFileName, 127);
+            ibuf[0] = '\0';
+            if (info_a(1, ibuf, sizeof(ibuf)) > 0 && ibuf[0])
+                MultiByteToWideChar(CP_ACP, 0, ibuf, -1, p->info, 159);
+            for (ext_idx = 2; ext_idx <= 12; ext_idx += 2) {
+                wchar_t wext[160];
+                ibuf[0] = '\0';
+                if (info_a(ext_idx, ibuf, sizeof(ibuf)) <= 0 || !ibuf[0])
+                    break;
+                wext[0] = L'\0';
+                MultiByteToWideChar(CP_ACP, 0, ibuf, -1, wext, 159);
+                if (wext[0]) {
+                    size_t cur_len = wcslen(p->default_exts);
+                    if (cur_len > 0 && cur_len + 2 < 159) {
+                        wcscat(p->default_exts, L";");
+                        cur_len++;
+                    }
+                    if (cur_len + 1 < 159)
+                        wcsncat(p->default_exts, wext, 158 - cur_len);
+                }
+            }
             p->is_sup_w  = (SpiIsSupportedW_fn)GetProcAddress(mod, "IsSupportedW");
             p->is_sup_a  = (SpiIsSupportedA_fn)GetProcAddress(mod, "IsSupported");
             p->get_pic_w = (SpiGetPictureW_fn)GetProcAddress(mod, "GetPictureW");
@@ -394,11 +419,89 @@ static void ensure_susie_plugins(void)
     sort_susie_plugins_by_priority();
 }
 
-void img_loader_set_decoder_config(int order, const wchar_t *susie_priority, const wchar_t *susie_exclude)
+/* Looks up per-plugin custom extension rule in "name=exts|name2=exts2" */
+static int susie_find_ext_rule(const wchar_t *plugin_name, wchar_t *out, int out_cap)
+{
+    const wchar_t *p = g_susie_ext_rules;
+    if (out && out_cap > 0) out[0] = L'\0';
+    if (!plugin_name || !plugin_name[0] || !p[0])
+        return 0;
+    while (*p) {
+        const wchar_t *entry_start, *eq, *entry_end;
+        while (*p == L'|' || *p == L'\r' || *p == L'\n' || *p == L' ') p++;
+        if (!*p) break;
+        entry_start = p;
+        while (*p && *p != L'|' && *p != L'\r' && *p != L'\n') p++;
+        entry_end = p;
+        eq = entry_start;
+        while (eq < entry_end && *eq != L'=') eq++;
+        if (eq < entry_end) {
+            const wchar_t *k_end = eq;
+            const wchar_t *v_start = eq + 1;
+            const wchar_t *v_end = entry_end;
+            wchar_t key[128];
+            size_t klen;
+            while (k_end > entry_start && (k_end[-1] == L' ' || k_end[-1] == L'\t')) k_end--;
+            while (v_start < v_end && (*v_start == L' ' || *v_start == L'\t')) v_start++;
+            while (v_end > v_start && (v_end[-1] == L' ' || v_end[-1] == L'\t')) v_end--;
+            klen = (size_t)(k_end - entry_start);
+            if (klen > 0 && klen < 127 && v_end > v_start) {
+                memcpy(key, entry_start, klen * sizeof(wchar_t));
+                key[klen] = L'\0';
+                if (_wcsicmp(key, plugin_name) == 0) {
+                    size_t vlen = (size_t)(v_end - v_start);
+                    if (out && out_cap > 1) {
+                        if (vlen >= (size_t)out_cap) vlen = (size_t)(out_cap - 1);
+                        memcpy(out, v_start, vlen * sizeof(wchar_t));
+                        out[vlen] = L'\0';
+                    }
+                    return 1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+static int susie_ext_matches_rule(const wchar_t *path_or_name, const wchar_t *rule)
+{
+    const wchar_t *dot, *ext, *p;
+    if (!rule || !rule[0])
+        return 1;
+    if (!path_or_name || !path_or_name[0])
+        return 0;
+    dot = wcsrchr(path_or_name, L'.');
+    ext = (dot && dot[1]) ? (dot + 1) : L"";
+    p = rule;
+    while (*p) {
+        const wchar_t *s, *e;
+        wchar_t tok[64];
+        size_t len;
+        while (*p == L' ' || *p == L'\t' || *p == L';' || *p == L',') p++;
+        if (!*p) break;
+        s = p;
+        while (*p && *p != L';' && *p != L',' && *p != L' ' && *p != L'\t') p++;
+        e = p;
+        while (s < e && (*s == L'*' || *s == L'.')) s++;
+        if (s == e) {
+            return 1;
+        }
+        len = (size_t)(e - s);
+        if (len >= 63) len = 63;
+        memcpy(tok, s, len * sizeof(wchar_t));
+        tok[len] = L'\0';
+        if (ext[0] && _wcsicmp(ext, tok) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+void img_loader_set_decoder_config(int order, const wchar_t *susie_priority,
+                                   const wchar_t *susie_exclude, const wchar_t *susie_ext_rules)
 {
     if (g_susie_cs_init)
         EnterCriticalSection(&g_susie_cs);
-    if (order < DECODER_ORDER_DEFAULT || order > DECODER_ORDER_SUSIE_ONLY)
+    if (order < DECODER_ORDER_DEFAULT || order > DECODER_ORDER_MAX)
         order = DECODER_ORDER_DEFAULT;
     g_decoder_order = order;
     if (susie_priority && susie_priority[0]) {
@@ -413,10 +516,37 @@ void img_loader_set_decoder_config(int order, const wchar_t *susie_priority, con
     } else {
         g_susie_exclude[0] = L'\0';
     }
+    if (susie_ext_rules && susie_ext_rules[0]) {
+        wcsncpy(g_susie_ext_rules, susie_ext_rules, 2047);
+        g_susie_ext_rules[2047] = L'\0';
+    } else {
+        g_susie_ext_rules[0] = L'\0';
+    }
     if (g_plugins_loaded)
         sort_susie_plugins_by_priority();
     if (g_susie_cs_init)
         LeaveCriticalSection(&g_susie_cs);
+}
+
+int img_loader_list_susie_plugins(SusiePluginDesc *out, int max_count)
+{
+    int i, n = 0;
+    if (g_susie_cs_init)
+        EnterCriticalSection(&g_susie_cs);
+    ensure_susie_plugins();
+    for (i = 0; i < g_num_plugins && i < max_count; i++) {
+        SusiePlugin *p = &g_plugins[i];
+        SusiePluginDesc *d = &out[n++];
+        memset(d, 0, sizeof(*d));
+        wcsncpy(d->name, p->name, 127);
+        wcsncpy(d->info, p->info, 159);
+        wcsncpy(d->default_exts, p->default_exts, 159);
+        susie_find_ext_rule(p->name, d->custom_exts, 160);
+        d->enabled = (susie_token_rank(p->name, g_susie_exclude) == 0) ? 1 : 0;
+    }
+    if (g_susie_cs_init)
+        LeaveCriticalSection(&g_susie_cs);
+    return n;
 }
 
 void img_loader_set_susie_dir(const wchar_t *dir)
@@ -853,6 +983,12 @@ static int load_via_susie(const wchar_t *path, int max_dim, LoadedImage *out)
 
         if (susie_token_rank(p->name, g_susie_exclude) > 0)
             continue;
+        {
+            wchar_t ext_rule[160];
+            if (susie_find_ext_rule(p->name, ext_rule, 160) &&
+                !susie_ext_matches_rule(path, ext_rule))
+                continue;
+        }
 
         if (p->is_sup_w && p->get_pic_w) {
             if (!p->is_sup_w(path, hdr))
@@ -1234,6 +1370,12 @@ static int decode_susie_mem(
             continue;
         if (susie_token_rank(p->name, g_susie_exclude) > 0)
             continue;
+        {
+            wchar_t ext_rule[160];
+            if (susie_find_ext_rule(p->name, ext_rule, 160) &&
+                !susie_ext_matches_rule(wname, ext_rule))
+                continue;
+        }
 
         if (p->is_sup_w && p->get_pic_w) {
             if (!p->is_sup_w(wname, hdr))
@@ -1511,6 +1653,11 @@ static int decode_mem_with_order(const uint8_t *buf, size_t sz, const wchar_t *h
         return decode_wic_mem(buf, sz, max_dim, L"Archive/WIC", out);
     case DECODER_ORDER_SUSIE_ONLY:
         return decode_susie_mem(buf, sz, hint_name, max_dim, out);
+    case DECODER_ORDER_JPEG_SUSIE_WIC:
+        if (decode_jpeg_mem(buf, sz, max_dim, L"Archive/turbojpeg", out)) return 1;
+        if (decode_susie_mem(buf, sz, hint_name, max_dim, out)) return 1;
+        if (decode_wic_mem(buf, sz, max_dim, L"Archive/WIC", out)) return 1;
+        return 0;
     case DECODER_ORDER_DEFAULT:
     default:
         if (decode_jpeg_mem(buf, sz, max_dim, L"Archive/turbojpeg", out)) return 1;
@@ -1577,6 +1724,11 @@ int img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out)
         return load_via_wic(path, max_dim, out);
     case DECODER_ORDER_SUSIE_ONLY:
         return load_via_susie(path, max_dim, out);
+    case DECODER_ORDER_JPEG_SUSIE_WIC:
+        if (load_via_libjpeg_turbo(path, max_dim, out)) return 1;
+        if (load_via_susie(path, max_dim, out)) return 1;
+        if (load_via_wic(path, max_dim, out)) return 1;
+        return 0;
     case DECODER_ORDER_DEFAULT:
     default:
         if (load_via_libjpeg_turbo(path, max_dim, out)) return 1;
