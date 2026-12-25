@@ -301,6 +301,8 @@ typedef struct AppState {
     wchar_t     susie_ext_rules[2048];   /* Pipe-separated "plugin.sph=*.ext;..." rules */
     wchar_t     ext_app[3][MAX_PATH];
     wchar_t     ext_app_name[3][64];
+    wchar_t     on_exit_cmd[MAX_PATH * 4];     /* INI OnExitCommand (uses %s or %1 for last file path) */
+    wchar_t     cli_on_exit_cmd[MAX_PATH * 4]; /* CLI --on-exit override */
 
     /* ZIP archive browsing state */
     ZipArchive *zip_arc;
@@ -397,8 +399,9 @@ typedef struct AppState {
     RECT         tour_img_boxes[2];  /* 0=left img viewport, 1=right img viewport */
     RECT         tour_lock_rects[2]; /* 0=left LOCK btn, 1=right LOCK btn */
     RECT         tour_move_rects[2]; /* 0=left Move btn, 1=right Move btn */
+    RECT         tour_sort_rect;     /* top-right Sort dropdown pill */
     int          tour_hover_side; /* -1=none, 0=left, 1=right */
-    int          tour_hover_btn;  /* -1=none, 0=L-lock, 1=R-lock, 2=L-move, 3=R-move */
+    int          tour_hover_btn;  /* -1=none, 0=L-lock, 1=R-lock, 2=L-move, 3=R-move, 4=sort */
     double       tour_zoom;       /* 1.0=fit to card, up to 12.0 (synced L+R) */
     double       tour_pan_x;      /* normalized pan [-0.5..+0.5] */
     double       tour_pan_y;
@@ -830,6 +833,7 @@ static void load_settings(void)
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp2Name", L"\u5916\u90E8\u30BD\u30D5\u30C82", g_app.ext_app_name[1], 64, ini);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp3", L"", g_app.ext_app[2], MAX_PATH, ini);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp3Name", L"\u5916\u90E8\u30BD\u30D5\u30C83", g_app.ext_app_name[2], 64, ini);
+    GetPrivateProfileStringW(L"picathunder", L"OnExitCommand", L"", g_app.on_exit_cmd, MAX_PATH * 4, ini);
 }
 
 static void init_curve_lut(void)
@@ -977,6 +981,7 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp1", g_app.ext_app[0], ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp2", g_app.ext_app[1], ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp3", g_app.ext_app[2], ini);
+    WritePrivateProfileStringW(L"picathunder", L"OnExitCommand", g_app.on_exit_cmd, ini);
 }
 
 /* -------------------------------------------------------------------------
@@ -4545,6 +4550,7 @@ static void tour_stop(void)
     g_app.tour_locked_idx = -1;
     g_app.tour_hover_side = -1;
     g_app.tour_hover_btn = -1;
+    SetRectEmpty(&g_app.tour_sort_rect);
 }
 
 static void tour_current_pair_indices(int *out_li, int *out_ri)
@@ -4916,13 +4922,15 @@ static void tour_move_all_survivors(void)
     }
 }
 
-static void tour_start(void)
+static void tour_start_from(int start_idx)
 {
     int i;
     if (g_app.dir_count < 2) {
         show_toast(L"\u6BD4\u8F03\u3059\u308B\u753B\u50CF\u304C2\u679A\u4EE5\u4E0A\u5FC5\u8981\u3067\u3059");
         return;
     }
+    if (start_idx < 0 || start_idx >= g_app.dir_count)
+        start_idx = 0;
     tour_stop();
     g_app.tour_pool = (int *)malloc((size_t)g_app.dir_count * sizeof(int));
     g_app.tour_next = (int *)malloc((size_t)g_app.dir_count * sizeof(int));
@@ -4931,7 +4939,7 @@ static void tour_start(void)
         return;
     }
     for (i = 0; i < g_app.dir_count; i++)
-        g_app.tour_pool[i] = i;
+        g_app.tour_pool[i] = (start_idx + i) % g_app.dir_count;
     g_app.tour_pool_cnt = g_app.dir_count;
     g_app.tour_next_cnt = 0;
     g_app.tour_round = 1;
@@ -4946,6 +4954,47 @@ static void tour_start(void)
     g_app.tour_hover_btn = -1;
     g_app.tour_active = 1;
     tour_load_pair();
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void tour_start(void)
+{
+    int start_idx = (g_app.dir_index >= 0 && g_app.dir_index < g_app.dir_count) ? g_app.dir_index : 0;
+    tour_start_from(start_idx);
+}
+
+static void tour_exit_and_sync(void)
+{
+    int li = -1, ri = -1, sync_idx = -1;
+    if (!g_app.tour_active) return;
+    tour_current_pair_indices(&li, &ri);
+    if ((g_app.tour_solo_side == 1 || (g_app.tour_solo_side < 0 && g_app.tour_hover_side == 1)) &&
+        ri >= 0 && ri < g_app.dir_count) {
+        sync_idx = ri;
+    } else if (li >= 0 && li < g_app.dir_count) {
+        sync_idx = li;
+    } else if (ri >= 0 && ri < g_app.dir_count) {
+        sync_idx = ri;
+    }
+    tour_stop();
+    if (sync_idx >= 0 && sync_idx < g_app.dir_count && sync_idx != g_app.dir_index) {
+        load_image_file(g_app.dir_entries[sync_idx].path, 0);
+    }
+}
+
+static void tour_restart_for_sort(void)
+{
+    int saved_champ = g_app.tour_champ_mode;
+    wchar_t msg[96];
+    tour_start_from(0);
+    if (g_app.tour_active && !saved_champ) {
+        g_app.tour_champ_mode = 0;
+        g_app.tour_pos = 0;
+        tour_load_pair();
+    }
+    _snwprintf(msg, 95, L_(L"\u4E26\u3073\u9806: %ls", L"Sort: %ls"), sort_label_w());
+    msg[95] = L'\0';
+    show_toast(msg);
     InvalidateRect(g_app.hwnd, NULL, FALSE);
 }
 
@@ -5261,42 +5310,49 @@ static void draw_tour_card(HDC hdc, int side, const RECT *box, const LoadedImage
     int is_locked = (g_app.tour_lock_side == side);
     int lock_hov = (g_app.tour_hover_btn == side);
     int move_hov = (g_app.tour_hover_btn == side + 2);
+    int is_shift_full = (g_app.tour_loupe_active && g_app.tour_loupe_src == 1);
 
-    fill_alpha_rect(hdc, box, hovered ? RGB(28, 36, 52) : RGB(18, 20, 25), 225);
+    if (!is_shift_full) {
+        fill_alpha_rect(hdc, box, hovered ? RGB(28, 36, 52) : RGB(18, 20, 25), 225);
 
-    {
-        HPEN pen = CreatePen(PS_SOLID, (is_locked || hovered) ? 2 : 1,
-                             is_locked ? RGB(255, 195, 60)
-                             : (hovered ? RGB(100, 190, 255) : RGB(58, 64, 78)));
-        HGDIOBJ old_p = SelectObject(hdc, pen);
-        HGDIOBJ old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-        Rectangle(hdc, box->left, box->top, box->right, box->bottom);
-        SelectObject(hdc, old_p);
-        SelectObject(hdc, old_b);
-        DeleteObject(pen);
+        {
+            HPEN pen = CreatePen(PS_SOLID, (is_locked || hovered) ? 2 : 1,
+                                 is_locked ? RGB(255, 195, 60)
+                                 : (hovered ? RGB(100, 190, 255) : RGB(58, 64, 78)));
+            HGDIOBJ old_p = SelectObject(hdc, pen);
+            HGDIOBJ old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, box->left, box->top, box->right, box->bottom);
+            SelectObject(hdc, old_p);
+            SelectObject(hdc, old_b);
+            DeleteObject(pen);
+        }
+
+        /* Card top-right buttons: [LOCK] and [選定移動] */
+        SetRect(&move_r, box->right - 84, box->top + 4, box->right - 6, box->top + 4 + top_btn_h);
+        SetRect(&lock_r, move_r.left - 72, box->top + 4, move_r.left - 5, box->top + 4 + top_btn_h);
+        g_app.tour_lock_rects[side] = lock_r;
+        g_app.tour_move_rects[side] = move_r;
+
+        fill_alpha_rect(hdc, &lock_r,
+            is_locked ? RGB(175, 125, 20) : (lock_hov ? RGB(75, 95, 135) : RGB(34, 38, 48)), 225);
+        fill_alpha_rect(hdc, &move_r,
+            move_hov ? RGB(60, 130, 90) : RGB(34, 38, 48), 225);
+
+        SetBkMode(hdc, TRANSPARENT);
+        SelectObject(hdc, g_app.hfont_small);
+        SetTextColor(hdc, RGB(245, 248, 255));
+        DrawTextW(hdc,
+            is_locked ? (side == 0 ? L"LOCKED(Q)" : L"LOCKED(W)")
+                      : (side == 0 ? L"LOCK(Q)"   : L"LOCK(W)"),
+            -1, &lock_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L_(L"\u9078\u5B9A(F10/K)", L"Pick(F10/K)"), -1, &move_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        SetRect(&img_box, box->left + pad, box->top + top_btn_h + 7, box->right - pad, box->bottom - label_h - 4);
+    } else {
+        SetRectEmpty(&g_app.tour_lock_rects[side]);
+        SetRectEmpty(&g_app.tour_move_rects[side]);
+        img_box = *box;
     }
-
-    /* Card top-right buttons: [LOCK] and [選定移動] */
-    SetRect(&move_r, box->right - 84, box->top + 4, box->right - 6, box->top + 4 + top_btn_h);
-    SetRect(&lock_r, move_r.left - 72, box->top + 4, move_r.left - 5, box->top + 4 + top_btn_h);
-    g_app.tour_lock_rects[side] = lock_r;
-    g_app.tour_move_rects[side] = move_r;
-
-    fill_alpha_rect(hdc, &lock_r,
-        is_locked ? RGB(175, 125, 20) : (lock_hov ? RGB(75, 95, 135) : RGB(34, 38, 48)), 225);
-    fill_alpha_rect(hdc, &move_r,
-        move_hov ? RGB(60, 130, 90) : RGB(34, 38, 48), 225);
-
-    SetBkMode(hdc, TRANSPARENT);
-    SelectObject(hdc, g_app.hfont_small);
-    SetTextColor(hdc, RGB(245, 248, 255));
-    DrawTextW(hdc,
-        is_locked ? (side == 0 ? L"LOCKED(Q)" : L"LOCKED(W)")
-                  : (side == 0 ? L"LOCK(Q)"   : L"LOCK(W)"),
-        -1, &lock_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    DrawTextW(hdc, L_(L"\u9078\u5B9A(F10/K)", L"Pick(F10/K)"), -1, &move_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-
-    SetRect(&img_box, box->left + pad, box->top + top_btn_h + 7, box->right - pad, box->bottom - label_h - 4);
     g_app.tour_img_boxes[side] = img_box;
     if (img && img->bgr && img->w > 0 && img->h > 0) {
         int bw = img_box.right - img_box.left;
@@ -5347,7 +5403,7 @@ static void draw_tour_card(HDC hdc, int side, const RECT *box, const LoadedImage
     }
 
     /* Footer label: filename + dimensions + EXIF exposure/datetime */
-    {
+    if (!is_shift_full) {
         RECT lr1, lr2;
         wchar_t text1[256], text2[256];
         const wchar_t *nm = (dir_idx >= 0 && dir_idx < g_app.dir_count)
@@ -5395,6 +5451,29 @@ static void paint_tournament(HDC hdc, int cw, int ch)
     wchar_t hdr[256];
 
     tour_current_pair_indices(&li, &ri);
+
+    /* Shift-hold: full-bleed 2-up synchronized zoom comparison (no bars/borders) */
+    if (g_app.tour_loupe_active && g_app.tour_loupe_src == 1) {
+        int fgap = 2;
+        int fcard_w = (cw - fgap) / 2;
+        SetRectEmpty(&g_app.tour_sort_rect);
+        if (g_app.tour_solo_side == 0) {
+            SetRect(&g_app.tour_left_rect, 0, 0, cw, ch);
+            SetRectEmpty(&g_app.tour_right_rect);
+            draw_tour_card(hdc, 0, &g_app.tour_left_rect, &g_app.tour_left_img, li, L"", 1);
+        } else if (g_app.tour_solo_side == 1) {
+            SetRectEmpty(&g_app.tour_left_rect);
+            SetRect(&g_app.tour_right_rect, 0, 0, cw, ch);
+            draw_tour_card(hdc, 1, &g_app.tour_right_rect, &g_app.tour_right_img, ri, L"", 1);
+        } else {
+            SetRect(&g_app.tour_left_rect, 0, 0, fcard_w, ch);
+            SetRect(&g_app.tour_right_rect, fcard_w + fgap, 0, cw, ch);
+            draw_tour_card(hdc, 0, &g_app.tour_left_rect,  &g_app.tour_left_img,  li, L"", 0);
+            draw_tour_card(hdc, 1, &g_app.tour_right_rect, &g_app.tour_right_img, ri, L"", 0);
+        }
+        return;
+    }
+
     remaining = g_app.tour_champ_mode
         ? (g_app.tour_next_cnt + (g_app.tour_pool_cnt - g_app.tour_pos) + (li >= 0 ? 1 : 0) + (ri >= 0 ? 1 : 0))
         : (g_app.tour_next_cnt + (g_app.tour_pool_cnt - g_app.tour_pos));
@@ -5423,7 +5502,39 @@ static void paint_tournament(HDC hdc, int cw, int ch)
     SetBkMode(hdc, TRANSPARENT);
     SelectObject(hdc, g_app.hfont_ui);
     SetTextColor(hdc, g_app.tour_loupe_active ? RGB(130, 215, 255) : RGB(240, 245, 255));
-    DrawTextW(hdc, hdr, -1, &top_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    {
+        RECT hdr_r = top_r;
+        int sbtn_w = 124;
+        if (cw > sbtn_w + 180) {
+            RECT sr;
+            wchar_t slbl[64];
+            SetRect(&sr, cw - sbtn_w - 8, y0 + 4, cw - 8, top_h - 4);
+            g_app.tour_sort_rect = sr;
+            hdr_r.right = sr.left - 8;
+            fill_alpha_rect(hdc, &sr,
+                g_app.tour_hover_btn == 4 ? RGB(68, 92, 132) : RGB(36, 44, 62), 235);
+            {
+                HPEN hp = CreatePen(PS_SOLID, 1,
+                    g_app.tour_hover_btn == 4 ? RGB(125, 175, 245) : RGB(75, 90, 118));
+                HGDIOBJ op = SelectObject(hdc, hp);
+                HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                Rectangle(hdc, sr.left, sr.top, sr.right, sr.bottom);
+                SelectObject(hdc, ob);
+                SelectObject(hdc, op);
+                DeleteObject(hp);
+            }
+            SelectObject(hdc, g_app.hfont_small);
+            SetTextColor(hdc, RGB(230, 240, 255));
+            _snwprintf(slbl, 63, L_(L"\u4E26\u3073: %ls \u25BE", L"Sort: %ls \u25BE"), sort_label_w());
+            slbl[63] = L'\0';
+            DrawTextW(hdc, slbl, -1, &sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            SelectObject(hdc, g_app.hfont_ui);
+            SetTextColor(hdc, g_app.tour_loupe_active ? RGB(130, 215, 255) : RGB(240, 245, 255));
+        } else {
+            SetRectEmpty(&g_app.tour_sort_rect);
+        }
+        DrawTextW(hdc, hdr, -1, &hdr_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
 
     if (g_app.tour_solo_side == 0) {
         SetRect(&g_app.tour_left_rect, margin, card_y0, cw - margin, card_y1);
@@ -5440,8 +5551,8 @@ static void paint_tournament(HDC hdc, int cw, int ch)
     } else {
         SetRect(&g_app.tour_left_rect,  margin, card_y0, margin + card_w, card_y1);
         SetRect(&g_app.tour_right_rect, margin + card_w + gap, card_y0, cw - margin, card_y1);
-        draw_tour_card(hdc, 0, &g_app.tour_left_rect,  &g_app.tour_left_img,  li, L"[\u2190 / 1]", g_app.tour_hover_side == 0);
-        draw_tour_card(hdc, 1, &g_app.tour_right_rect, &g_app.tour_right_img, ri, L"[\u2192 / 2]", g_app.tour_hover_side == 1);
+        draw_tour_card(hdc, 0, &g_app.tour_left_rect,  &g_app.tour_left_img,  li, L_(L"[\u2190 / 1: \u6B8B\u3059]", L"[Left / 1: Keep]"), g_app.tour_hover_side == 0);
+        draw_tour_card(hdc, 1, &g_app.tour_right_rect, &g_app.tour_right_img, ri, L_(L"[\u2192 / 2: \u6B8B\u3059]", L"[Right / 2: Keep]"), g_app.tour_hover_side == 1);
     }
 
     SetRect(&bot_r, 0, ch - bot_h, cw, ch);
@@ -5449,8 +5560,8 @@ static void paint_tournament(HDC hdc, int cw, int ch)
     SelectObject(hdc, g_app.hfont_small);
     SetTextColor(hdc, RGB(205, 212, 226));
     DrawTextW(hdc,
-        L_(L"[\u2190/\u2192] \u9078\u629E | [Q/W] LOCK | [Shift/\u53F3\u9577\u62BC\u3057] 100%\u7B49\u500D | [Enter] \u5358\u72EC\u78BA\u8A8D | [Space] \u4E21\u65B9\u6B8B\u3059 | [\u2193/Del] \u4E21\u65B9\u30DC\u30C4 | [F10/K] \u9078\u5B9A | [Tab] \u65B9\u5F0F\u5207\u66FF | [U] \u623B\u3059",
-           L"[Left/Right] Pick | [Q/W] LOCK | [Shift/R-Hold] 100% Loupe | [Enter] Solo | [Space] Keep Both | [Down/Del] Drop Both | [F10/K] Move | [Tab] Mode | [U] Undo"),
+        L_(L"[\u2190/\u2192] \u6B8B\u3059\u5074\u3092\u9078\u629E | [Q/W] LOCK | [Shift] \u5168\u753B\u97622\u753B\u9762\u7B49\u500D | [\u53F3\u9577\u62BC\u3057] 100%\u7B49\u500D | [Enter] \u5358\u72EC\u78BA\u8A8D | [Space] \u4E21\u65B9\u6B8B\u3059 | [\u2193/Del] \u4E21\u65B9\u30DC\u30C4 | [F10/K] \u9078\u5B9A | [S/D] \u4E26\u3073\u9806 | [Tab] \u65B9\u5F0F\u5207\u66FF | [U] \u623B\u3059",
+           L"[Left/Right] Keep Side | [Q/W] LOCK | [Shift] Fullscreen 2-Up Loupe | [R-Hold] 100% Loupe | [Enter] Solo | [Space] Keep Both | [Down/Del] Drop Both | [F10/K] Move | [S/D] Sort | [Tab] Mode | [U] Undo"),
         -1, &bot_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     draw_top_right_controls(hdc, cw);
@@ -8093,7 +8204,7 @@ static void switch_app_mode(HWND hwnd, int mode)
         g_app.straighten_mode = 0;
         g_app.straighten_dragging = 0;
     }
-    if (g_app.tour_active) tour_stop();
+    if (g_app.tour_active) tour_exit_and_sync();
     if (g_app.multi_count > 0) multi_stop();
     g_app.slide_active = 0;
 
@@ -8516,8 +8627,10 @@ static void paint_scene(HWND hwnd)
     /* 1.5. Tournament comparison mode renders side-by-side UI */
     if (g_app.tour_active) {
         paint_tournament(hMem, cw, ch);
-        draw_mode_tabs(hMem, cw);
-        draw_top_right_controls(hMem, cw);
+        if (!(g_app.tour_loupe_active && g_app.tour_loupe_src == 1)) {
+            draw_mode_tabs(hMem, cw);
+            draw_top_right_controls(hMem, cw);
+        }
         draw_help_overlay(hMem, cw, ch);
         if (g_app.toast_text[0] && now_ms() < g_app.toast_until_ms) {
             SIZE sz = {0, 0};
@@ -9271,6 +9384,8 @@ static void set_sort(int mode, int toggle_desc_if_same)
         GetClientRect(g_app.hwnd, &rc);
         gal_rebuild_layout(rc.right - rc.left);
         gal_schedule_prefetch(rc.bottom - rc.top);
+    } else if (g_app.tour_active) {
+        tour_restart_for_sort();
     }
     wake_hud();
     update_title();
@@ -9373,6 +9488,7 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(ps.ext_app[0], g_app.ext_app[0], MAX_PATH - 1);
     wcsncpy(ps.ext_app[1], g_app.ext_app[1], MAX_PATH - 1);
     wcsncpy(ps.ext_app[2], g_app.ext_app[2], MAX_PATH - 1);
+    wcsncpy(ps.on_exit_cmd, g_app.on_exit_cmd, MAX_PATH * 4 - 1);
 
     {
         int dlg_ok;
@@ -9447,6 +9563,8 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(g_app.ext_app[0], ps.ext_app[0], MAX_PATH - 1);
     wcsncpy(g_app.ext_app[1], ps.ext_app[1], MAX_PATH - 1);
     wcsncpy(g_app.ext_app[2], ps.ext_app[2], MAX_PATH - 1);
+    wcsncpy(g_app.on_exit_cmd, ps.on_exit_cmd, MAX_PATH * 4 - 1);
+    g_app.on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
 
     save_settings();
 
@@ -10410,7 +10528,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 int btn = PtInRect(&g_app.tour_lock_rects[0], pt) ? 0
                         : (PtInRect(&g_app.tour_lock_rects[1], pt) ? 1
                         : (PtInRect(&g_app.tour_move_rects[0], pt) ? 2
-                        : (PtInRect(&g_app.tour_move_rects[1], pt) ? 3 : -1)));
+                        : (PtInRect(&g_app.tour_move_rects[1], pt) ? 3
+                        : (PtInRect(&g_app.tour_sort_rect, pt) ? 4 : -1))));
                 int wb = hit_test_win_btns(x, y);
                 if (side != g_app.tour_hover_side || btn != g_app.tour_hover_btn || wb != g_app.win_btn_hover) {
                     g_app.tour_hover_side = side;
@@ -11045,6 +11164,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         if (g_app.tour_active) {
             POINT pt = { x, y };
+            if (!IsRectEmpty(&g_app.tour_sort_rect) && PtInRect(&g_app.tour_sort_rect, pt)) {
+                POINT sp = { g_app.tour_sort_rect.left, g_app.tour_sort_rect.bottom };
+                ClientToScreen(hwnd, &sp);
+                show_sort_popup_menu(hwnd, sp.x, sp.y);
+                return 0;
+            }
             if (PtInRect(&g_app.tour_lock_rects[0], pt)) { tour_toggle_lock(0); return 0; }
             if (PtInRect(&g_app.tour_lock_rects[1], pt)) { tour_toggle_lock(1); return 0; }
             if (PtInRect(&g_app.tour_move_rects[0], pt)) { tour_move_card_to_select(0); return 0; }
@@ -11566,22 +11691,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case IDM_SORT_DATE:   set_sort(SORT_DATE, 1); break;
         case IDM_SORT_SIZE:   set_sort(SORT_SIZE, 1); break;
         case IDM_SORT_RANDOM: set_sort(SORT_RANDOM, 0); break;
-        case IDM_SORT_DESC:
-            set_cur_sort_desc(!cur_sort_desc());
-            save_settings();
-            resort_dir_list();
-        if (g_app.gal_active) {
-                RECT rc;
-                gal_free_buffers();
-                g_app.gal_scroll_y = 0;
-                g_app.gal_focus = 0;
-                GetClientRect(hwnd, &rc);
-                gal_rebuild_layout(rc.right - rc.left);
-                gal_schedule_prefetch(rc.bottom - rc.top);
-            }
-            wake_hud();
-            InvalidateRect(hwnd, NULL, FALSE);
-            break;
+        case IDM_SORT_DESC:   set_sort(cur_sort_mode(), 1); break;
         case IDM_THUNDER_ON:  toggle_thunder_mode(); break;
         case IDM_THUNDER_ONE:
             if (g_app.has_image) {
@@ -11669,7 +11779,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             break;
         case IDM_TOURNAMENT:
-            if (g_app.tour_active) { tour_stop(); InvalidateRect(hwnd, NULL, FALSE); }
+            if (g_app.tour_active) { tour_exit_and_sync(); InvalidateRect(hwnd, NULL, FALSE); }
             else tour_start();
             break;
         case IDM_SUBFOLDERS:
@@ -12271,8 +12381,22 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             case VK_SHIFT:
                 if (!g_app.tour_loupe_active) {
                     POINT pt;
+                    RECT cr;
+                    int cw, ch, fgap = 2, fcard_w;
                     GetCursorPos(&pt);
                     ScreenToClient(hwnd, &pt);
+                    GetClientRect(hwnd, &cr);
+                    cw = cr.right - cr.left;
+                    ch = cr.bottom - cr.top;
+                    fcard_w = (cw - fgap) / 2;
+                    if (g_app.tour_solo_side == 0) {
+                        SetRect(&g_app.tour_img_boxes[0], 0, 0, cw, ch);
+                    } else if (g_app.tour_solo_side == 1) {
+                        SetRect(&g_app.tour_img_boxes[1], 0, 0, cw, ch);
+                    } else {
+                        SetRect(&g_app.tour_img_boxes[0], 0, 0, fcard_w, ch);
+                        SetRect(&g_app.tour_img_boxes[1], fcard_w + fgap, 0, cw, ch);
+                    }
                     tour_loupe_begin(1, pt.x, pt.y);
                 }
                 return 0;
@@ -12319,7 +12443,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     InvalidateRect(hwnd, NULL, FALSE);
                     return 0;
                 }
-                tour_stop();
+                tour_exit_and_sync();
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             case VK_LEFT:
@@ -12358,6 +12482,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return 0;
             case 'W':
                 tour_toggle_lock(1);
+                return 0;
+            case 'S':
+                set_sort((cur_sort_mode() + 1) % 4, 0);
+                return 0;
+            case 'D':
+                set_sort(cur_sort_mode(), 1);
                 return 0;
             case 'H':
                 toggle_focus_peaking();
@@ -13308,7 +13438,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
 
             if (sargv) {
                 for (ai = 1; ai < argc; ai++) {
-                    if (_wcsicmp(sargv[ai], L"--opaque") == 0 || _wcsicmp(sargv[ai], L"/opaque") == 0)
+                    if (_wcsicmp(sargv[ai], L"--opaque") == 0 || _wcsicmp(sargv[ai], L"/opaque") == 0 ||
+                        _wcsicmp(sargv[ai], L"--d2d") == 0 || _wcsicmp(sargv[ai], L"-d2d") == 0 || _wcsicmp(sargv[ai], L"/d2d") == 0)
+                        continue;
+                    if (_wcsicmp(sargv[ai], L"--on-exit") == 0 || _wcsicmp(sargv[ai], L"-on-exit") == 0 || _wcsicmp(sargv[ai], L"/on-exit") == 0) {
+                        if (ai + 1 < argc) ai++;
+                        continue;
+                    }
+                    if (_wcsnicmp(sargv[ai], L"--on-exit=", 10) == 0 || _wcsnicmp(sargv[ai], L"-on-exit=", 9) == 0 || _wcsnicmp(sargv[ai], L"/on-exit=", 9) == 0)
                         continue;
                     if (sargv[ai][0])
                         total_chars += wcslen(sargv[ai]) + 1;
@@ -13316,7 +13453,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
                 payload = (wchar_t *)calloc(total_chars + 1, sizeof(wchar_t));
                 if (payload) {
                     for (ai = 1; ai < argc; ai++) {
-                        if (_wcsicmp(sargv[ai], L"--opaque") == 0 || _wcsicmp(sargv[ai], L"/opaque") == 0)
+                        if (_wcsicmp(sargv[ai], L"--opaque") == 0 || _wcsicmp(sargv[ai], L"/opaque") == 0 ||
+                            _wcsicmp(sargv[ai], L"--d2d") == 0 || _wcsicmp(sargv[ai], L"-d2d") == 0 || _wcsicmp(sargv[ai], L"/d2d") == 0)
+                            continue;
+                        if (_wcsicmp(sargv[ai], L"--on-exit") == 0 || _wcsicmp(sargv[ai], L"-on-exit") == 0 || _wcsicmp(sargv[ai], L"/on-exit") == 0) {
+                            if (ai + 1 < argc) ai++;
+                            continue;
+                        }
+                        if (_wcsnicmp(sargv[ai], L"--on-exit=", 10) == 0 || _wcsnicmp(sargv[ai], L"-on-exit=", 9) == 0 || _wcsnicmp(sargv[ai], L"/on-exit=", 9) == 0)
                             continue;
                         if (sargv[ai][0]) {
                             if (payload[0]) wcscat(payload, L"\n");
@@ -13410,6 +13554,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
                     g_app.windowed_mode = 1;
                     g_app.cli_fitwin = 1;
                 }
+                if (_wcsicmp(argv[ai], L"--on-exit") == 0 || _wcsicmp(argv[ai], L"-on-exit") == 0 || _wcsicmp(argv[ai], L"/on-exit") == 0) {
+                    if (ai + 1 < argc && argv[ai + 1][0]) {
+                        wcsncpy(g_app.cli_on_exit_cmd, argv[++ai], MAX_PATH * 4 - 1);
+                        g_app.cli_on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
+                    }
+                } else if (_wcsnicmp(argv[ai], L"--on-exit=", 10) == 0) {
+                    wcsncpy(g_app.cli_on_exit_cmd, argv[ai] + 10, MAX_PATH * 4 - 1);
+                    g_app.cli_on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
+                } else if (_wcsnicmp(argv[ai], L"-on-exit=", 9) == 0 || _wcsnicmp(argv[ai], L"/on-exit=", 9) == 0) {
+                    wcsncpy(g_app.cli_on_exit_cmd, argv[ai] + 9, MAX_PATH * 4 - 1);
+                    g_app.cli_on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
+                }
             }
         }
     }
@@ -13456,11 +13612,18 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
         if (paths) {
             for (ai = 1; ai < argc; ai++) {
                 if (_wcsicmp(argv[ai], L"--opaque") == 0 || _wcsicmp(argv[ai], L"-opaque") == 0 || _wcsicmp(argv[ai], L"/opaque") == 0 ||
+                    _wcsicmp(argv[ai], L"--d2d") == 0 || _wcsicmp(argv[ai], L"-d2d") == 0 || _wcsicmp(argv[ai], L"/d2d") == 0 ||
                     _wcsicmp(argv[ai], L"--fitwin") == 0 || _wcsicmp(argv[ai], L"-fitwin") == 0 || _wcsicmp(argv[ai], L"/fitwin") == 0 ||
                     _wcsicmp(argv[ai], L"--topmost") == 0 || _wcsicmp(argv[ai], L"-topmost") == 0 || _wcsicmp(argv[ai], L"/topmost") == 0 ||
                     _wcsicmp(argv[ai], L"--new-window") == 0 || _wcsicmp(argv[ai], L"-new-window") == 0 || _wcsicmp(argv[ai], L"/new-window") == 0 ||
                     _wcsicmp(argv[ai], L"--filer") == 0 || _wcsicmp(argv[ai], L"-filer") == 0 || _wcsicmp(argv[ai], L"/filer") == 0 ||
                     _wcsicmp(argv[ai], L"--tile-right") == 0 || _wcsicmp(argv[ai], L"-tile-right") == 0 || _wcsicmp(argv[ai], L"/tile-right") == 0)
+                    continue;
+                if (_wcsicmp(argv[ai], L"--on-exit") == 0 || _wcsicmp(argv[ai], L"-on-exit") == 0 || _wcsicmp(argv[ai], L"/on-exit") == 0) {
+                    if (ai + 1 < argc) ai++;
+                    continue;
+                }
+                if (_wcsnicmp(argv[ai], L"--on-exit=", 10) == 0 || _wcsnicmp(argv[ai], L"-on-exit=", 9) == 0 || _wcsnicmp(argv[ai], L"/on-exit=", 9) == 0)
                     continue;
                 if (argv[ai][0])
                     paths[pcnt++] = argv[ai];
@@ -13503,6 +13666,69 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
+    }
+
+    /* Optional exit callback command for filer integration (--on-exit / OnExitCommand) */
+    {
+        const wchar_t *tmpl = g_app.cli_on_exit_cmd[0] ? g_app.cli_on_exit_cmd : g_app.on_exit_cmd;
+        if (tmpl && tmpl[0]) {
+            const wchar_t *last_path = NULL;
+            if (g_app.tour_active) {
+                int li = -1, ri = -1, idx = -1;
+                tour_current_pair_indices(&li, &ri);
+                if (g_app.tour_solo_side == 1 && ri >= 0 && ri < g_app.dir_count) idx = ri;
+                else if (li >= 0 && li < g_app.dir_count) idx = li;
+                else if (ri >= 0 && ri < g_app.dir_count) idx = ri;
+                if (idx >= 0) last_path = g_app.dir_entries[idx].path;
+            }
+            if (!last_path && g_app.zip_arc && g_app.zip_path[0]) {
+                last_path = g_app.zip_path;
+            }
+            if (!last_path && g_app.gal_active && g_app.gal_focus >= 0 && g_app.gal_focus < g_app.dir_count) {
+                last_path = g_app.dir_entries[g_app.gal_focus].path;
+            }
+            if (!last_path && g_app.cur_path[0] && wcsncmp(g_app.cur_path, L"zip://", 6) != 0) {
+                last_path = g_app.cur_path;
+            }
+            if (last_path && last_path[0] && wcsncmp(last_path, L"zip://", 6) != 0) {
+                wchar_t cmd[MAX_PATH * 8];
+                size_t out = 0, cap = MAX_PATH * 8 - 1;
+                size_t plen = wcslen(last_path);
+                const wchar_t *p = tmpl;
+                int replaced = 0;
+                while (*p && out < cap) {
+                    if (p[0] == L'%' && (p[1] == L's' || p[1] == L'1')) {
+                        if (out + plen < cap) {
+                            memcpy(cmd + out, last_path, plen * sizeof(wchar_t));
+                            out += plen;
+                        }
+                        p += 2;
+                        replaced = 1;
+                    } else {
+                        cmd[out++] = *p++;
+                    }
+                }
+                if (!replaced && out + plen + 4 < cap) {
+                    cmd[out++] = L' ';
+                    cmd[out++] = L'"';
+                    memcpy(cmd + out, last_path, plen * sizeof(wchar_t));
+                    out += plen;
+                    cmd[out++] = L'"';
+                }
+                cmd[out] = L'\0';
+                if (cmd[0]) {
+                    STARTUPINFOW si;
+                    PROCESS_INFORMATION pi;
+                    memset(&si, 0, sizeof(si));
+                    memset(&pi, 0, sizeof(pi));
+                    si.cb = sizeof(si);
+                    if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+                        CloseHandle(pi.hThread);
+                        CloseHandle(pi.hProcess);
+                    }
+                }
+            }
+        }
     }
 
     if (g_app.hbm_backdrop) DeleteObject(g_app.hbm_backdrop);

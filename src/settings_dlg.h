@@ -42,6 +42,7 @@ typedef struct PicaSettings {
     wchar_t select_folder[MAX_PATH];
     wchar_t susie_dir[MAX_PATH];
     wchar_t ext_app[3][MAX_PATH];
+    wchar_t on_exit_cmd[MAX_PATH * 4];
 } PicaSettings;
 
 /* Shows modal Settings dialog. Returns 1 if OK was clicked and *s was updated. */

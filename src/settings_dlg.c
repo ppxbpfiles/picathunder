@@ -50,6 +50,7 @@ enum {
     IDC_BTN_EXT2       = 1137,
     IDC_EDIT_EXT3      = 1138,
     IDC_BTN_EXT3       = 1139,
+    IDC_EDIT_ON_EXIT   = 1147,
 
     IDC_CMB_DECODER    = 1140,
     IDC_BTN_SUSIE_MGR  = 1141,
@@ -508,6 +509,155 @@ static int browse_exe_dialog(HWND owner, wchar_t *out_path, size_t cap)
     return 0;
 }
 
+static void add_dlg_tooltip(HWND hTT, HWND hDlg, int ctrl_id, const wchar_t *text)
+{
+    HWND hCtrl = GetDlgItem(hDlg, ctrl_id);
+    TOOLINFOW ti;
+    if (!hTT || !hCtrl || !text || !text[0]) return;
+    memset(&ti, 0, sizeof(ti));
+    ti.cbSize = sizeof(ti);
+    ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    ti.hwnd = hDlg;
+    ti.uId = (UINT_PTR)hCtrl;
+    ti.lpszText = (LPWSTR)text;
+    SendMessageW(hTT, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+}
+
+static void init_settings_tooltips(HWND hDlg)
+{
+    INITCOMMONCONTROLSEX icc;
+    HWND hTT;
+    icc.dwSize = sizeof(icc);
+    icc.dwICC = ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES;
+    InitCommonControlsEx(&icc);
+
+    hTT = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
+                          WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                          CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                          hDlg, NULL, GetModuleHandleW(NULL), NULL);
+    if (!hTT) return;
+    SetWindowPos(hTT, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SendMessageW(hTT, TTM_SETMAXTIPWIDTH, 0, 340);
+    SendMessageW(hTT, TTM_SETDELAYTIME, TTDT_INITIAL, 350);
+    SendMessageW(hTT, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
+
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_WINDOWED,
+        L_(L"\u67A0\u306A\u3057\u5168\u753B\u9762\u3067\u306F\u306A\u304F\u3001\u901A\u5E38\u306E\u30BF\u30A4\u30C8\u30EB\u30D0\u30FC\u4ED8\u304D\u30A6\u30A3\u30F3\u30C9\u30A6\u3067\u8868\u793A\u3057\u307E\u3059\uFF08F\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
+           L"Use a standard titled window instead of borderless fullscreen (toggle with F)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_FIT_WIN,
+        L_(L"\u958B\u3044\u305F\u753B\u50CF\u306E\u5927\u304D\u3055\u306B\u5408\u308F\u305B\u3066\u30A6\u30A3\u30F3\u30C9\u30A6\u30B5\u30A4\u30BA\u3092\u81EA\u52D5\u8ABF\u6574\u3057\u307E\u3059\uFF08\u753B\u9762\u306E\u7D0485%\u304C\u4E0A\u9650\uFF09\u3002",
+           L"Resize the window automatically to fit each opened image (capped at ~85% of screen)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_FILMSTRIP,
+        L_(L"\u753B\u9762\u4E0B\u90E8\u306B\u524D\u5F8C\u306E\u753B\u50CF\u30B5\u30E0\u30CD\u30A4\u30EB\u5E2F\u3092\u8868\u793A\u3057\u307E\u3059\uFF08B\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
+           L"Show a thumbnail filmstrip of nearby images at the bottom (toggle with B)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_HUD_PIN,
+        L_(L"\u4E0B\u90E8\u306E\u30B7\u30FC\u30AF\u30D0\u30FC\u3068\u64CD\u4F5C\u30D0\u30FC\u3092\u81EA\u52D5\u3067\u96A0\u3055\u305A\u5E38\u306B\u8868\u793A\u3057\u307E\u3059\u3002",
+           L"Keep the bottom seek bar and controls always visible instead of auto-hiding."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_INFO,
+        L_(L"\u5DE6\u4E0A\u306B\u753B\u50CF\u30B5\u30A4\u30BA\u30FBEXIF\u30FB\u30D2\u30B9\u30C8\u30B0\u30E9\u30E0\u306A\u3069\u306E\u60C5\u5831\u30AB\u30FC\u30C9\u3092\u8868\u793A\u3057\u307E\u3059\uFF08I\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
+           L"Show image dimensions, EXIF metadata, and histogram overlay (toggle with I)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_COLOR_MGMT,
+        L_(L"\u753B\u50CF\u306B\u57CB\u3081\u8FBC\u307E\u308C\u305FICC\u30D7\u30ED\u30D5\u30A1\u30A4\u30EB\u3092\u8AAD\u307F\u53D6\u308A\u3001\u753B\u9762\u5411\u3051\u306B\u8272\u88DC\u6B63\u3057\u307E\u3059\u3002",
+           L"Apply embedded ICC color profiles for color-managed display."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_SINGLE_INST,
+        L_(L"\u3059\u3067\u306B\u8D77\u52D5\u4E2D\u306E\u30A6\u30A3\u30F3\u30C9\u30A6\u304C\u3042\u308B\u5834\u5408\u3001\u65B0\u3057\u304F\u958B\u304B\u305A\u306B\u305D\u306E\u30A6\u30A3\u30F3\u30C9\u30A6\u3067\u753B\u50CF\u3092\u958B\u304D\u307E\u3059\u3002",
+           L"Reuse an already-open window when launching another image."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_SEEK_VIEW,
+        L_(L"\u66F8\u5EAB\u30FB\u8AAD\u66F8\u30E2\u30FC\u30C9\u3060\u3051\u3067\u306A\u304F\u3001\u901A\u5E38\u306E\u8868\u793A\u30E2\u30FC\u30C9\u3067\u3082\u30DA\u30FC\u30B8\u30B7\u30FC\u30AF\u30D0\u30FC\u3092\u8868\u793A\u3057\u307E\u3059\u3002",
+           L"Show the page seek bar in View mode as well as Book/Archive mode."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_MODE_BAR,
+        L_(L"\u8868\u793A\u30FB\u8AAD\u66F8\u30E2\u30FC\u30C9\u3067\u3082\u753B\u9762\u4E0A\u90E8\u306E\u30E2\u30FC\u30C9\u5207\u66FF\u30D0\u30FC\u3092\u96A0\u3055\u305A\u5E38\u306B\u8868\u793A\u3057\u307E\u3059\u3002",
+           L"Always keep the top mode bar visible in View and Book modes."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_TOP_BAR,
+        L_(L"\u8868\u793A\u30FB\u8AAD\u66F8\u30E2\u30FC\u30C9\u3067\u3082\u753B\u9762\u4E0A\u90E8\u306E\u30D5\u30A1\u30A4\u30EB\u540D\u30D0\u30FC\u3092\u96A0\u3055\u305A\u5E38\u306B\u8868\u793A\u3057\u307E\u3059\u3002",
+           L"Always keep the top filename bar visible in View and Book modes."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CMB_BACKDROP,
+        L_(L"\u753B\u50CF\u306E\u80CC\u5F8C\u306E\u80CC\u666F\u30B9\u30BF\u30A4\u30EB\u3092\u9078\u3073\u307E\u3059\uFF08T\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002\n\u4E0D\u900F\u660E(\u9ED2) / \u900F\u904E\u98A8(\u8D77\u52D5\u6642\u30AD\u30E3\u30D7\u30C1\u30E3) / \u534A\u900F\u660E(Picasa\u98A8) / \u30C1\u30A7\u30C3\u30AF\u67C4(\u30D6\u30EB\u30FC\u30FB\u30D4\u30F3\u30AF)",
+           L"Backdrop style behind the image (cycle with T):\nOpaque Black / Capture Dim / Translucent (Picasa) / Checkerboard (Blue / Pink)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_BG_ALPHA,
+        L_(L"\u534A\u900F\u660E(Picasa\u98A8)\u80CC\u666F\u306E\u6697\u3055\uFF0810\u301C95%\uFF09\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002\u6570\u5024\u304C\u5927\u304D\u3044\u307B\u3069\u6697\u304F\u306A\u308A\u307E\u3059\u3002",
+           L"Opacity (10-95%) for Translucent (Picasa) backdrop. Higher values are darker."));
+
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_SPREAD,
+        L_(L"\u753B\u50CF\u30922\u679A\u4E26\u3079\u3066\u898B\u958B\u304D\u8868\u793A\u3057\u307E\u3059\uFF08W\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
+           L"Display two pages side-by-side in spread view (toggle with W)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_RTL,
+        L_(L"\u898B\u958B\u304D\u8868\u793A\u3084\u30DA\u30FC\u30B8\u9001\u308A\u306E\u5411\u304D\u3092\u53F3\u7DB4\u3058\uFF08\u65E5\u672C\u306E\u6F2B\u753B\u9806\uFF09\u306B\u3057\u307E\u3059\uFF08M\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
+           L"Read pages right-to-left (Japanese manga order, toggle with M)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_AUTO_SPRD,
+        L_(L"ZIP/RAR\u306A\u3069\u306E\u66F8\u5EAB\u30D5\u30A1\u30A4\u30EB\u3092\u958B\u3044\u305F\u3068\u304D\u3060\u3051\u81EA\u52D5\u3067\u898B\u958B\u304D2\u30DA\u30FC\u30B8\u8868\u793A\u306B\u3057\u307E\u3059\u3002",
+           L"Automatically enable 2-page spread when opening an archive."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_COVER_SNGL,
+        L_(L"\u898B\u958B\u304D\u8868\u793A\u6642\u306B1\u30DA\u30FC\u30B8\u76EE\uFF08\u8868\u7D19\uFF09\u3060\u3051\u3092\u5358\u72EC\u8868\u793A\u3057\u30012\u301C3\u30DA\u30FC\u30B8\u76EE\u304B\u3089\u898B\u958B\u304D\u306B\u3057\u307E\u3059\u3002",
+           L"Show page 1 (cover) alone in spread mode so pages 2-3 pair together."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_FLIP_FX,
+        L_(L"\u30DA\u30FC\u30B8\u5207\u308A\u66FF\u3048\u6642\u306B\u3081\u304F\u308A\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3\u3092\u8868\u793A\u3057\u307E\u3059\uFF08A\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
+           L"Animate page turns when navigating pages (toggle with A)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_FLIP_SPRD,
+        L_(L"\u898B\u958B\u304D2\u30DA\u30FC\u30B8\u8868\u793A\u306E\u3068\u304D\u3060\u3051\u3081\u304F\u308A\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3\u3092\u884C\u3044\u307E\u3059\u3002",
+           L"Only play page-flip animation while in 2-page spread mode."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_FLIP_MS,
+        L_(L"\u30DA\u30FC\u30B8\u3081\u304F\u308A\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3\u306E\u518D\u751F\u6642\u9593\uFF08100\u301C2000\u30DF\u30EA\u79D2\uFF09\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
+           L"Duration of the page-flip animation in milliseconds (100-2000)."));
+
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_THUNDER,
+        L_(L"\u753B\u50CF\u3092\u5207\u308A\u66FF\u3048\u308B\u305F\u3073\u306B\u30EC\u30C8\u30ED\u98A8\uFF08PIC\u7A32\u59BB\uFF09\u63CF\u753B\u6F14\u51FA\u3092\u518D\u751F\u3057\u307E\u3059\uFF08E\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
+           L"Play the retro PIC lightning reveal effect on every image switch (toggle with E)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_PSEUDO4,
+        L_(L"\u30C8\u30FC\u30F3\u30AB\u30FC\u30D6\u3092\u4F7F\u3063\u305F\u7591\u4F3C4\u8272\u5857\u308A\u30D5\u30A3\u30EB\u30BF\u3092\u9069\u7528\u3057\u307E\u3059\uFF08G\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
+           L"Apply the pseudo 4-color tone-curve filter (toggle with G)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CMB_COLORS,
+        L_(L"\u7A32\u59BB\u30A8\u30D5\u30A7\u30AF\u30C8\u6642\u306E\u6E1B\u8272\u6570\u3092\u9078\u3073\u307E\u3059\u3002",
+           L"Color quantization palette used during the lightning reveal effect."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CMB_SPEED,
+        L_(L"\u7A32\u59BB\u30A8\u30D5\u30A7\u30AF\u30C8\u306E\u63CF\u753B\u901F\u5EA6\uFF081: \u3086\u3063\u304F\u308A \u301C 5: \u9AD8\u901F\uFF09\u3092\u9078\u3073\u307E\u3059\u3002",
+           L"Speed of the lightning reveal effect (1: slow to 5: fast)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CMB_LANG,
+        L_(L"\u753B\u9762\u306E\u8868\u793A\u8A00\u8A9E\u3092\u9078\u3073\u307E\u3059\uFF08Auto\u306FOS\u306E\u8A00\u8A9E\u306B\u81EA\u52D5\u8FFD\u5F93\uFF09\u3002",
+           L"UI language (Auto follows the OS language)."));
+
+    add_dlg_tooltip(hTT, hDlg, IDC_CMB_DECODER,
+        L_(L"\u753B\u50CF\u3092\u8AAD\u307F\u8FBC\u3080\u30C7\u30B3\u30FC\u30C0\u30FC\u306E\u512A\u5148\u9806\u3092\u9078\u3073\u307E\u3059\u3002\u901A\u5E38\u306F\u300C\u5185\u8535JPEG \u2192 WIC \u2192 Susie\u300D\u304C\u9AD8\u901F\u3067\u3059\u3002",
+           L"Priority order of image decoders. Default (Built-in JPEG -> WIC -> Susie) is fastest."));
+    add_dlg_tooltip(hTT, hDlg, IDC_BTN_SUSIE_MGR,
+        L_(L"\u8AAD\u307F\u8FBC\u3080Susie\u30D7\u30E9\u30B0\u30A4\u30F3(*.sph)\u306E\u6709\u52B9/\u7121\u52B9\u3001\u512A\u5148\u9806\u4F4D\u3001\u62C5\u5F53\u3059\u308B\u62E1\u5F35\u5B50\u3092\u4E00\u89A7\u3067\u8A2D\u5B9A\u3057\u307E\u3059\u3002",
+           L"Configure Susie plugins (*.sph): enable/disable, priority order, and extension rules."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_DISK_CACHE,
+        L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u3092SQLite\u30C7\u30FC\u30BF\u30D9\u30FC\u30B9(thumbcache.db)\u306B\u4FDD\u5B58\u3057\u3001\u6B21\u56DE\u304B\u3089\u306E\u8868\u793A\u3092\u901F\u304F\u3057\u307E\u3059\u3002",
+           L"Store thumbnails in a persistent SQLite database (thumbcache.db) for faster reloads."));
+    add_dlg_tooltip(hTT, hDlg, IDC_BTN_CLR_CACHE,
+        L_(L"\u4FDD\u5B58\u6E08\u307F\u306E\u30E1\u30E2\u30EA\u30AD\u30E3\u30C3\u30B7\u30E5\u3068\u30B5\u30E0\u30CD\u30A4\u30EBDB\u3092\u3059\u3079\u3066\u524A\u9664\u3057\u307E\u3059\u3002",
+           L"Clear both in-memory image cache and disk thumbnail database."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_RAM_MB,
+        L_(L"\u753B\u50CF\u306E\u5148\u8AAD\u307F\u7528\u30E1\u30E2\u30EA\u30AD\u30E3\u30C3\u30B7\u30E5\u306E\u4E0A\u9650\uFF0832\u301C2048 MB\uFF09\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
+           L"Memory budget for preloaded full-resolution images (32-2048 MB)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_DISK_MB,
+        L_(L"\u30B5\u30E0\u30CD\u30A4\u30EBDB(thumbcache.db)\u306E\u6700\u5927\u30B5\u30A4\u30BA\uFF0832\u301C4096 MB\uFF09\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
+           L"Maximum size of the SQLite thumbnail cache database (32-4096 MB)."));
+
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_SELECT,
+        L_(L"K / F10\u30AD\u30FC\u3067\u9078\u5B9A\u3057\u305F\u753B\u50CF\u306E\u79FB\u52D5\u5148\u30D5\u30A9\u30EB\u30C0\u3067\u3059\u3002\u76F8\u5BFE\u540D\u306A\u3089\u5143\u753B\u50CF\u3068\u540C\u3058\u30D5\u30A9\u30EB\u30C0\u5185\u306B\u4F5C\u3089\u308C\u307E\u3059\u3002",
+           L"Destination folder for K / F10 pick-move (relative to current folder or absolute path)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_SUSIE,
+        L_(L"\u8FFD\u52A0\u306ESusie\u30D7\u30E9\u30B0\u30A4\u30F3(*.sph)\u30847z.dll\u3092\u8AAD\u307F\u8FBC\u3080\u30D5\u30A9\u30EB\u30C0\u3092\u6307\u5B9A\u3057\u307E\u3059\uFF08\u7A7A\u6B04\u6642\u306F\u65E2\u5B9A\u30D5\u30A9\u30EB\u30C0\u306E\u307F\uFF09\u3002",
+           L"Optional extra folder to load Susie plugins (*.sph) and 7z.dll."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_EXT1,
+        L_(L"\u53F3\u30AF\u30EA\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u73FE\u5728\u306E\u753B\u50CF\u3092\u6E21\u3057\u3066\u8D77\u52D5\u3059\u308B\u5916\u90E8\u30A2\u30D7\u30EA(.exe)\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
+           L"External application (.exe) launched with the current image from the context menu."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_EXT2,
+        L_(L"\u53F3\u30AF\u30EA\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u73FE\u5728\u306E\u753B\u50CF\u3092\u6E21\u3057\u3066\u8D77\u52D5\u3059\u308B\u5916\u90E8\u30A2\u30D7\u30EA2\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
+           L"Second external application launched from the context menu."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_EXT3,
+        L_(L"\u53F3\u30AF\u30EA\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u73FE\u5728\u306E\u753B\u50CF\u3092\u6E21\u3057\u3066\u8D77\u52D5\u3059\u308B\u5916\u90E8\u30A2\u30D7\u30EA3\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
+           L"Third external application launched from the context menu."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_ON_EXIT,
+        L_(L"\u7D42\u4E86\u6642\u306B\u81EA\u52D5\u5B9F\u884C\u3059\u308B\u30B3\u30DE\u30F3\u30C9\uFF08\u30D5\u30A1\u30A4\u30E9\u30FC\u9023\u643A\u7528\uFF09\u3002\n\u30B3\u30DE\u30F3\u30C9\u5185\u306E %s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\n\u4F8B: ppcw.exe -r -k *jumppath \"%s\"",
+           L"Command executed automatically on exit (for filer integration).\n%s is replaced with the full path of the last viewed file.\nExample: ppcw.exe -r -k *jumppath \"%s\""));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_D2D,
+        L_(L"GPU\u3092\u4F7F\u3063\u305FDirect2D\u63CF\u753B\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\uFF08\u65E2\u5B9AOFF\u3002Windows\u5B9F\u6A5F\u3067\u9AD8\u901F\u5316\u3057\u305F\u3044\u5834\u5408\u5411\u3051\uFF09\u3002",
+           L"Use Direct2D GPU rendering instead of GDI (default OFF, for native Windows)."));
+}
+
 static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     PicaSettings *s = (PicaSettings *)GetWindowLongPtrW(hDlg, GWLP_USERDATA);
@@ -623,6 +773,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT1,   s->ext_app[0]);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT2,   s->ext_app[1]);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT3,   s->ext_app[2]);
+        SetDlgItemTextW(hDlg, IDC_EDIT_ON_EXIT, s->on_exit_cmd);
 
         hDec = GetDlgItem(hDlg, IDC_CMB_DECODER);
         for (i = 0; i < 7; i++)
@@ -631,6 +782,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         if (dec_sel < 0 || dec_sel >= 7) dec_sel = 0;
         SendMessageW(hDec, CB_SETCURSEL, (WPARAM)dec_sel, 0);
         update_susie_status_label(hDlg, s);
+        init_settings_tooltips(hDlg);
         SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         SetForegroundWindow(hDlg);
         return TRUE;
@@ -755,6 +907,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT1,   s->ext_app[0], MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT2,   s->ext_app[1], MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT3,   s->ext_app[2], MAX_PATH);
+                GetDlgItemTextW(hDlg, IDC_EDIT_ON_EXIT, s->on_exit_cmd, MAX_PATH * 4);
             }
             EndDialog(hDlg, IDOK);
             return TRUE;
@@ -785,7 +938,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     dt.style = DS_MODALFRAME | DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU;
     dt.cdit = 0;
     dt.cx = 524;
-    dt.cy = 270;
+    dt.cy = 278;
 
     db_write(&b, &dt, sizeof(dt));
     db_word(&b, 0); /* menu */
@@ -833,8 +986,8 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 180, y + 26, 44, 80, IDC_CMB_SPEED, ATOM_COMBO, L""); item_count++;
 
     /* Language selector (bottom-left) */
-    db_add_item(&b, SS_LEFT, 12, 248, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
-    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 246, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 12, 254, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 252, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
 
     /* Right Column (x=266, w=250): Decoder & Cache, Folders & External Apps */
     y = 8;
@@ -855,7 +1008,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 458, y + 81, 50, 13, IDC_EDIT_DISK_MB, ATOM_EDIT, L""); item_count++;
 
     y = 112;
-    db_add_item(&b, BS_GROUPBOX, 266, y, 250, 92, 0xFFFF, ATOM_BUTTON, L_(L"\u30D5\u30A9\u30EB\u30C0\u30FB\u5916\u90E8\u9023\u643A", L"Folders & External Apps")); item_count++;
+    db_add_item(&b, BS_GROUPBOX, 266, y, 250, 110, 0xFFFF, ATOM_BUTTON, L_(L"\u30D5\u30A9\u30EB\u30C0\u30FB\u5916\u90E8\u9023\u643A", L"Folders & External Apps")); item_count++;
 
     db_add_item(&b, SS_LEFT, 274, y + 14, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u9078\u5B9A\u79FB\u52D5\u5148:", L"Select Folder:")); item_count++;
     db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 12, 138, 13, IDC_EDIT_SELECT, ATOM_EDIT, L""); item_count++;
@@ -877,11 +1030,14 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 76, 138, 13, IDC_EDIT_EXT3, ATOM_EDIT, L""); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 76, 32, 13, IDC_BTN_EXT3, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
-    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 214, 240, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B (\u65E2\u5B9AOFF\u30FBWin\u5B9F\u6A5F\u5411\u3051)", L"Direct2D GPU Render (Default OFF, Windows)")); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 94, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u7D42\u4E86\u6642\u30B3\u30DE\u30F3\u30C9:", L"On Exit Cmd:")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 92, 174, 13, IDC_EDIT_ON_EXIT, ATOM_EDIT, L""); item_count++;
+
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 228, 240, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B (\u65E2\u5B9AOFF\u30FBWin\u5B9F\u6A5F\u5411\u3051)", L"Direct2D GPU Render (Default OFF, Windows)")); item_count++;
 
     /* OK / Cancel */
-    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 246, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 246, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
+    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 254, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 254, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
 
     ((DLGTEMPLATE *)b.data)->cdit = item_count;
     ret = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, parent, settings_dlg_proc, (LPARAM)s);
