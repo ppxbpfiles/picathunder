@@ -276,42 +276,61 @@ int img_edit_rotate_arbitrary(LoadedImage *img, double angle_deg, int auto_crop)
     return 1;
 }
 
-void img_edit_auto_levels(LoadedImage *img)
+/* Center-weighted auto-levels pass (balances contrast & white balance without clipping edges) */
+static void auto_levels_center_weighted_pass(LoadedImage *img, double clip_ratio, double wb_blend)
 {
-    uint32_t hist[3][256];
+    uint64_t hist[3][256];
+    uint64_t hist_all[256];
     uint8_t lut[3][256];
-    uint64_t total, cut;
+    uint64_t total_w = 0, cut;
     int y, x, c, i;
-
-    if (!img || !img->bgr || img->w <= 0 || img->h <= 0)
-        return;
+    int cx0 = img->w / 5, cx1 = (img->w * 4) / 5;
+    int cy0 = img->h / 5, cy1 = (img->h * 4) / 5;
+    int lo_all = 0, hi_all = 255;
 
     memset(hist, 0, sizeof(hist));
+    memset(hist_all, 0, sizeof(hist_all));
+
     for (y = 0; y < img->h; y++) {
         const uint8_t *row = img->bgr + (size_t)y * (size_t)img->stride;
+        int in_cy = (y >= cy0 && y < cy1);
         for (x = 0; x < img->w; x++) {
-            hist[0][row[x * 3 + 0]]++;
-            hist[1][row[x * 3 + 1]]++;
-            hist[2][row[x * 3 + 2]]++;
+            uint64_t wt = (in_cy && x >= cx0 && x < cx1) ? 3ULL : 1ULL;
+            uint8_t b = row[x * 3 + 0];
+            uint8_t g = row[x * 3 + 1];
+            uint8_t r = row[x * 3 + 2];
+            uint8_t lum = (uint8_t)((r * 77u + g * 150u + b * 29u) >> 8);
+            hist[0][b] += wt;
+            hist[1][g] += wt;
+            hist[2][r] += wt;
+            hist_all[lum] += wt;
+            total_w += wt;
         }
     }
 
-    total = (uint64_t)img->w * (uint64_t)img->h;
-    cut = total / 200; /* 0.5% clip on each end */
+    if (total_w == 0) return;
+    cut = (uint64_t)((double)total_w * clip_ratio);
+
+    /* Global luminance bounds (prevents unnatural color cast on sunset / monochrome scenes) */
+    {
+        uint64_t acc = 0;
+        for (i = 0; i < 256; i++) { acc += hist_all[i]; if (acc > cut) { lo_all = i; break; } }
+        acc = 0;
+        for (i = 255; i >= 0; i--) { acc += hist_all[i]; if (acc > cut) { hi_all = i; break; } }
+    }
 
     for (c = 0; c < 3; c++) {
         int lo = 0, hi = 255;
         uint64_t acc = 0;
-        for (i = 0; i < 256; i++) {
-            acc += hist[c][i];
-            if (acc > cut) { lo = i; break; }
-        }
+        for (i = 0; i < 256; i++) { acc += hist[c][i]; if (acc > cut) { lo = i; break; } }
         acc = 0;
-        for (i = 255; i >= 0; i--) {
-            acc += hist[c][i];
-            if (acc > cut) { hi = i; break; }
-        }
-        if (hi <= lo) {
+        for (i = 255; i >= 0; i--) { acc += hist[c][i]; if (acc > cut) { hi = i; break; } }
+
+        /* Blend per-channel bounds with luminance bounds for natural white balance */
+        lo = (int)((double)lo * wb_blend + (double)lo_all * (1.0 - wb_blend) + 0.5);
+        hi = (int)((double)hi * wb_blend + (double)hi_all * (1.0 - wb_blend) + 0.5);
+
+        if (hi <= lo + 4) {
             for (i = 0; i < 256; i++) lut[c][i] = (uint8_t)i;
         } else {
             for (i = 0; i < 256; i++) {
@@ -329,6 +348,186 @@ void img_edit_auto_levels(LoadedImage *img)
             row[x * 3 + 2] = lut[2][row[x * 3 + 2]];
         }
     }
+}
+
+/* Local shadow lift (lifts dark regions using a low-frequency illumination map
+   while keeping highlights and bright boundaries intact) */
+static void auto_levels_shadow_lift(LoadedImage *img, double strength)
+{
+    int gw, gh, y, x, pass;
+    float *map = NULL, *tmp = NULL;
+    uint32_t *cnt = NULL;
+
+    if (!img || !img->bgr || img->w < 4 || img->h < 4 || strength <= 0.01)
+        return;
+
+    if (img->w >= img->h) {
+        gw = 64;
+        gh = (img->h * 64 + img->w / 2) / img->w;
+    } else {
+        gh = 64;
+        gw = (img->w * 64 + img->h / 2) / img->h;
+    }
+    if (gw < 4) gw = 4;
+    if (gh < 4) gh = 4;
+
+    map = (float *)calloc((size_t)gw * (size_t)gh, sizeof(float));
+    tmp = (float *)calloc((size_t)gw * (size_t)gh, sizeof(float));
+    cnt = (uint32_t *)calloc((size_t)gw * (size_t)gh, sizeof(uint32_t));
+    if (!map || !tmp || !cnt) {
+        free(map); free(tmp); free(cnt);
+        return;
+    }
+
+    /* 1. Build low-res average luminance map */
+    for (y = 0; y < img->h; y++) {
+        const uint8_t *row = img->bgr + (size_t)y * (size_t)img->stride;
+        int gy = (int)(((int64_t)y * gh) / img->h);
+        if (gy >= gh) gy = gh - 1;
+        for (x = 0; x < img->w; x++) {
+            int gx = (int)(((int64_t)x * gw) / img->w);
+            size_t gi;
+            float lum;
+            if (gx >= gw) gx = gw - 1;
+            gi = (size_t)gy * (size_t)gw + (size_t)gx;
+            lum = (float)(row[x * 3 + 2] * 77u + row[x * 3 + 1] * 150u + row[x * 3 + 0] * 29u) / 256.0f;
+            map[gi] += lum;
+            cnt[gi]++;
+        }
+    }
+    for (y = 0; y < gw * gh; y++) {
+        if (cnt[y] > 0) map[y] /= (float)cnt[y];
+    }
+
+    /* 2. Smooth illumination map (2 passes of 3x3 Gaussian blur) */
+    for (pass = 0; pass < 2; pass++) {
+        for (y = 0; y < gh; y++) {
+            int y0 = (y > 0) ? y - 1 : 0;
+            int y2 = (y + 1 < gh) ? y + 1 : gh - 1;
+            for (x = 0; x < gw; x++) {
+                int x0 = (x > 0) ? x - 1 : 0;
+                int x2 = (x + 1 < gw) ? x + 1 : gw - 1;
+                float s =
+                    map[y0 * gw + x0] + 2.0f * map[y0 * gw + x] + map[y0 * gw + x2] +
+                    2.0f * map[y * gw + x0] + 4.0f * map[y * gw + x] + 2.0f * map[y * gw + x2] +
+                    map[y2 * gw + x0] + 2.0f * map[y2 * gw + x] + map[y2 * gw + x2];
+                tmp[y * gw + x] = s * (1.0f / 16.0f);
+            }
+        }
+        memcpy(map, tmp, (size_t)gw * (size_t)gh * sizeof(float));
+    }
+
+    /* 3. Apply smooth shadow-only lift with bilinear map sampling & highlight protection */
+    for (y = 0; y < img->h; y++) {
+        uint8_t *row = img->bgr + (size_t)y * (size_t)img->stride;
+        double fy = ((double)y + 0.5) * (double)gh / (double)img->h - 0.5;
+        int gy0 = (int)floor(fy);
+        int gy1 = gy0 + 1;
+        double wy = fy - (double)gy0;
+        if (gy0 < 0) { gy0 = 0; wy = 0.0; }
+        if (gy1 >= gh) gy1 = gh - 1;
+
+        for (x = 0; x < img->w; x++) {
+            double fx = ((double)x + 0.5) * (double)gw / (double)img->w - 0.5;
+            int gx0 = (int)floor(fx);
+            int gx1 = gx0 + 1;
+            double wx = fx - (double)gx0;
+            double loc_l, darkness, b, g, r, lum, px_protect, gain;
+
+            if (gx0 < 0) { gx0 = 0; wx = 0.0; }
+            if (gx1 >= gw) gx1 = gw - 1;
+
+            loc_l = (map[gy0 * gw + gx0] * (1.0 - wx) + map[gy0 * gw + gx1] * wx) * (1.0 - wy) +
+                    (map[gy1 * gw + gx0] * (1.0 - wx) + map[gy1 * gw + gx1] * wx) * wy;
+
+            if (loc_l >= 145.0)
+                continue;
+
+            darkness = (145.0 - loc_l) / 145.0; /* 0..1 */
+            b = (double)row[x * 3 + 0];
+            g = (double)row[x * 3 + 1];
+            r = (double)row[x * 3 + 2];
+            lum = (r * 0.299 + g * 0.587 + b * 0.114);
+            if (lum < 1.0) continue;
+
+            /* Protect bright pixels adjacent to dark regions (prevents edge halos) */
+            px_protect = (lum < 190.0) ? ((190.0 - lum) / 190.0) : 0.0;
+            if (px_protect <= 0.0) continue;
+
+            /* Gentle shadow gamma boost preserving RGB chroma ratios */
+            {
+                double gamma = 1.0 - strength * darkness * px_protect * 0.48;
+                double new_lum = 255.0 * pow(lum / 255.0, gamma);
+                gain = new_lum / lum;
+                if (gain > 2.2) gain = 2.2;
+                row[x * 3 + 0] = clamp_u8((int)(b * gain + 0.5));
+                row[x * 3 + 1] = clamp_u8((int)(g * gain + 0.5));
+                row[x * 3 + 2] = clamp_u8((int)(r * gain + 0.5));
+            }
+        }
+    }
+
+    free(map);
+    free(tmp);
+    free(cnt);
+}
+
+void img_edit_auto_levels(LoadedImage *img)
+{
+    if (!img || !img->bgr || img->w <= 0 || img->h <= 0)
+        return;
+
+    /* 3-stage auto-levels pipeline:
+       1. Center-weighted contrast & white-balance recovery
+       2. Local shadow lift (brightens dark areas without blowing out highlights)
+       3. Final crisp contrast finish */
+    auto_levels_center_weighted_pass(img, 0.004, 0.72);
+    auto_levels_shadow_lift(img, 0.75);
+    auto_levels_center_weighted_pass(img, 0.002, 0.25);
+}
+
+uint64_t img_edit_compute_dhash64(const LoadedImage *img)
+{
+    uint32_t g[8][9];
+    uint64_t hash = 0;
+    int y, x;
+
+    if (!img || !img->bgr || img->w <= 0 || img->h <= 0)
+        return 0;
+
+    for (y = 0; y < 8; y++) {
+        int y0 = (y * img->h) / 8;
+        int y1 = ((y + 1) * img->h) / 8;
+        if (y1 <= y0) y1 = y0 + 1;
+        if (y1 > img->h) y1 = img->h;
+        for (x = 0; x < 9; x++) {
+            int x0 = (x * img->w) / 9;
+            int x1 = ((x + 1) * img->w) / 9;
+            uint64_t sum = 0, cnt = 0;
+            int py, px;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (x1 > img->w) x1 = img->w;
+            for (py = y0; py < y1; py++) {
+                const uint8_t *row = img->bgr + (size_t)py * (size_t)img->stride;
+                for (px = x0; px < x1; px++) {
+                    uint32_t b = row[px * 3 + 0];
+                    uint32_t gr = row[px * 3 + 1];
+                    uint32_t r = row[px * 3 + 2];
+                    sum += (r * 77u + gr * 150u + b * 29u) >> 8;
+                    cnt++;
+                }
+            }
+            g[y][x] = cnt ? (uint32_t)(sum / cnt) : 0;
+        }
+    }
+
+    for (y = 0; y < 8; y++) {
+        for (x = 0; x < 8; x++) {
+            if (g[y][x] > g[y][x + 1])
+                hash |= (1ULL << (y * 8 + x));
+        }
+    }
+    return hash;
 }
 
 void img_edit_brightness_contrast(LoadedImage *img, int bright_delta, int contrast_delta)
@@ -1112,6 +1311,238 @@ int img_edit_text_dialog(HWND parent, wchar_t *out_text, size_t out_cap, int *io
 
     if (st.accepted) {
         if (io_font_px) *io_font_px = st.font_px;
+        return 1;
+    }
+    return 0;
+}
+
+int img_edit_crop_rotated(LoadedImage *img, double cx, double cy, int crop_w, int crop_h, double angle_deg)
+{
+    int sw, sh, sstride, dstride, y, x;
+    uint8_t *dst;
+    double rad, ca, sa;
+
+    if (!img || !img->bgr || crop_w < 2 || crop_h < 2)
+        return 0;
+
+    sw = img->w;
+    sh = img->h;
+    sstride = img->stride;
+    dstride = (crop_w * 3 + 3) & ~3;
+    dst = (uint8_t *)calloc((size_t)dstride * (size_t)crop_h, 1);
+    if (!dst) return 0;
+
+    rad = angle_deg * (3.14159265358979323846 / 180.0);
+    ca = cos(rad);
+    sa = sin(rad);
+
+    for (y = 0; y < crop_h; y++) {
+        double dy = (double)y - (double)crop_h * 0.5 + 0.5;
+        uint8_t *drow = dst + (size_t)y * (size_t)dstride;
+        for (x = 0; x < crop_w; x++) {
+            double dx = (double)x - (double)crop_w * 0.5 + 0.5;
+            double sx = cx + dx * ca - dy * sa;
+            double sy = cy + dx * sa + dy * ca;
+            int ix = (int)floor(sx);
+            int iy = (int)floor(sy);
+            double fx = sx - (double)ix;
+            double fy = sy - (double)iy;
+
+            if (ix >= 0 && ix < sw - 1 && iy >= 0 && iy < sh - 1) {
+                const uint8_t *p00 = img->bgr + (size_t)iy * (size_t)sstride + (size_t)ix * 3;
+                const uint8_t *p10 = p00 + 3;
+                const uint8_t *p01 = p00 + sstride;
+                const uint8_t *p11 = p01 + 3;
+                double w00 = (1.0 - fx) * (1.0 - fy);
+                double w10 = fx * (1.0 - fy);
+                double w01 = (1.0 - fx) * fy;
+                double w11 = fx * fy;
+                int c;
+                for (c = 0; c < 3; c++) {
+                    double v = p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11 + 0.5;
+                    if (v < 0.0) v = 0.0;
+                    if (v > 255.0) v = 255.0;
+                    drow[x * 3 + c] = (uint8_t)v;
+                }
+            } else if (ix >= 0 && ix < sw && iy >= 0 && iy < sh) {
+                const uint8_t *p = img->bgr + (size_t)iy * (size_t)sstride + (size_t)ix * 3;
+                drow[x * 3 + 0] = p[0];
+                drow[x * 3 + 1] = p[1];
+                drow[x * 3 + 2] = p[2];
+            }
+        }
+    }
+
+    free(img->bgr);
+    img->bgr = dst;
+    img->w = crop_w;
+    img->h = crop_h;
+    img->stride = dstride;
+    return 1;
+}
+
+typedef struct CropRectDlgState {
+    int img_w, img_h;
+    int x, y, w, h;
+    int accepted;
+    HWND ed_x, ed_y, ed_w, ed_h;
+    HFONT hfont;
+} CropRectDlgState;
+
+static LRESULT CALLBACK crop_rect_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    CropRectDlgState *st = (CropRectDlgState *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+
+    switch (msg) {
+    case WM_CREATE: {
+        CREATESTRUCTW *cs = (CREATESTRUCTW *)lParam;
+        wchar_t buf[32];
+        HFONT hf;
+        HWND ctrl;
+        st = (CropRectDlgState *)cs->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
+
+        hf = CreateFontW(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+            DEFAULT_PITCH | FF_SWISS, L"Meiryo UI");
+        st->hfont = hf;
+
+        ctrl = CreateWindowW(L"STATIC", L"\u5DE6\u4E0A X:", WS_CHILD | WS_VISIBLE, 14, 16, 62, 20, hwnd, NULL, NULL, NULL);
+        SendMessageW(ctrl, WM_SETFONT, (WPARAM)hf, FALSE);
+        _snwprintf(buf, 31, L"%d", st->x); buf[31] = L'\0';
+        st->ed_x = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", buf, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER, 78, 13, 66, 22, hwnd, (HMENU)301, NULL, NULL);
+        SendMessageW(st->ed_x, WM_SETFONT, (WPARAM)hf, FALSE);
+
+        ctrl = CreateWindowW(L"STATIC", L"\u5DE6\u4E0A Y:", WS_CHILD | WS_VISIBLE, 156, 16, 62, 20, hwnd, NULL, NULL, NULL);
+        SendMessageW(ctrl, WM_SETFONT, (WPARAM)hf, FALSE);
+        _snwprintf(buf, 31, L"%d", st->y); buf[31] = L'\0';
+        st->ed_y = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", buf, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER, 220, 13, 66, 22, hwnd, (HMENU)302, NULL, NULL);
+        SendMessageW(st->ed_y, WM_SETFONT, (WPARAM)hf, FALSE);
+
+        ctrl = CreateWindowW(L"STATIC", L"\u5E45 (W):", WS_CHILD | WS_VISIBLE, 14, 46, 62, 20, hwnd, NULL, NULL, NULL);
+        SendMessageW(ctrl, WM_SETFONT, (WPARAM)hf, FALSE);
+        _snwprintf(buf, 31, L"%d", st->w); buf[31] = L'\0';
+        st->ed_w = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", buf, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER, 78, 43, 66, 22, hwnd, (HMENU)303, NULL, NULL);
+        SendMessageW(st->ed_w, WM_SETFONT, (WPARAM)hf, FALSE);
+
+        ctrl = CreateWindowW(L"STATIC", L"\u9AD8\u3055 (H):", WS_CHILD | WS_VISIBLE, 156, 46, 62, 20, hwnd, NULL, NULL, NULL);
+        SendMessageW(ctrl, WM_SETFONT, (WPARAM)hf, FALSE);
+        _snwprintf(buf, 31, L"%d", st->h); buf[31] = L'\0';
+        st->ed_h = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", buf, WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER, 220, 43, 66, 22, hwnd, (HMENU)304, NULL, NULL);
+        SendMessageW(st->ed_h, WM_SETFONT, (WPARAM)hf, FALSE);
+
+        ctrl = CreateWindowW(L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 124, 78, 76, 26, hwnd, (HMENU)IDOK, NULL, NULL);
+        SendMessageW(ctrl, WM_SETFONT, (WPARAM)hf, FALSE);
+        ctrl = CreateWindowW(L"BUTTON", L"\u30AD\u30E3\u30F3\u30BB\u30EB", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 208, 78, 78, 26, hwnd, (HMENU)IDCANCEL, NULL, NULL);
+        SendMessageW(ctrl, WM_SETFONT, (WPARAM)hf, FALSE);
+        SetFocus(st->ed_w);
+        SendMessageW(st->ed_w, EM_SETSEL, 0, -1);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wParam) == IDOK && st) {
+            wchar_t b[32];
+            int nx, ny, nw, nh;
+            GetWindowTextW(st->ed_x, b, 31); nx = _wtoi(b);
+            GetWindowTextW(st->ed_y, b, 31); ny = _wtoi(b);
+            GetWindowTextW(st->ed_w, b, 31); nw = _wtoi(b);
+            GetWindowTextW(st->ed_h, b, 31); nh = _wtoi(b);
+            if (nx < 0) nx = 0;
+            if (ny < 0) ny = 0;
+            if (nw < 2) nw = 2;
+            if (nh < 2) nh = 2;
+            if (nx + nw > st->img_w) {
+                if (nw > st->img_w) { nx = 0; nw = st->img_w; }
+                else nx = st->img_w - nw;
+            }
+            if (ny + nh > st->img_h) {
+                if (nh > st->img_h) { ny = 0; nh = st->img_h; }
+                else ny = st->img_h - nh;
+            }
+            st->x = nx; st->y = ny; st->w = nw; st->h = nh;
+            st->accepted = 1;
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        if (LOWORD(wParam) == IDCANCEL) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    case WM_DESTROY:
+        if (st && st->hfont) {
+            DeleteObject(st->hfont);
+            st->hfont = NULL;
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+int img_edit_crop_rect_dialog(HWND parent, int img_w, int img_h, int *io_x, int *io_y, int *io_w, int *io_h)
+{
+    static int cls_reg = 0;
+    WNDCLASSW wc;
+    CropRectDlgState st;
+    RECT pr;
+    int dw = 308, dh = 148, x, y;
+    HWND dlg;
+    MSG msg;
+
+    if (!io_x || !io_y || !io_w || !io_h || img_w < 2 || img_h < 2)
+        return 0;
+
+    if (!cls_reg) {
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = crop_rect_dlg_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"PicathunderCropRectDlg";
+        RegisterClassW(&wc);
+        cls_reg = 1;
+    }
+
+    memset(&st, 0, sizeof(st));
+    st.img_w = img_w;
+    st.img_h = img_h;
+    st.x = *io_x; st.y = *io_y; st.w = *io_w; st.h = *io_h;
+
+    GetWindowRect(parent, &pr);
+    x = pr.left + ((pr.right - pr.left) - dw) / 2;
+    y = pr.top  + ((pr.bottom - pr.top) - dh) / 2;
+
+    EnableWindow(parent, FALSE);
+    dlg = CreateWindowExW(
+        WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
+        L"PicathunderCropRectDlg",
+        L"\u30C8\u30EA\u30DF\u30F3\u30B0\u5EA7\u6A19\u30FB\u30B5\u30A4\u30BA\u6307\u5B9A",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        x, y, dw, dh,
+        parent, NULL, GetModuleHandleW(NULL), &st);
+
+    if (dlg) {
+        while (IsWindow(dlg) && GetMessageW(&msg, NULL, 0, 0) > 0) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                DestroyWindow(dlg);
+                break;
+            }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+                SendMessageW(dlg, WM_COMMAND, IDOK, 0);
+                continue;
+            }
+            if (!IsDialogMessageW(dlg, &msg)) {
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
+            }
+        }
+    }
+
+    EnableWindow(parent, TRUE);
+    SetForegroundWindow(parent);
+
+    if (st.accepted) {
+        *io_x = st.x; *io_y = st.y; *io_w = st.w; *io_h = st.h;
         return 1;
     }
     return 0;

@@ -1,4 +1,5 @@
 CC64 := x86_64-w64-mingw32-gcc
+WINDRES64 := x86_64-w64-mingw32-windres
 LJP_VER := 3.2.2
 LJP_DIR := third_party/libjpeg-turbo
 SQLITE_DIR := third_party/sqlite3
@@ -7,10 +8,11 @@ SQLITE_CFLAGS := -O2 -w -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQL
 LDFLAGS := -mwindows -static-libgcc
 LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lcomctl32 -lshell32 -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32 -lmscms
 
-SRCS := src/main.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c src/zip_reader.c src/color_mgmt.c src/img_edit.c src/settings_dlg.c
+SRCS := src/main.c src/lang.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c src/zip_reader.c src/pdf_reader.c src/folder_tree.c src/filer_mode.c src/migemo_search.c src/color_mgmt.c src/img_edit.c src/settings_dlg.c
 SQLITE_OBJ := build/sqlite3.o
+RES_OBJ := build/picathunder_res.o
 TARGET := build/picathunder.exe
-VERSION ?= v0.1.3
+VERSION ?= v0.1.4
 
 .PHONY: all clean deps dist
 
@@ -34,8 +36,11 @@ build:
 $(SQLITE_OBJ): $(SQLITE_DIR)/sqlite3.c $(SQLITE_DIR)/sqlite3.h | build
 	$(CC64) $(SQLITE_CFLAGS) -c $< -o $@
 
-$(TARGET): $(SRCS) $(SQLITE_OBJ) src/img_loader.h src/img_cache.h src/pic_thunder.h src/fx_info.h src/color_mgmt.h src/img_edit.h src/settings_dlg.h $(LJP_DIR)/lib64/libturbojpeg.a | build
-	$(CC64) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) $(SQLITE_OBJ) $(LIBS)
+$(RES_OBJ): src/picathunder.rc src/picathunder.ico | build
+	$(WINDRES64) $< -O coff -o $@
+
+$(TARGET): $(SRCS) $(SQLITE_OBJ) $(RES_OBJ) src/lang.h src/img_loader.h src/img_cache.h src/pic_thunder.h src/fx_info.h src/zip_reader.h src/pdf_reader.h src/folder_tree.h src/filer_mode.h src/migemo_search.h src/color_mgmt.h src/img_edit.h src/settings_dlg.h $(LJP_DIR)/lib64/libturbojpeg.a | build
+	$(CC64) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) $(SQLITE_OBJ) $(RES_OBJ) $(LIBS)
 	x86_64-w64-mingw32-strip --strip-unneeded $@
 
 dist: all
@@ -43,7 +48,7 @@ dist: all
 	@stage=$$(mktemp -d); \
 	trap 'rm -rf "$$stage"' EXIT; \
 	mkdir -p "$$stage/third_party/libjpeg-turbo"; \
-	cp $(TARGET) README.md LICENSE THIRD_PARTY_LICENSES.md "$$stage/"; \
+	cp $(TARGET) README.md README_EN.md LICENSE THIRD_PARTY_LICENSES.md "$$stage/"; \
 	cp $(LJP_DIR)/LICENSE.md $(LJP_DIR)/README.ijg "$$stage/third_party/libjpeg-turbo/"; \
 	rm -f "dist/picathunder-$(VERSION).zip"; \
 	(cd "$$stage" && 7z a -tzip -mx=9 "$(CURDIR)/dist/picathunder-$(VERSION).zip" . >/dev/null); \

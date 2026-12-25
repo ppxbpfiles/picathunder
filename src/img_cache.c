@@ -8,8 +8,7 @@
 #include <wchar.h>
 #include <wctype.h>
 
-#define CACHE_MAX_SLOTS   12
-#define CACHE_MAX_BYTES   (192ULL * 1024ULL * 1024ULL)
+#define CACHE_MAX_SLOTS   64
 #define THUMB_MAX_SLOTS   480
 #define THUMB_MAX_DIM     260
 #define PREFETCH_MAX_Q    8
@@ -65,8 +64,9 @@ static sqlite3_stmt    *g_stmt_put = NULL;
 static int              g_db_open_failed = 0;
 static int              g_db_writes_since_prune = 0;
 
-#define DISK_CACHE_MAX_BYTES    (256LL * 1024LL * 1024LL)
-#define DISK_CACHE_TARGET_BYTES (200LL * 1024LL * 1024LL)
+static size_t           g_ram_cache_max_bytes = (192ULL * 1024ULL * 1024ULL);
+static int64_t          g_disk_cache_max_bytes = (256LL * 1024LL * 1024LL);
+static int64_t          g_disk_cache_target_bytes = (200LL * 1024LL * 1024LL);
 
 static uint64_t hash_path_fnv1a(const wchar_t *path)
 {
@@ -175,11 +175,11 @@ static void db_prune_if_needed_locked(void)
             total = sqlite3_column_int64(st, 0);
         sqlite3_finalize(st);
     }
-    if (total <= DISK_CACHE_MAX_BYTES)
+    if (total <= g_disk_cache_max_bytes)
         return;
 
     /* Delete oldest entries until under target budget */
-    while (total > DISK_CACHE_TARGET_BYTES) {
+    while (total > g_disk_cache_target_bytes) {
         int changes;
         sqlite3_exec(g_db,
             "DELETE FROM thumbs WHERE path_hash IN ("
@@ -555,7 +555,7 @@ static void store_locked(const wchar_t *path, uint64_t fsize, FILETIME mtime, co
         }
     }
 
-    if (bytes == 0 || bytes > CACHE_MAX_BYTES / 2)
+    if (bytes == 0 || bytes > g_ram_cache_max_bytes / 2)
         return;
 
     for (i = 0; i < CACHE_MAX_SLOTS; i++) {
@@ -566,7 +566,7 @@ static void store_locked(const wchar_t *path, uint64_t fsize, FILETIME mtime, co
         }
     }
 
-    while (g_total_bytes + bytes > CACHE_MAX_BYTES) {
+    while (g_total_bytes + bytes > g_ram_cache_max_bytes) {
         size_t before = g_total_bytes;
         evict_one_locked();
         if (g_total_bytes == before)
@@ -1004,6 +1004,13 @@ void img_cache_clear(void)
     g_tcur_name[0] = L'\0';
     for (i = 0; i < CACHE_MAX_SLOTS; i++)
         free_slot_locked(i);
+    for (i = 0; i < THUMB_MAX_SLOTS; i++) {
+        if (g_thumbs[i].path && wcsncmp(g_thumbs[i].path, L"zip://", 6) == 0) {
+            free(g_thumbs[i].path);
+            img_loader_free(&g_thumbs[i].img);
+            memset(&g_thumbs[i], 0, sizeof(g_thumbs[i]));
+        }
+    }
     LeaveCriticalSection(&g_cs);
 }
 
@@ -1019,4 +1026,45 @@ int img_cache_count(void)
     }
     LeaveCriticalSection(&g_cs);
     return n;
+}
+
+void img_cache_set_limits(int ram_mb, int disk_mb)
+{
+    size_t new_ram;
+    int64_t new_disk, new_target;
+
+    if (ram_mb < 32) ram_mb = 32;
+    if (ram_mb > 2048) ram_mb = 2048;
+    if (disk_mb < 32) disk_mb = 32;
+    if (disk_mb > 4096) disk_mb = 4096;
+
+    new_ram = (size_t)ram_mb * 1024ULL * 1024ULL;
+    new_disk = (int64_t)disk_mb * 1024LL * 1024LL;
+    new_target = (new_disk * 4LL) / 5LL;
+
+    if (g_cs_init) {
+        EnterCriticalSection(&g_cs);
+        g_ram_cache_max_bytes = new_ram;
+        while (g_total_bytes > g_ram_cache_max_bytes) {
+            size_t before = g_total_bytes;
+            evict_one_locked();
+            if (g_total_bytes == before)
+                break;
+        }
+        LeaveCriticalSection(&g_cs);
+    } else {
+        g_ram_cache_max_bytes = new_ram;
+    }
+
+    if (g_db_cs_init) {
+        EnterCriticalSection(&g_db_cs);
+        g_disk_cache_max_bytes = new_disk;
+        g_disk_cache_target_bytes = new_target;
+        if (g_db)
+            db_prune_if_needed_locked();
+        LeaveCriticalSection(&g_db_cs);
+    } else {
+        g_disk_cache_max_bytes = new_disk;
+        g_disk_cache_target_bytes = new_target;
+    }
 }

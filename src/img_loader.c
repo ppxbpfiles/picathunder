@@ -1,5 +1,6 @@
 #include "img_loader.h"
 #include "zip_reader.h"
+#include "pdf_reader.h"
 #include "color_mgmt.h"
 #include <turbojpeg.h>
 #include <wincodec.h>
@@ -212,11 +213,20 @@ int img_loader_has_libraw(void)
     return ensure_libraw();
 }
 
-void img_loader_set_zip(ZipArchive *z)
+static unsigned int g_active_zip_gen = 0;
+
+unsigned int img_loader_set_zip(ZipArchive *z)
 {
+    unsigned int gen = 0;
     if (g_susie_cs_init) EnterCriticalSection(&g_susie_cs);
     g_active_zip = z;
+    if (z) {
+        g_active_zip_gen++;
+        if (g_active_zip_gen == 0) g_active_zip_gen = 1;
+        gen = g_active_zip_gen;
+    }
     if (g_susie_cs_init) LeaveCriticalSection(&g_susie_cs);
+    return gen;
 }
 
 static void get_exe_dir(wchar_t *buf, DWORD cap)
@@ -1667,6 +1677,31 @@ static int decode_mem_with_order(const uint8_t *buf, size_t sz, const wchar_t *h
     }
 }
 
+static int load_via_pdf_cover(const wchar_t *path, int max_dim, LoadedImage *out)
+{
+    const wchar_t *dot = wcsrchr(path, L'.');
+    PdfArchive *pdf;
+    uint8_t *buf = NULL;
+    size_t sz = 0;
+    int res = 0;
+
+    if (!dot || _wcsicmp(dot, L".pdf") != 0)
+        return 0;
+
+    pdf = pdf_reader_open(path);
+    if (!pdf)
+        return 0;
+
+    if (pdf_reader_count(pdf) > 0 &&
+        pdf_reader_extract(pdf, 0, 64ULL * 1024ULL * 1024ULL, &buf, &sz) && buf) {
+        const wchar_t *hint = pdf_reader_entry_name(pdf, 0);
+        res = decode_mem_with_order(buf, sz, hint, max_dim, out);
+        free(buf);
+    }
+    pdf_reader_close(pdf);
+    return res;
+}
+
 int img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out)
 {
     int ord = g_decoder_order;
@@ -1674,9 +1709,12 @@ int img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out)
     if (!path || !path[0])
         return 0;
 
-    /* Virtual ZIP entry path: "zip://<index>" */
+    /* Virtual ZIP/PDF entry path: "zip://<gen>/<index>" (or legacy "zip://<index>") */
     if (wcsncmp(path, L"zip://", 6) == 0) {
-        size_t idx = (size_t)_wtoi(path + 6);
+        const wchar_t *p = path + 6;
+        const wchar_t *sl = wcschr(p, L'/');
+        unsigned int req_gen = sl ? (unsigned int)_wtoi(p) : 0u;
+        size_t idx = sl ? (size_t)_wtoi(sl + 1) : (size_t)_wtoi(p);
         ZipArchive *z = NULL;
         uint8_t *buf = NULL;
         size_t sz = 0;
@@ -1684,7 +1722,7 @@ int img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out)
         int ok = 0;
         if (g_susie_cs_init) EnterCriticalSection(&g_susie_cs);
         z = g_active_zip;
-        if (z) {
+        if (z && (!sl || req_gen == g_active_zip_gen)) {
             const ZipEntry *e = zip_reader_get(z, idx);
             if (e && e->path) {
                 wcsncpy(hint_name, e->path, MAX_PATH - 1);
@@ -1710,30 +1748,36 @@ int img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out)
     case DECODER_ORDER_WIC_SUSIE:
         if (load_via_wic(path, max_dim, out)) return 1;
         if (load_via_susie(path, max_dim, out)) return 1;
-        return 0;
+        break;
     case DECODER_ORDER_SUSIE_FIRST:
         if (load_via_susie(path, max_dim, out)) return 1;
         if (load_via_libjpeg_turbo(path, max_dim, out)) return 1;
         if (load_via_wic(path, max_dim, out)) return 1;
-        return 0;
+        break;
     case DECODER_ORDER_SUSIE_WIC:
         if (load_via_susie(path, max_dim, out)) return 1;
         if (load_via_wic(path, max_dim, out)) return 1;
-        return 0;
+        break;
     case DECODER_ORDER_WIC_ONLY:
-        return load_via_wic(path, max_dim, out);
+        if (load_via_wic(path, max_dim, out)) return 1;
+        break;
     case DECODER_ORDER_SUSIE_ONLY:
-        return load_via_susie(path, max_dim, out);
+        if (load_via_susie(path, max_dim, out)) return 1;
+        break;
     case DECODER_ORDER_JPEG_SUSIE_WIC:
         if (load_via_libjpeg_turbo(path, max_dim, out)) return 1;
         if (load_via_susie(path, max_dim, out)) return 1;
         if (load_via_wic(path, max_dim, out)) return 1;
-        return 0;
+        break;
     case DECODER_ORDER_DEFAULT:
     default:
         if (load_via_libjpeg_turbo(path, max_dim, out)) return 1;
         if (load_via_wic(path, max_dim, out)) return 1;
         if (load_via_susie(path, max_dim, out)) return 1;
-        return 0;
+        break;
     }
+
+    if (load_via_pdf_cover(path, max_dim, out))
+        return 1;
+    return 0;
 }

@@ -1,4 +1,5 @@
 #include "zip_reader.h"
+#include "pdf_reader.h"
 #include <objbase.h>
 #include <oleauto.h>
 #include <propidl.h>
@@ -991,6 +992,7 @@ struct ZipArchive {
     size_t           unrar_stream_pos;
     Z7InArchive     *z7_arc;
     Z7InStream      *z7_stream;
+    PdfArchive      *pdf_arc;
     Z7CacheSlot      z7_cache[Z7_CACHE_SLOTS];
     size_t           z7_cache_bytes;
     uint64_t         z7_cache_clock;
@@ -1686,9 +1688,58 @@ static ZipArchive *zip_reader_open_unrar(const wchar_t *path)
     return z;
 }
 
+static int is_pdf_ext_w(const wchar_t *path)
+{
+    const wchar_t *dot = wcsrchr(path, L'.');
+    if (!dot) return 0;
+    return (_wcsicmp(dot, L".pdf") == 0);
+}
+
+static ZipArchive *zip_reader_open_pdf(const wchar_t *path)
+{
+    PdfArchive *pdf = pdf_reader_open(path);
+    ZipArchive *z;
+    size_t n, i;
+
+    if (!pdf) return NULL;
+    n = pdf_reader_count(pdf);
+    if (n == 0) {
+        pdf_reader_close(pdf);
+        return NULL;
+    }
+
+    z = (ZipArchive *)calloc(1, sizeof(ZipArchive));
+    if (!z) {
+        pdf_reader_close(pdf);
+        return NULL;
+    }
+    InitializeCriticalSection(&z->cs);
+    z->hFile = INVALID_HANDLE_VALUE;
+    z->pdf_arc = pdf;
+    wcsncpy(z->arc_path, path, MAX_PATH * 2 - 1);
+    z->arc_path[MAX_PATH * 2 - 1] = L'\0';
+
+    z->entries = (ZipEntry *)calloc(n, sizeof(ZipEntry));
+    if (!z->entries) {
+        zip_reader_close(z);
+        return NULL;
+    }
+    z->num_entries = n;
+    for (i = 0; i < n; i++) {
+        const wchar_t *nm = pdf_reader_entry_name(pdf, i);
+        z->entries[i].path = nm ? _wcsdup(nm) : NULL;
+        z->entries[i].uncomp_size = pdf_reader_entry_size(pdf, i);
+        z->entries[i].comp_size = z->entries[i].uncomp_size;
+    }
+    return z;
+}
+
 ZipArchive *zip_reader_open(const wchar_t *path)
 {
     ZipArchive *z;
+    if (is_pdf_ext_w(path)) {
+        return zip_reader_open_pdf(path);
+    }
     if (is_rar_ext_w(path)) {
         z = zip_reader_open_unrar(path);
         if (z) return z;
@@ -1731,6 +1782,10 @@ void zip_reader_close(ZipArchive *z)
         for (i = 0; i < z->num_entries; i++)
             free(z->entries[i].path);
         free(z->entries);
+    }
+    if (z->pdf_arc) {
+        pdf_reader_close(z->pdf_arc);
+        z->pdf_arc = NULL;
     }
     if (z->unrar_stream && g_urar_close) {
         g_urar_close(z->unrar_stream);
@@ -1786,6 +1841,11 @@ int zip_reader_extract(
 
     e = &z->entries[index];
     if (e->is_dir || e->is_encrypted) return 0;
+
+    if (z->pdf_arc) {
+        return pdf_reader_extract(z->pdf_arc, index, max_bytes, out_buf, out_size);
+    }
+
     if (e->uncomp_size > (uint64_t)max_bytes) return 0;
 
     if (z->is_unrar) {

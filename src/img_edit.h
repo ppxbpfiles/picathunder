@@ -16,6 +16,12 @@ void img_edit_flip(LoadedImage *img, int horiz);
 /* Crops image to [x0, y0, x1, y1) in image pixel coordinates. */
 int img_edit_crop(LoadedImage *img, int x0, int y0, int x1, int y1);
 
+/* Crops a rotated rectangle centered at (cx, cy) with size (crop_w, crop_h) and angle_deg. */
+int img_edit_crop_rotated(LoadedImage *img, double cx, double cy, int crop_w, int crop_h, double angle_deg);
+
+/* Shows modal X/Y/W/H numeric input dialog for DIBAS32-style precision crop. */
+int img_edit_crop_rect_dialog(HWND parent, int img_w, int img_h, int *io_x, int *io_y, int *io_w, int *io_h);
+
 /* High-quality area/bilinear resize to (new_w, new_h). */
 int img_edit_resize(LoadedImage *img, int new_w, int new_h);
 
@@ -28,6 +34,7 @@ int img_edit_rotate_arbitrary(LoadedImage *img, double angle_deg, int auto_crop)
 
 /* Quick tone adjustments (in-place). */
 void img_edit_auto_levels(LoadedImage *img);
+uint64_t img_edit_compute_dhash64(const LoadedImage *img);
 void img_edit_brightness_contrast(LoadedImage *img, int bright_delta, int contrast_delta);
 void img_edit_sharpen(LoadedImage *img);
 void img_edit_grayscale(LoadedImage *img);

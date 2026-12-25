@@ -7,13 +7,20 @@
 #include <windows.h>
 
 typedef struct PicaSettings {
+    int     lang_mode;      /* 0=auto, 1=ja, 2=en */
     int     windowed_mode;
-    int     backdrop_mode;
+    int     fit_window_to_image;
+    int     backdrop_mode;  /* 0=opaque black, 1=capture dim, 2=real translucent (Picasa-style) */
+    int     backdrop_alpha; /* 26..245 (default 192 = ~75% opacity) */
     int     filmstrip_enabled;
+    int     seekbar_in_view;
     int     hud_pinned;
     int     info_overlay;
     int     color_mgmt;
+    int     single_instance;
     int     disk_thumb_cache;
+    int     ram_cache_mb;
+    int     disk_cache_mb;
     int     spread_mode;
     int     auto_spread_archive;
     int     manga_rtl;

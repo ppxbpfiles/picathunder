@@ -45,8 +45,9 @@ void img_loader_set_decoder_config(int order, const wchar_t *susie_priority,
                                    const wchar_t *susie_exclude, const wchar_t *susie_ext_rules);
 int  img_loader_list_susie_plugins(SusiePluginDesc *out, int max_count);
 
-/* Binds/unbinds an active ZipArchive for virtual paths like "zip://123" */
-void img_loader_set_zip(ZipArchive *z);
+/* Binds/unbinds an active ZipArchive for virtual paths like "zip://<gen>/<index>".
+   Returns the active archive generation id (0 when unbound). */
+unsigned int img_loader_set_zip(ZipArchive *z);
 
 /* RAW full-develop mode (0 = fast embedded preview, 1 = full demosaic via libraw.dll) */
 void img_loader_set_raw_develop(int enable);

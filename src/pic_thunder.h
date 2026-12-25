@@ -27,6 +27,8 @@ typedef struct PicThunder {
 
     int       scan_x;
     int       scan_y;
+    int       view_y0;       /* Visible Y range start (0..h) */
+    int       view_y1;       /* Visible Y range end (view_y0..h) */
     uint8_t   cur_idx;
 
     /* Active chain state (allows animating long lightning chains visibly) */
@@ -36,18 +38,19 @@ typedef struct PicThunder {
     uint8_t   chain_color;
 
     PicPhase  phase;
-    int       hold_ticks;
-    int       fade_ticks;
-    int       fade_total;
+    double    hold_rem_ms;
+    double    fade_elapsed_ms;
+    double    fade_total_ms;
     int       paused;
 } PicThunder;
 
 int  pic_thunder_init(PicThunder *pt, const LoadedImage *src, int num_colors);
 void pic_thunder_free(PicThunder *pt);
 void pic_thunder_reset(PicThunder *pt);
+void pic_thunder_set_view_range(PicThunder *pt, int y0, int y1);
 void pic_thunder_finish_now(PicThunder *pt);
 
-/* Advances animation by one frame (speed_level: 1..5). Returns 1 if canvas changed. */
-int  pic_thunder_tick(PicThunder *pt, int speed_level);
+/* Advances animation by dt_ms milliseconds (speed_level: 1..5). Returns 1 if canvas changed. */
+int  pic_thunder_tick(PicThunder *pt, int speed_level, double dt_ms);
 
 #endif /* PICTHUNDER_PIC_THUNDER_H */

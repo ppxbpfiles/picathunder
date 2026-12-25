@@ -23,9 +23,12 @@ void img_cache_set_thumb_prefetch(const wchar_t *const *paths, int count);
 void img_cache_get_thumb_progress(int *out_done, int *out_total, int *out_pending,
                                   wchar_t *out_cur_name, int cur_name_cap);
 
-/* Optional persistent disk thumbnail cache (cache\*.ptc next to executable) */
+/* Optional persistent disk thumbnail cache (thumbcache.db next to executable) */
 void img_cache_set_disk_cache(int enable);
 int  img_cache_get_disk_cache(void);
 int  img_cache_clear_disk_cache(void);
+
+/* Configure runtime cache size limits in MB (RAM: 32..2048, Disk DB: 32..4096) */
+void img_cache_set_limits(int ram_mb, int disk_mb);
 
 #endif /* PICTHUNDER_IMG_CACHE_H */

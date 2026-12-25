@@ -3,6 +3,10 @@
 #include "pic_thunder.h"
 #include "fx_info.h"
 #include "zip_reader.h"
+#include "folder_tree.h"
+#include "filer_mode.h"
+#include "lang.h"
+#include "migemo_search.h"
 #include "color_mgmt.h"
 #include "img_edit.h"
 #include "settings_dlg.h"
@@ -87,7 +91,57 @@ enum {
     IDM_EDIT_SAVE   = 2074,
     IDM_EDIT_DRAW   = 2075,
     IDM_SETTINGS    = 2076,
-    IDM_GALLERY     = 2077
+    IDM_GALLERY     = 2077,
+    IDM_FOLDER_TREE = 2078,
+    IDM_MULTI_CMP   = 2079,
+    IDM_SLIDESHOW   = 2080,
+    IDM_WATCH_DIR   = 2081,
+    IDM_CROP_AR_1_1   = 2090,
+    IDM_CROP_AR_3_2   = 2091,
+    IDM_CROP_AR_4_3   = 2092,
+    IDM_CROP_AR_16_9  = 2093,
+    IDM_CROP_AR_2_3   = 2094,
+    IDM_CROP_AR_9_16  = 2095,
+    IDM_CROP_SZ_640x400  = 2096,
+    IDM_CROP_SZ_640x480  = 2097,
+    IDM_CROP_SZ_800x600  = 2098,
+    IDM_CROP_SZ_1280x720 = 2099,
+    IDM_CROP_SZ_1920x1080 = 2100,
+    IDM_BATCH_AUTOLEVEL  = 2101,
+    IDM_FIND_SIMILAR     = 2102,
+    IDM_EDIT_MODE        = 2103,
+    IDM_FIT_WIN_IMG      = 2104,
+    IDM_FILER_MODE       = 2105,
+    IDM_VIEW_MODE        = 2106,
+    IDM_BOOK_MODE        = 2107,
+    IDM_SELECT_MODE      = 2108,
+    IDM_FILER_COPY       = 2110,
+    IDM_FILER_MOVE       = 2111,
+    IDM_FILER_DEL        = 2112,
+    IDM_FILER_REN        = 2113,
+    IDM_FILER_MKDIR      = 2114,
+    IDM_FILER_LOGDISK    = 2115,
+    IDM_FILER_ATTRIB     = 2116,
+    IDM_FILER_FILTER     = 2117,
+    IDM_FILER_SORT       = 2118,
+    IDM_FILER_REFRESH    = 2119,
+    IDM_FILER_PAIR       = 2120,
+    IDM_FILER_SWAP       = 2121,
+    IDM_SEEKBAR_VIEW     = 2122,
+    IDM_TOPMOST          = 2123,
+    IDM_FITWIN_TOPMOST   = 2124,
+    IDM_GAL_OPEN_FITWIN  = 2125
+};
+
+#define MODE_BAR_H 28
+
+enum {
+    APP_MODE_VIEW    = 0, /* 表示 (Ctrl+1) */
+    APP_MODE_GALLERY = 1, /* サムネ (Ctrl+2) */
+    APP_MODE_BOOK    = 2, /* 読書 (Ctrl+3) */
+    APP_MODE_EDIT    = 3, /* 編集 (Ctrl+4) */
+    APP_MODE_SELECT  = 4, /* 選別 (Ctrl+5) */
+    APP_MODE_FILER   = 5  /* ファイラ (Ctrl+6) */
 };
 
 enum {
@@ -174,23 +228,44 @@ enum {
     GAL_GRP_COUNT  = 5
 };
 
+#define BACKDROP_COLORKEY RGB(1, 0, 1)
+
+enum {
+    BACKDROP_OPAQUE  = 0, /* Solid dark opaque */
+    BACKDROP_CAPTURE = 1, /* Pseudo-translucent desktop capture */
+    BACKDROP_ALPHA   = 2  /* Real translucent fullscreen (Picasa-style) */
+};
+
 typedef struct AppState {
     HWND        hwnd;
+    HWND        hwnd_dim;         /* Behind-window dim layer for real translucent fullscreen */
+    int         alpha_layer_active;
     LoadedImage loaded;
     PicThunder  thunder;
     int         has_image;
     int         thunder_active;   /* 1 if currently animating / using thunder buffer */
+    double      thunder_last_ms;  /* Last tick timestamp for real-time thunder pacing */
     wchar_t     cur_path[MAX_PATH * 2];
 
     /* Persistent settings (picthunder.ini) */
+    int         lang_mode;        /* LANG_MODE_AUTO/JA/EN */
     int         sort_mode;        /* SORT_* */
     int         sort_desc;        /* 0=asc, 1=desc */
     int         thunder_enabled;  /* 0=instant, 1=PIC lightning */
     int         num_colors;       /* 16, 32, 64 */
     int         speed_level;      /* 1..5 */
-    int         backdrop_mode;    /* 1=pseudo-translucent desktop capture, 0=solid dark */
+    int         backdrop_mode;    /* 0=opaque black, 1=capture dim, 2=real translucent (Picasa-style) */
+    int         backdrop_alpha;   /* 26..245 (default 192 = ~75% dim) */
     int         windowed_mode;    /* 0=borderless overlay, 1=normal window */
+    int         fit_window_to_image; /* 1=Susie/ViX-style auto-size window to image (capped below screen) */
+    int         fitwin_topmost;   /* 1=always-on-top when opened with -fitwin (default 1) */
+    int         always_on_top;    /* 1=current window pinned HWND_TOPMOST */
+    int         cli_fitwin;       /* 1=temporary window override via CLI (--fitwin / --tile-right) */
+    int         saved_windowed_mode;
+    int         saved_fit_window;
     int         filmstrip_enabled;/* 1=show filmstrip above bottom bar */
+    int         seekbar_in_view;  /* 1=show page seek bar even in View mode */
+    int         tree_vis_by_mode[6]; /* remembered folder tree visibility per APP_MODE_* */
     int         info_overlay;     /* 1=show top-left info card (I) */
     int         pseudo4_enabled;  /* 1=pseudo 4-color curve filter (G) */
     int         spread_mode;          /* 1=2-page manga spread (W) */
@@ -201,7 +276,10 @@ typedef struct AppState {
     int         page_flip_spread_only; /* 1=only animate page flip in 2-page spread mode (default 1) */
     int         page_flip_dur_ms; /* Page flip animation duration in ms (default 520) */
     int         color_mgmt;       /* 1=ICC color management via mscms.dll */
-    int         disk_thumb_cache; /* 1=persistent disk thumbnail cache in cache\ */
+    int         single_instance;  /* 1=prevent multiple instances (reuse existing window) */
+    int         disk_thumb_cache; /* 1=persistent disk thumbnail cache in thumbcache.db */
+    int         ram_cache_mb;     /* Full-image RAM cache budget in MB (32..2048, default 192) */
+    int         disk_cache_mb;    /* SQLite thumbnail DB budget in MB (32..4096, default 256) */
     wchar_t     curve_file[MAX_PATH];
     wchar_t     select_folder[MAX_PATH]; /* Destination folder for Keep/Move (default "_selected") */
     wchar_t     susie_dir[MAX_PATH];     /* Optional extra Susie plugin / 7z.dll folder */
@@ -245,6 +323,14 @@ typedef struct AppState {
     int         crop_x0, crop_y0, crop_x1, crop_y1;
     int         crop_drag_mode;
     int         crop_orig_x0, crop_orig_y0, crop_orig_x1, crop_orig_y1;
+    int         crop_show_corners;
+    int         crop_lock_aspect;
+    double      crop_aspect_ratio;
+    int         crop_lock_center;
+    double      crop_angle_deg;
+    double      crop_orig_angle;
+    double      crop_rot_ang0;
+    RECT        crop_sub_rects[7];
 
     /* Page-flip transition snapshot */
     LoadedImage flip_prev;
@@ -407,10 +493,95 @@ typedef struct AppState {
     HFONT       hfont_ui;
     HFONT       hfont_small;
 
+    /* Explorer-like folder tree sidebar */
+    RECT        gal_tree_btn_rect;
+    FolderTree  ftree;
+    int         ftree_inited;
+    int         tree_visible;
+    int         tree_width;
+    int         tree_scroll_y;
+    int         tree_hover_row;
+    int         tree_selected_row;
+    int         tree_resizing;
+    int         tree_sb_dragging;
+    int         tree_sb_drag_y0;
+    int         tree_sb_scroll0;
+    RECT        tree_sb_track;
+    RECT        tree_sb_thumb;
+    RECT        tree_btn_sync;
+    RECT        tree_btn_close;
+
     /* Directory file list */
     DirEntry   *dir_entries;
     int         dir_count;
     int         dir_index;
+    /* Histogram cache for info overlay (I) */
+    uint32_t    hist_r[256];
+    uint32_t    hist_g[256];
+    uint32_t    hist_b[256];
+    uint32_t    hist_l[256];
+    const uint8_t *hist_src_ptr;
+    int         hist_src_w;
+    int         hist_src_h;
+    int         hist_valid;
+
+    /* 2-4 image multi-compare mode (F8) */
+    int         multi_count;      /* 0=OFF, 2, 3, 4 */
+    int         multi_idx[4];
+    int         multi_lock[4];
+    LoadedImage multi_img[4];
+    RECT        multi_rects[4];
+    RECT        multi_lock_rects[4];
+    int         multi_focus;      /* 0..multi_count-1 */
+    int         multi_hover;
+    int         multi_zoom_100;   /* 0=fit, 1=synchronized zoom */
+    double      multi_zoom;       /* 1.0 = 100% when multi_zoom_100 */
+    double      multi_pan_x;
+    double      multi_pan_y;
+    int         multi_dragging;
+    POINT       multi_drag_start;
+    double      multi_pan_x0;
+    double      multi_pan_y0;
+
+    /* Slideshow (F6) & live folder watcher (tether / new image auto-view) */
+    int         slide_active;
+    int         slide_interval_ms; /* Default 3000ms */
+    double      slide_last_ms;
+    int         watch_enabled;    /* 1=auto-detect new images added to current folder */
+    HANDLE      watch_handle;
+    wchar_t     watch_dir[MAX_PATH * 2];
+    double      watch_pending_ms;
+
+    /* Before/After Edit Comparison Mode (tournament-style side-by-side UI) */
+    int         edit_cmp_active;
+    LoadedImage edit_orig_img;
+    int         edit_cmp_loupe;     /* 1=synced loupe active on both Before & After */
+    int         edit_cmp_loupe_src; /* 1=Shift, 2=RButton */
+    int         edit_cmp_loupe_x;
+    int         edit_cmp_loupe_y;
+    RECT        edit_cmp_cards[2];  /* 0=Before, 1=After */
+    RECT        edit_cmp_btns[16];
+    int         edit_cmp_hover_btn;
+
+    /* Multi-touch gesture state (WM_GESTURE) */
+    int         gest_zoom_active;
+    ULONGLONG   gest_zoom_last;
+    int         gest_pan_active;
+    int         gest_pan_x0;
+    int         gest_pan_y0;
+    int         gest_pan_lx;
+    int         gest_pan_ly;
+    int         drag_is_touch;
+
+    /* ACDSee-style 6-Tab Mode Bar & MIEL/FD Filer Mode */
+    int         book_mode;
+    int         filer_active;
+    int         return_to_filer;
+    int         filer_inited;
+    FilerState  filer;
+    RECT        mode_tab_rects[6];
+    int         mode_tab_hover;
+    int         mode_bar_visible_view;
 } AppState;
 
 static AppState g_app;
@@ -433,14 +604,22 @@ static int get_ini_path(wchar_t *out, DWORD cap)
 static void load_settings(void)
 {
     wchar_t ini[MAX_PATH * 2];
+    g_app.lang_mode       = LANG_MODE_AUTO;
     g_app.sort_mode       = SORT_NAME;
     g_app.sort_desc       = 0;
     g_app.thunder_enabled = 0; /* Fast instant mode by default; toggle with L or HUD button */
     g_app.num_colors      = 32;
     g_app.speed_level     = 3;
-    g_app.backdrop_mode   = 1;
+    g_app.backdrop_mode   = BACKDROP_ALPHA;
+    g_app.backdrop_alpha  = 192;
     g_app.windowed_mode   = 0;
+    g_app.fit_window_to_image = 0;
+    g_app.fitwin_topmost  = 1;
+    g_app.always_on_top   = 0;
     g_app.filmstrip_enabled = 1;
+    g_app.seekbar_in_view   = 0;
+    for (int mi = 0; mi < 6; mi++) g_app.tree_vis_by_mode[mi] = 0;
+    g_app.tree_vis_by_mode[APP_MODE_FILER] = 1;
     g_app.info_overlay    = 0;
     g_app.pseudo4_enabled = 0;
     g_app.spread_mode     = 0;
@@ -455,19 +634,48 @@ static void load_settings(void)
     g_app.gal_hover       = -1;
     g_app.gal_focus       = 0;
     g_app.gal_anchor      = -1;
+    g_app.tree_width      = 240;
+    g_app.tree_hover_row  = -1;
+    g_app.tree_selected_row = -1;
+    g_app.crop_show_corners = 1;
+    g_app.edit_cmp_hover_btn = -1;
+    g_app.mode_tab_hover  = -1;
+    g_app.multi_zoom      = 1.0;
+    g_app.multi_hover     = -1;
+    g_app.slide_interval_ms = 3000;
+    g_app.watch_enabled   = 1;
+    g_app.watch_handle    = INVALID_HANDLE_VALUE;
     g_app.color_mgmt      = 1;
+    g_app.single_instance = 0;
     color_mgmt_set_enabled(1);
     g_app.disk_thumb_cache = 1;
+    g_app.ram_cache_mb = 192;
+    g_app.disk_cache_mb = 256;
     img_cache_set_disk_cache(1);
+    img_cache_set_limits(g_app.ram_cache_mb, g_app.disk_cache_mb);
     g_app.curve_file[0]   = L'\0';
     wcscpy(g_app.select_folder, L"_selected");
     memset(g_app.ext_app, 0, sizeof(g_app.ext_app));
     memset(g_app.ext_app_name, 0, sizeof(g_app.ext_app_name));
 
-    if (!get_ini_path(ini, MAX_PATH * 2))
+    if (!get_ini_path(ini, MAX_PATH * 2)) {
+        lang_set_mode(g_app.lang_mode);
         return;
-    if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES)
+    }
+    if (GetFileAttributesW(ini) == INVALID_FILE_ATTRIBUTES) {
+        lang_set_mode(g_app.lang_mode);
         return;
+    }
+
+    {
+        wchar_t lbuf[32] = L"";
+        if (GetPrivateProfileStringW(L"picathunder", L"Language", L"auto", lbuf, 31, ini) > 0) {
+            if (_wcsicmp(lbuf, L"ja") == 0 || _wcsicmp(lbuf, L"jp") == 0) g_app.lang_mode = LANG_MODE_JA;
+            else if (_wcsicmp(lbuf, L"en") == 0) g_app.lang_mode = LANG_MODE_EN;
+            else g_app.lang_mode = LANG_MODE_AUTO;
+        }
+        lang_set_mode(g_app.lang_mode);
+    }
 
     g_app.sort_mode       = (int)GetPrivateProfileIntW(L"picathunder", L"SortMode", SORT_NAME, ini);
     if (g_app.sort_mode < 0 || g_app.sort_mode > SORT_RANDOM) g_app.sort_mode = SORT_NAME;
@@ -479,13 +687,38 @@ static void load_settings(void)
         g_app.num_colors = 32;
     g_app.speed_level     = (int)GetPrivateProfileIntW(L"picathunder", L"ThunderSpeed", 3, ini);
     if (g_app.speed_level < 1 || g_app.speed_level > 5) g_app.speed_level = 3;
-    g_app.backdrop_mode   = GetPrivateProfileIntW(L"picathunder", L"BackdropMode", 1, ini) ? 1 : 0;
+    g_app.backdrop_mode   = (int)GetPrivateProfileIntW(L"picathunder", L"BackdropMode", BACKDROP_ALPHA, ini);
+    if (g_app.backdrop_mode < 0 || g_app.backdrop_mode > BACKDROP_ALPHA) g_app.backdrop_mode = BACKDROP_ALPHA;
+    g_app.backdrop_alpha  = (int)GetPrivateProfileIntW(L"picathunder", L"BackdropAlpha", 192, ini);
+    if (g_app.backdrop_alpha < 26) g_app.backdrop_alpha = 26;
+    if (g_app.backdrop_alpha > 245) g_app.backdrop_alpha = 245;
     g_app.windowed_mode   = GetPrivateProfileIntW(L"picathunder", L"WindowedMode", 0, ini) ? 1 : 0;
+    g_app.fit_window_to_image = GetPrivateProfileIntW(L"picathunder", L"FitWindowToImage", 0, ini) ? 1 : 0;
+    g_app.fitwin_topmost  = GetPrivateProfileIntW(L"picathunder", L"FitWinTopmost", 1, ini) ? 1 : 0;
+    g_app.saved_windowed_mode = g_app.windowed_mode;
+    g_app.saved_fit_window    = g_app.fit_window_to_image;
+    if (g_app.fit_window_to_image) {
+        g_app.windowed_mode = 1;
+        if (g_app.fitwin_topmost) g_app.always_on_top = 1;
+    }
     g_app.filmstrip_enabled = GetPrivateProfileIntW(L"picathunder", L"Filmstrip", 1, ini) ? 1 : 0;
+    g_app.seekbar_in_view   = GetPrivateProfileIntW(L"picathunder", L"SeekbarInView", 0, ini) ? 1 : 0;
+    {
+        wchar_t tbuf[64] = L"";
+        if (GetPrivateProfileStringW(L"picathunder", L"TreeVisibleModes", L"", tbuf, 63, ini) > 0) {
+            int vals[6] = {0, 0, 0, 0, 0, 1};
+            if (swscanf(tbuf, L"%d,%d,%d,%d,%d,%d",
+                        &vals[0], &vals[1], &vals[2], &vals[3], &vals[4], &vals[5]) == 6) {
+                for (int mi = 0; mi < 6; mi++)
+                    g_app.tree_vis_by_mode[mi] = vals[mi] ? 1 : 0;
+            }
+        }
+    }
+    g_app.tree_visible = g_app.tree_vis_by_mode[APP_MODE_VIEW];
     g_app.hud_pinned = GetPrivateProfileIntW(L"picathunder", L"HudPinned", 0, ini) ? 1 : 0;
     g_app.info_overlay    = GetPrivateProfileIntW(L"picathunder", L"InfoOverlay", 0, ini) ? 1 : 0;
     g_app.pseudo4_enabled = GetPrivateProfileIntW(L"picathunder", L"Pseudo4Color", 0, ini) ? 1 : 0;
-    g_app.spread_mode     = GetPrivateProfileIntW(L"picathunder", L"SpreadMode", 0, ini) ? 1 : 0;
+    g_app.spread_mode     = 0; /* Always start in View (single-page) mode; use Book tab (Ctrl+2) or W for spread */
     g_app.auto_spread_archive = GetPrivateProfileIntW(L"picathunder", L"AutoSpreadArchive", 0, ini) ? 1 : 0;
     g_app.manga_rtl       = GetPrivateProfileIntW(L"picathunder", L"MangaRTL", 1, ini) ? 1 : 0;
     g_app.page_flip_fx    = GetPrivateProfileIntW(L"picathunder", L"PageFlipEffect", 1, ini) ? 1 : 0;
@@ -503,9 +736,28 @@ static void load_settings(void)
         g_app.tour_loupe_pct = lp;
     }
     g_app.color_mgmt      = GetPrivateProfileIntW(L"picathunder", L"ColorManagement", 1, ini) ? 1 : 0;
+    g_app.single_instance = GetPrivateProfileIntW(L"picathunder", L"SingleInstance", 0, ini) ? 1 : 0;
     color_mgmt_set_enabled(g_app.color_mgmt);
     g_app.disk_thumb_cache = GetPrivateProfileIntW(L"picathunder", L"DiskThumbCache", 1, ini) ? 1 : 0;
+    g_app.watch_enabled = GetPrivateProfileIntW(L"picathunder", L"WatchFolder", 1, ini) ? 1 : 0;
+    {
+        int si = (int)GetPrivateProfileIntW(L"picathunder", L"SlideIntervalMs", 3000, ini);
+        if (si < 500) si = 500;
+        if (si > 60000) si = 60000;
+        g_app.slide_interval_ms = si;
+    }
     img_cache_set_disk_cache(g_app.disk_thumb_cache);
+    {
+        int rmb = (int)GetPrivateProfileIntW(L"picathunder", L"RamCacheMB", 192, ini);
+        int dmb = (int)GetPrivateProfileIntW(L"picathunder", L"DiskCacheMB", 256, ini);
+        if (rmb < 32) rmb = 32;
+        if (rmb > 2048) rmb = 2048;
+        if (dmb < 32) dmb = 32;
+        if (dmb > 4096) dmb = 4096;
+        g_app.ram_cache_mb = rmb;
+        g_app.disk_cache_mb = dmb;
+        img_cache_set_limits(g_app.ram_cache_mb, g_app.disk_cache_mb);
+    }
     GetPrivateProfileStringW(L"picathunder", L"CurveFile", L"", g_app.curve_file, MAX_PATH, ini);
     GetPrivateProfileStringW(L"picathunder", L"SelectFolder", L"_selected", g_app.select_folder, MAX_PATH, ini);
     if (!g_app.select_folder[0]) wcscpy(g_app.select_folder, L"_selected");
@@ -594,6 +846,8 @@ static void save_settings(void)
     wchar_t num[16];
     if (!get_ini_path(ini, MAX_PATH * 2))
         return;
+    WritePrivateProfileStringW(L"picathunder", L"Language",
+        (g_app.lang_mode == LANG_MODE_JA) ? L"ja" : (g_app.lang_mode == LANG_MODE_EN ? L"en" : L"auto"), ini);
     _snwprintf(num, 15, L"%d", g_app.sort_mode);
     WritePrivateProfileStringW(L"picathunder", L"SortMode", num, ini);
     WritePrivateProfileStringW(L"picathunder", L"SortDesc", g_app.sort_desc ? L"1" : L"0", ini);
@@ -602,9 +856,31 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"ThunderColors", num, ini);
     _snwprintf(num, 15, L"%d", g_app.speed_level);
     WritePrivateProfileStringW(L"picathunder", L"ThunderSpeed", num, ini);
-    WritePrivateProfileStringW(L"picathunder", L"BackdropMode", g_app.backdrop_mode ? L"1" : L"0", ini);
-    WritePrivateProfileStringW(L"picathunder", L"WindowedMode", g_app.windowed_mode ? L"1" : L"0", ini);
+    _snwprintf(num, 15, L"%d", g_app.backdrop_mode);
+    WritePrivateProfileStringW(L"picathunder", L"BackdropMode", num, ini);
+    _snwprintf(num, 15, L"%d", g_app.backdrop_alpha);
+    WritePrivateProfileStringW(L"picathunder", L"BackdropAlpha", num, ini);
+    {
+        int w_save = g_app.cli_fitwin ? g_app.saved_windowed_mode : g_app.windowed_mode;
+        int f_save = g_app.cli_fitwin ? g_app.saved_fit_window    : g_app.fit_window_to_image;
+        WritePrivateProfileStringW(L"picathunder", L"WindowedMode", w_save ? L"1" : L"0", ini);
+        WritePrivateProfileStringW(L"picathunder", L"FitWindowToImage", f_save ? L"1" : L"0", ini);
+        WritePrivateProfileStringW(L"picathunder", L"FitWinTopmost", g_app.fitwin_topmost ? L"1" : L"0", ini);
+    }
     WritePrivateProfileStringW(L"picathunder", L"Filmstrip", g_app.filmstrip_enabled ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"SeekbarInView", g_app.seekbar_in_view ? L"1" : L"0", ini);
+    {
+        wchar_t tbuf[64];
+        _snwprintf(tbuf, 63, L"%d,%d,%d,%d,%d,%d",
+                   g_app.tree_vis_by_mode[0] ? 1 : 0,
+                   g_app.tree_vis_by_mode[1] ? 1 : 0,
+                   g_app.tree_vis_by_mode[2] ? 1 : 0,
+                   g_app.tree_vis_by_mode[3] ? 1 : 0,
+                   g_app.tree_vis_by_mode[4] ? 1 : 0,
+                   g_app.tree_vis_by_mode[5] ? 1 : 0);
+        tbuf[63] = L'\0';
+        WritePrivateProfileStringW(L"picathunder", L"TreeVisibleModes", tbuf, ini);
+    }
     WritePrivateProfileStringW(L"picathunder", L"HudPinned", g_app.hud_pinned ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"InfoOverlay", g_app.info_overlay ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"Pseudo4Color", g_app.pseudo4_enabled ? L"1" : L"0", ini);
@@ -621,7 +897,15 @@ static void save_settings(void)
     _snwprintf(num, 15, L"%d", g_app.tour_loupe_pct);
     WritePrivateProfileStringW(L"picathunder", L"LoupeScalePct", num, ini);
     WritePrivateProfileStringW(L"picathunder", L"ColorManagement", g_app.color_mgmt ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"SingleInstance", g_app.single_instance ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"DiskThumbCache", g_app.disk_thumb_cache ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"WatchFolder", g_app.watch_enabled ? L"1" : L"0", ini);
+    _snwprintf(num, 15, L"%d", g_app.slide_interval_ms);
+    WritePrivateProfileStringW(L"picathunder", L"SlideIntervalMs", num, ini);
+    _snwprintf(num, 15, L"%d", g_app.ram_cache_mb);
+    WritePrivateProfileStringW(L"picathunder", L"RamCacheMB", num, ini);
+    _snwprintf(num, 15, L"%d", g_app.disk_cache_mb);
+    WritePrivateProfileStringW(L"picathunder", L"DiskCacheMB", num, ini);
     WritePrivateProfileStringW(L"picathunder", L"CurveFile", g_app.curve_file, ini);
     WritePrivateProfileStringW(L"picathunder", L"SelectFolder", g_app.select_folder, ini);
     WritePrivateProfileStringW(L"picathunder", L"SusiePluginDir", g_app.susie_dir, ini);
@@ -1074,9 +1358,22 @@ static void reset_view_transform(void)
     g_app.pan_y = 0.0;
 }
 
+static int is_fitwin_image_only(void)
+{
+    return (g_app.windowed_mode && g_app.fit_window_to_image &&
+            !g_app.gal_active && !g_app.filer_active && !g_app.tour_active &&
+            !g_app.edit_cmp_active && g_app.multi_count == 0);
+}
+
+static int view_top_offset(void)
+{
+    return is_fitwin_image_only() ? 0 : MODE_BAR_H;
+}
+
 static double calc_fit_zoom(int cw, int ch, int iw, int ih)
 {
-    double margin = g_app.windowed_mode ? 0.98 : 0.92;
+    double margin = (g_app.windowed_mode && g_app.fit_window_to_image) ? 1.0
+                  : (g_app.windowed_mode ? 0.98 : 0.92);
     double zx, zy, z;
     if (cw <= 0 || ch <= 0 || iw <= 0 || ih <= 0)
         return 1.0;
@@ -1203,11 +1500,45 @@ static int move_file_to_select_folder(const wchar_t *src_path, wchar_t *out_dest
         dst_dir[dlen] = L'\0';
         wcscat(dst_dir, g_app.select_folder);
     } else {
+        /* Multi-stage choice folder: if already inside "<select>" or "<select><N>",
+           create "<select><N+1>" subfolder (e.g. _selected -> _selected2 -> _selected3) */
+        wchar_t next_sub[MAX_PATH];
+        size_t slen = wcslen(g_app.select_folder);
         dlen = (size_t)(base - src_path);
-        if (dlen + wcslen(g_app.select_folder) + 4 >= MAX_PATH * 2) return 0;
+        wcsncpy(next_sub, g_app.select_folder, MAX_PATH - 1);
+        next_sub[MAX_PATH - 1] = L'\0';
+        if (dlen > 1) {
+            wchar_t parent_dir[MAX_PATH * 2];
+            const wchar_t *pbase;
+            size_t pd = dlen;
+            while (pd > 1 && (src_path[pd - 1] == L'\\' || src_path[pd - 1] == L'/')) pd--;
+            if (pd < MAX_PATH * 2) {
+                memcpy(parent_dir, src_path, pd * sizeof(wchar_t));
+                parent_dir[pd] = L'\0';
+                pbase = basename_w(parent_dir);
+                if (slen > 0 && _wcsnicmp(pbase, g_app.select_folder, slen) == 0) {
+                    const wchar_t *tail = pbase + slen;
+                    if (*tail == L'\0') {
+                        _snwprintf(next_sub, MAX_PATH - 1, L"%ls2", g_app.select_folder);
+                        next_sub[MAX_PATH - 1] = L'\0';
+                    } else {
+                        const wchar_t *q = tail;
+                        int all_digits = 1;
+                        while (*q) { if (!iswdigit(*q)) { all_digits = 0; break; } q++; }
+                        if (all_digits) {
+                            int stage = _wtoi(tail) + 1;
+                            if (stage < 2) stage = 2;
+                            _snwprintf(next_sub, MAX_PATH - 1, L"%ls%d", g_app.select_folder, stage);
+                            next_sub[MAX_PATH - 1] = L'\0';
+                        }
+                    }
+                }
+            }
+        }
+        if (dlen + wcslen(next_sub) + 4 >= MAX_PATH * 2) return 0;
         memcpy(dst_dir, src_path, dlen * sizeof(wchar_t));
         dst_dir[dlen] = L'\0';
-        wcscat(dst_dir, g_app.select_folder);
+        wcscat(dst_dir, next_sub);
     }
 
     CreateDirectoryW(dst_dir, NULL);
@@ -1242,6 +1573,10 @@ static int move_file_to_select_folder(const wchar_t *src_path, wchar_t *out_dest
     }
     return 1;
 }
+
+static void watch_update_for_current(void);
+static void edit_cmp_clear(void);
+static void fit_window_to_current_image(HWND hwnd);
 
 static int load_image_file(const wchar_t *path, int rebuild_dir);
 
@@ -1304,7 +1639,7 @@ static int is_zip_ext_w(const wchar_t *path)
 {
     const wchar_t *dot = wcsrchr(path, L'.');
     static const wchar_t *const exts[] = {
-        L"zip", L"cbz", L"rar", L"cbr", L"7z", L"cb7", L"tar", L"cbt", L"lzh", L"lha"
+        L"zip", L"cbz", L"rar", L"cbr", L"7z", L"cb7", L"tar", L"cbt", L"lzh", L"lha", L"pdf"
     };
     size_t i;
     if (!dot || !dot[1]) return 0;
@@ -1322,7 +1657,8 @@ static int is_zip_image_ext_w(const wchar_t *name)
     const wchar_t *base = basename_w(name);
     static const wchar_t *const exts[] = {
         L"jpg", L"jpeg", L"jpe", L"jfif", L"png", L"bmp", L"dib",
-        L"gif", L"webp", L"tif", L"tiff", L"ico", L"avif", L"heic", L"heif", L"jxl"
+        L"gif", L"webp", L"tif", L"tiff", L"ico", L"avif", L"heic", L"heif", L"jxl",
+        L"jp2", L"j2k"
     };
     size_t i;
     if (!dot || !dot[1]) return 0;
@@ -1374,37 +1710,41 @@ static int open_zip_archive_list(const wchar_t *zip_file)
         return 0;
     }
 
-    for (i = 0; i < n; i++) {
-        const ZipEntry *e = zip_reader_get(z, i);
-        wchar_t vpath[64];
-        if (!e || e->is_dir || e->is_encrypted || !e->path || !is_zip_image_ext_w(e->path))
-            continue;
-        if (g_app.dir_count >= cap) {
-            cap *= 2;
-            DirEntry *ne = (DirEntry *)realloc(g_app.dir_entries, (size_t)cap * sizeof(DirEntry));
-            if (!ne) break;
-            g_app.dir_entries = ne;
-        }
-        _snwprintf(vpath, 63, L"zip://%zu", i);
-        vpath[63] = L'\0';
-        seed = seed * 1664525u + 1013904223u;
-        {
-            DirEntry *de = &g_app.dir_entries[g_app.dir_count];
-            de->path = _wcsdup(vpath);
-            de->name = _wcsdup(e->path);
-            de->size = e->uncomp_size;
-            de->mtime = (uint64_t)i;
-            de->rand_key = seed;
-            if (de->path && de->name)
-                g_app.dir_count++;
-            else {
-                free(de->path);
-                free(de->name);
+    {
+        unsigned int arc_gen = img_loader_set_zip(z);
+        for (i = 0; i < n; i++) {
+            const ZipEntry *e = zip_reader_get(z, i);
+            wchar_t vpath[64];
+            if (!e || e->is_dir || e->is_encrypted || !e->path || !is_zip_image_ext_w(e->path))
+                continue;
+            if (g_app.dir_count >= cap) {
+                cap *= 2;
+                DirEntry *ne = (DirEntry *)realloc(g_app.dir_entries, (size_t)cap * sizeof(DirEntry));
+                if (!ne) break;
+                g_app.dir_entries = ne;
+            }
+            _snwprintf(vpath, 63, L"zip://%u/%zu", arc_gen, i);
+            vpath[63] = L'\0';
+            seed = seed * 1664525u + 1013904223u;
+            {
+                DirEntry *de = &g_app.dir_entries[g_app.dir_count];
+                de->path = _wcsdup(vpath);
+                de->name = _wcsdup(e->path);
+                de->size = e->uncomp_size;
+                de->mtime = (uint64_t)i;
+                de->rand_key = seed;
+                if (de->path && de->name)
+                    g_app.dir_count++;
+                else {
+                    free(de->path);
+                    free(de->name);
+                }
             }
         }
     }
 
     if (g_app.dir_count == 0) {
+        img_loader_set_zip(NULL);
         free_dir_list();
         zip_reader_close(z);
         return 0;
@@ -1413,7 +1753,6 @@ static int open_zip_archive_list(const wchar_t *zip_file)
     g_app.zip_arc = z;
     wcsncpy(g_app.zip_path, zip_file, MAX_PATH * 2 - 1);
     g_app.zip_path[MAX_PATH * 2 - 1] = L'\0';
-    img_loader_set_zip(z);
     img_cache_clear();
     if (g_app.auto_spread_archive && !g_app.spread_mode) {
         if (g_app.spread_auto_saved < 0)
@@ -1561,8 +1900,52 @@ static void trigger_thunder_once(void)
     pic_thunder_free(&g_app.thunder);
     g_app.thunder_active = 0;
 
-    if (g_app.has_image) {
+    if (g_app.has_image && g_app.loaded.bgr) {
         if (pic_thunder_init(&g_app.thunder, &g_app.loaded, g_app.num_colors)) {
+            /* Restrict lightning scan range to currently visible vertical slice when zoomed in */
+            if (g_app.hwnd && (!g_app.fit_mode || g_app.short_fit_active)) {
+                RECT rc;
+                GetClientRect(g_app.hwnd, &rc);
+                int cw = rc.right - rc.left;
+                int ch = rc.bottom - rc.top;
+                int iw = g_app.loaded.w;
+                int ih = g_app.loaded.h;
+                if (cw > 0 && ch > 0 && iw > 0 && ih > 0) {
+                    double z;
+                    int dh, dy;
+                    if (g_app.short_fit_active) {
+                        double zx = (double)cw / (double)iw;
+                        double zy = (double)ch / (double)ih;
+                        double ty = (ch > 1) ? ((double)g_app.short_fit_my / (double)(ch - 1)) : 0.5;
+                        if (ty < 0.0) ty = 0.0;
+                        if (ty > 1.0) ty = 1.0;
+                        z = (zx > zy) ? zx : zy;
+                        if (z > 32.0) z = 32.0;
+                        dh = (int)((double)ih * z + 0.5);
+                        if (dh < 1) dh = 1;
+                        dy = (dh > ch) ? -(int)((double)(dh - ch) * ty + 0.5) : ((ch - dh) / 2);
+                    } else {
+                        z = g_app.zoom;
+                        dh = (int)((double)ih * z + 0.5);
+                        if (dh < 1) dh = 1;
+                        dy = (int)((double)ch * 0.5 + g_app.pan_y - (double)dh * 0.5 + 0.5);
+                    }
+                    {
+                        int vy0 = (dy < 0) ? 0 : dy;
+                        int vy1 = (dy + dh > ch) ? ch : (dy + dh);
+                        if (vy1 > vy0) {
+                            int sy0 = (int)(((double)(vy0 - dy) * (double)ih) / (double)dh);
+                            int sy1 = (int)(((double)(vy1 - dy) * (double)ih) / (double)dh + 0.9999);
+                            if (sy0 < 0) sy0 = 0;
+                            if (sy1 > ih) sy1 = ih;
+                            if (sy1 > sy0 && (sy0 > 0 || sy1 < ih)) {
+                                pic_thunder_set_view_range(&g_app.thunder, sy0, sy1);
+                            }
+                        }
+                    }
+                }
+            }
+            g_app.thunder_last_ms = now_ms();
             g_app.thunder_active = 1;
         }
     }
@@ -1577,6 +1960,10 @@ static void start_or_skip_thunder(void)
         g_app.thunder_active = 0;
     }
 }
+
+static void watch_update_for_current(void);
+static void edit_cmp_clear(void);
+static void fit_window_to_current_image(HWND hwnd);
 
 static int load_image_file(const wchar_t *path, int rebuild_dir)
 {
@@ -1649,6 +2036,7 @@ loaded_image_ok:
     pic_thunder_free(&g_app.thunder);
     img_loader_free(&g_app.loaded);
     img_loader_free(&g_app.undo_img);
+    edit_cmp_clear();
     g_app.has_undo = 0;
     g_app.straighten_mode = 0;
     g_app.straighten_dragging = 0;
@@ -1682,6 +2070,8 @@ loaded_image_ok:
     schedule_prefetch();
 
     update_title();
+    watch_update_for_current();
+    fit_window_to_current_image(g_app.hwnd);
     if (just_opened_archive && g_app.zip_arc) {
         wchar_t msg[256];
         _snwprintf(msg, 255, L"\u66F8\u5EAB\u5185: %ls (%d\u30DA\u30FC\u30B8)  [Shift+BackSpace: \u30D5\u30A9\u30EB\u30C0\u3078\u623B\u308B]",
@@ -1903,9 +2293,58 @@ static void navigate_dir(int delta)
     navigate_dir_ex(delta, 0);
 }
 
+static void tour_stop(void);
+static void multi_stop(void);
+
+static void edit_cmp_clear(void)
+{
+    img_loader_free(&g_app.edit_orig_img);
+    g_app.edit_cmp_active = 0;
+    g_app.edit_cmp_loupe = 0;
+    g_app.edit_cmp_loupe_src = 0;
+    g_app.edit_cmp_hover_btn = -1;
+}
+
+static void edit_cmp_enter(void)
+{
+    if (!g_app.has_image || !g_app.loaded.bgr) return;
+    if (!g_app.edit_orig_img.bgr) {
+        img_edit_clone(&g_app.loaded, &g_app.edit_orig_img);
+    }
+    g_app.gal_active = 0;
+    g_app.slide_active = 0;
+    tour_stop();
+    multi_stop();
+    g_app.edit_cmp_active = 1;
+    g_app.edit_cmp_loupe = 0;
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void edit_cmp_exit(int apply)
+{
+    if (!apply && g_app.edit_orig_img.bgr) {
+        img_loader_free(&g_app.loaded);
+        g_app.loaded = g_app.edit_orig_img;
+        memset(&g_app.edit_orig_img, 0, sizeof(g_app.edit_orig_img));
+        img_loader_free(&g_app.undo_img);
+        g_app.has_undo = 0;
+        rebuild_fx_buffer();
+        reset_view_transform();
+        show_toast(L"\u7DE8\u96C6\u3092\u7834\u68C4\u3057\u3066\u5143\u306E\u753B\u50CF\u306B\u623B\u3057\u307E\u3057\u305F");
+    } else if (apply) {
+        show_toast(L"\u7DE8\u96C6\u3092\u78BA\u5B9A\u3057\u307E\u3057\u305F (Ctrl+S\u3067\u4FDD\u5B58\u53EF\u80FD)");
+    }
+    edit_cmp_clear();
+    update_title();
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
 static void edit_push_undo(void)
 {
     if (!g_app.has_image || !g_app.loaded.bgr) return;
+    if (!g_app.edit_orig_img.bgr) {
+        img_edit_clone(&g_app.loaded, &g_app.edit_orig_img);
+    }
     img_loader_free(&g_app.undo_img);
     g_app.has_undo = img_edit_clone(&g_app.loaded, &g_app.undo_img);
 }
@@ -1916,6 +2355,11 @@ static void edit_finish(const wchar_t *toast_msg, int reset_view)
     g_app.thunder_active = 0;
     if (reset_view) reset_view_transform();
     rebuild_fx_buffer();
+    if (g_app.edit_tool == EDIT_TOOL_NONE && g_app.edit_orig_img.bgr) {
+        g_app.edit_cmp_active = 1;
+        g_app.gal_active = 0;
+        g_app.slide_active = 0;
+    }
     update_title();
     if (toast_msg) show_toast(toast_msg);
     InvalidateRect(g_app.hwnd, NULL, FALSE);
@@ -2007,27 +2451,130 @@ static void edit_set_tool(int tool)
     g_app.straighten_dragging = 0;
 
     if (tool == EDIT_TOOL_CROP) {
+        g_app.edit_cmp_active = 0;
         edit_init_crop_box();
-        show_toast(L"\u5207\u308A\u629C\u304D\u67A0\u3092\u8ABF\u6574\u3057\u3066 Enter \u307E\u305F\u306F\u30C0\u30D6\u30EB\u30AF\u30EA\u30C3\u30AF\u3067\u78BA\u5B9A [Esc:\u30AD\u30E3\u30F3\u30BB\u30EB]");
+        g_app.crop_angle_deg = 0.0;
+        if (g_app.crop_x1 > g_app.crop_x0 && g_app.crop_y1 > g_app.crop_y0)
+            g_app.crop_aspect_ratio = (double)(g_app.crop_x1 - g_app.crop_x0) / (double)(g_app.crop_y1 - g_app.crop_y0);
+        show_toast(L"\u30C8\u30EA\u30DF\u30F3\u30B0: \u77E2\u5370=1px\u79FB\u52D5 / Ctrl+\u77E2\u5370=\u30B5\u30A4\u30BA / Ctrl+\u30C9\u30E9\u30C3\u30B0=\u56DE\u8EE2 / Enter=\u5B9F\u884C");
     } else if (tool == EDIT_TOOL_STRAIGHTEN) {
+        g_app.edit_cmp_active = 0;
         show_toast(L"\u6C34\u5E73\u30FB\u5782\u76F4\u306B\u3057\u305F\u3044\u8F2A\u90ED\u306B\u6CBF\u3063\u3066\u7DDA\u3092\u30C9\u30E9\u30C3\u30B0 [Esc:\u30AD\u30E3\u30F3\u30BB\u30EB]");
+    } else if (tool >= EDIT_TOOL_LINE) {
+        g_app.edit_cmp_active = 0;
     }
     InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void crop_apply_aspect_preset(double ar)
+{
+    int x0 = g_app.crop_x0 < g_app.crop_x1 ? g_app.crop_x0 : g_app.crop_x1;
+    int y0 = g_app.crop_y0 < g_app.crop_y1 ? g_app.crop_y0 : g_app.crop_y1;
+    int x1 = g_app.crop_x0 < g_app.crop_x1 ? g_app.crop_x1 : g_app.crop_x0;
+    int y1 = g_app.crop_y0 < g_app.crop_y1 ? g_app.crop_y1 : g_app.crop_y0;
+    int cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    int w = x1 - x0;
+    int nw = w, nh = (int)((double)w / ar + 0.5);
+    if (nh > g_app.loaded.h) {
+        nh = g_app.loaded.h;
+        nw = (int)((double)nh * ar + 0.5);
+    }
+    if (nw > g_app.loaded.w) {
+        nw = g_app.loaded.w;
+        nh = (int)((double)nw / ar + 0.5);
+    }
+    if (nw < 2) nw = 2;
+    if (nh < 2) nh = 2;
+    x0 = cx - nw / 2; y0 = cy - nh / 2;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x0 + nw > g_app.loaded.w) x0 = g_app.loaded.w - nw;
+    if (y0 + nh > g_app.loaded.h) y0 = g_app.loaded.h - nh;
+    g_app.crop_x0 = x0; g_app.crop_y0 = y0;
+    g_app.crop_x1 = x0 + nw; g_app.crop_y1 = y0 + nh;
+    g_app.crop_aspect_ratio = ar;
+    g_app.crop_lock_aspect = 1;
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void crop_apply_size_preset(int pw, int ph)
+{
+    int x0 = g_app.crop_x0 < g_app.crop_x1 ? g_app.crop_x0 : g_app.crop_x1;
+    int y0 = g_app.crop_y0 < g_app.crop_y1 ? g_app.crop_y0 : g_app.crop_y1;
+    int x1 = g_app.crop_x0 < g_app.crop_x1 ? g_app.crop_x1 : g_app.crop_x0;
+    int y1 = g_app.crop_y0 < g_app.crop_y1 ? g_app.crop_y1 : g_app.crop_y0;
+    int cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    if (pw > g_app.loaded.w) pw = g_app.loaded.w;
+    if (ph > g_app.loaded.h) ph = g_app.loaded.h;
+    if (pw < 2) pw = 2;
+    if (ph < 2) ph = 2;
+    x0 = cx - pw / 2; y0 = cy - ph / 2;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x0 + pw > g_app.loaded.w) x0 = g_app.loaded.w - pw;
+    if (y0 + ph > g_app.loaded.h) y0 = g_app.loaded.h - ph;
+    g_app.crop_x0 = x0; g_app.crop_y0 = y0;
+    g_app.crop_x1 = x0 + pw; g_app.crop_y1 = y0 + ph;
+    g_app.crop_aspect_ratio = (double)pw / (double)ph;
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void crop_open_rect_dialog(HWND hwnd)
+{
+    int cx = g_app.crop_x0 < g_app.crop_x1 ? g_app.crop_x0 : g_app.crop_x1;
+    int cy = g_app.crop_y0 < g_app.crop_y1 ? g_app.crop_y0 : g_app.crop_y1;
+    int cw_i = abs(g_app.crop_x1 - g_app.crop_x0);
+    int ch_i = abs(g_app.crop_y1 - g_app.crop_y0);
+    if (img_edit_crop_rect_dialog(hwnd, g_app.loaded.w, g_app.loaded.h, &cx, &cy, &cw_i, &ch_i)) {
+        g_app.crop_x0 = cx; g_app.crop_y0 = cy;
+        g_app.crop_x1 = cx + cw_i; g_app.crop_y1 = cy + ch_i;
+        if (ch_i > 0) g_app.crop_aspect_ratio = (double)cw_i / (double)ch_i;
+        InvalidateRect(hwnd, NULL, FALSE);
+    }
+}
+
+static void crop_show_preset_menu(HWND hwnd, int sx, int sy)
+{
+    HMENU hm = CreatePopupMenu();
+    AppendMenuW(hm, MF_STRING, IDM_CROP_AR_1_1,       L"\u6BD4\u7387 1:1 (\u6B63\u65B9\u5F62)");
+    AppendMenuW(hm, MF_STRING, IDM_CROP_AR_3_2,       L"\u6BD4\u7387 3:2 (\u5199\u771F)");
+    AppendMenuW(hm, MF_STRING, IDM_CROP_AR_4_3,       L"\u6BD4\u7387 4:3");
+    AppendMenuW(hm, MF_STRING, IDM_CROP_AR_16_9,      L"\u6BD4\u7387 16:9 (\u30EF\u30A4\u30C9)");
+    AppendMenuW(hm, MF_STRING, IDM_CROP_AR_2_3,       L"\u6BD4\u7387 2:3 (\u7E26\u5199\u771F)");
+    AppendMenuW(hm, MF_STRING, IDM_CROP_AR_9_16,      L"\u6BD4\u7387 9:16 (\u7E26\u30EF\u30A4\u30C9)");
+    AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(hm, MF_STRING, IDM_CROP_SZ_640x400,   L"\u30B5\u30A4\u30BA 640 x 400 (PC-98 / X68k)");
+    AppendMenuW(hm, MF_STRING, IDM_CROP_SZ_640x480,   L"\u30B5\u30A4\u30BA 640 x 480 (VGA)");
+    AppendMenuW(hm, MF_STRING, IDM_CROP_SZ_800x600,   L"\u30B5\u30A4\u30BA 800 x 600 (SVGA)");
+    AppendMenuW(hm, MF_STRING, IDM_CROP_SZ_1280x720,  L"\u30B5\u30A4\u30BA 1280 x 720 (HD)");
+    AppendMenuW(hm, MF_STRING, IDM_CROP_SZ_1920x1080, L"\u30B5\u30A4\u30BA 1920 x 1080 (FullHD)");
+    TrackPopupMenu(hm, TPM_LEFTALIGN | TPM_TOPALIGN, sx, sy, 0, hwnd, NULL);
+    DestroyMenu(hm);
 }
 
 static void edit_commit_crop(void)
 {
     int x0 = g_app.crop_x0, y0 = g_app.crop_y0;
     int x1 = g_app.crop_x1, y1 = g_app.crop_y1;
+    int ok;
     if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
     if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
     if (x1 - x0 < 2 || y1 - y0 < 2) return;
 
     edit_push_undo();
-    if (img_edit_crop(&g_app.loaded, x0, y0, x1, y1)) {
+    if (fabs(g_app.crop_angle_deg) >= 0.05) {
+        ok = img_edit_crop_rotated(&g_app.loaded,
+            ((double)x0 + (double)x1) * 0.5,
+            ((double)y0 + (double)y1) * 0.5,
+            x1 - x0, y1 - y0, g_app.crop_angle_deg);
+    } else {
+        ok = img_edit_crop(&g_app.loaded, x0, y0, x1, y1);
+    }
+    if (ok) {
         wchar_t msg[128];
         g_app.edit_tool = EDIT_TOOL_NONE;
         g_app.crop_drag_mode = 0;
+        g_app.crop_angle_deg = 0.0;
         _snwprintf(msg, 127, L"\u5207\u308A\u629C\u304D: %dx%d (Ctrl+Z\u3067\u623B\u3059)", g_app.loaded.w, g_app.loaded.h);
         msg[127] = L'\0';
         edit_finish(msg, 1);
@@ -2234,24 +2781,60 @@ static void rotate_current_image(int cw90)
     InvalidateRect(g_app.hwnd, NULL, FALSE);
 }
 
+static void fit_window_to_scaled_size(HWND hwnd, int img_w, int img_h, int clamp_work_pct);
+
 static void zoom_at_point(int mx, int my, double factor)
 {
     RECT rc;
-    int cw, ch;
+    int cw, ch, eff_w, eff_h, tree_ox;
     double old_z, new_z, rel_x, rel_y;
 
     if (!g_app.has_image) return;
     GetClientRect(g_app.hwnd, &rc);
     cw = rc.right - rc.left;
     ch = rc.bottom - rc.top;
+    tree_ox = g_app.tree_visible ? g_app.tree_width : 0;
+    eff_w = (cw - tree_ox > 64) ? (cw - tree_ox) : cw;
+    {
+        int top_oy = view_top_offset();
+        eff_h = (ch - top_oy > 64) ? (ch - top_oy) : ch;
+    }
 
-    old_z = g_app.fit_mode ? calc_fit_zoom(cw, ch, g_app.loaded.w, g_app.loaded.h) : g_app.zoom;
+    old_z = g_app.fit_mode ? calc_fit_zoom(eff_w, eff_h, g_app.loaded.w, g_app.loaded.h) : g_app.zoom;
     new_z = old_z * factor;
-    if (new_z < 0.1) new_z = 0.1;
+    if (new_z < 0.08) new_z = 0.08;
     if (new_z > 32.0) new_z = 32.0;
 
-    rel_x = (double)mx - ((double)cw * 0.5 + g_app.pan_x);
-    rel_y = (double)my - ((double)ch * 0.5 + g_app.pan_y);
+    /* In Susie/ViX fit-window mode, shrink/grow the window to hug the scaled image */
+    if (is_fitwin_image_only()) {
+        HMONITOR hMon = MonitorFromWindow(g_app.hwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFO mi;
+        RECT test_wr;
+        int work_w, work_h, target_w, target_h, ww, wh;
+        int top_oy = view_top_offset();
+        memset(&mi, 0, sizeof(mi));
+        mi.cbSize = sizeof(mi);
+        if (!GetMonitorInfoW(hMon, &mi)) mi.rcWork = g_app.mon_rect;
+        work_w = mi.rcWork.right - mi.rcWork.left;
+        work_h = mi.rcWork.bottom - mi.rcWork.top;
+
+        target_w = (int)((double)g_app.loaded.w * new_z + 0.5);
+        target_h = (int)((double)g_app.loaded.h * new_z + 0.5);
+        SetRect(&test_wr, 0, 0, target_w + tree_ox, target_h + top_oy);
+        AdjustWindowRectEx(&test_wr, (DWORD)GetWindowLongPtrW(g_app.hwnd, GWL_STYLE), FALSE,
+                           (DWORD)GetWindowLongPtrW(g_app.hwnd, GWL_EXSTYLE));
+        ww = test_wr.right - test_wr.left;
+        wh = test_wr.bottom - test_wr.top;
+
+        if (ww <= work_w && wh <= work_h && target_w >= 120 && target_h >= 90) {
+            fit_window_to_scaled_size(g_app.hwnd, target_w, target_h, 100);
+            InvalidateRect(g_app.hwnd, NULL, FALSE);
+            return;
+        }
+    }
+
+    rel_x = (double)mx - ((double)tree_ox + (double)eff_w * 0.5 + g_app.pan_x);
+    rel_y = (double)my - ((double)view_top_offset() + (double)eff_h * 0.5 + g_app.pan_y);
 
     g_app.fit_mode = 0;
     g_app.zoom = new_z;
@@ -2335,6 +2918,215 @@ static void toggle_fit_100(void)
     InvalidateRect(g_app.hwnd, NULL, FALSE);
 }
 
+static LRESULT CALLBACK dim_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg) {
+    case WM_MOUSEACTIVATE:
+        return MA_NOACTIVATE;
+    case WM_LBUTTONDOWN:
+    case WM_RBUTTONDOWN:
+    case WM_MBUTTONDOWN:
+        if (g_app.hwnd && IsWindow(g_app.hwnd)) {
+            SetForegroundWindow(g_app.hwnd);
+            return SendMessageW(g_app.hwnd, msg, wParam, lParam);
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONUP:
+    case WM_LBUTTONDBLCLK:
+    case WM_RBUTTONUP:
+    case WM_MOUSEWHEEL:
+    case WM_XBUTTONDOWN:
+    case WM_DROPFILES:
+    case 0x0119: /* WM_GESTURE */
+        if (g_app.hwnd && IsWindow(g_app.hwnd))
+            return SendMessageW(g_app.hwnd, msg, wParam, lParam);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void sync_dim_window_zorder(HWND hwnd)
+{
+    if (!g_app.alpha_layer_active || !g_app.hwnd_dim || !IsWindow(g_app.hwnd_dim))
+        return;
+    if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+        ShowWindow(g_app.hwnd_dim, SW_HIDE);
+        return;
+    }
+    SetWindowPos(g_app.hwnd_dim, hwnd,
+        g_app.mon_rect.left, g_app.mon_rect.top,
+        g_app.mon_rect.right - g_app.mon_rect.left,
+        g_app.mon_rect.bottom - g_app.mon_rect.top,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW);
+}
+
+static void init_touch_gestures_for_hwnd(HWND hwnd);
+
+static void apply_backdrop_window_state(HWND hwnd)
+{
+    int want_alpha = (g_app.backdrop_mode == BACKDROP_ALPHA && !g_app.windowed_mode);
+    LONG_PTR ex;
+
+    if (!hwnd || !IsWindow(hwnd))
+        return;
+
+    if (want_alpha) {
+        if (!g_app.hwnd_dim || !IsWindow(g_app.hwnd_dim)) {
+            g_app.hwnd_dim = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                L"PicathunderDimClass", L"",
+                WS_POPUP,
+                g_app.mon_rect.left, g_app.mon_rect.top,
+                g_app.mon_rect.right - g_app.mon_rect.left,
+                g_app.mon_rect.bottom - g_app.mon_rect.top,
+                NULL, NULL, GetModuleHandleW(NULL), NULL);
+            if (g_app.hwnd_dim) {
+                DragAcceptFiles(g_app.hwnd_dim, TRUE);
+                init_touch_gestures_for_hwnd(g_app.hwnd_dim);
+            }
+        }
+
+        ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        if (!(ex & WS_EX_LAYERED))
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+
+        if (g_app.hwnd_dim &&
+            SetLayeredWindowAttributes(g_app.hwnd_dim, 0, (BYTE)g_app.backdrop_alpha, LWA_ALPHA) &&
+            SetLayeredWindowAttributes(hwnd, BACKDROP_COLORKEY, 0, LWA_COLORKEY)) {
+            g_app.alpha_layer_active = 1;
+            sync_dim_window_zorder(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return;
+        }
+
+        /* Fallback if layered windows are unsupported */
+        want_alpha = 0;
+    }
+
+    g_app.alpha_layer_active = 0;
+    ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (ex & WS_EX_LAYERED)
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    if (g_app.hwnd_dim && IsWindow(g_app.hwnd_dim))
+        ShowWindow(g_app.hwnd_dim, SW_HIDE);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void cycle_backdrop_mode(HWND hwnd)
+{
+    if (g_app.backdrop_mode == BACKDROP_ALPHA)
+        g_app.backdrop_mode = BACKDROP_CAPTURE;
+    else if (g_app.backdrop_mode == BACKDROP_CAPTURE)
+        g_app.backdrop_mode = BACKDROP_OPAQUE;
+    else
+        g_app.backdrop_mode = BACKDROP_ALPHA;
+
+    save_settings();
+    apply_backdrop_window_state(hwnd);
+    if (g_app.backdrop_mode == BACKDROP_ALPHA)
+        show_toast(L"\u80CC\u666F: \u534A\u900F\u660E (Picasa\u98A8)");
+    else if (g_app.backdrop_mode == BACKDROP_CAPTURE)
+        show_toast(L"\u80CC\u666F: \u900F\u904E\u98A8 (\u30AD\u30E3\u30D7\u30C1\u30E3)");
+    else
+        show_toast(L"\u80CC\u666F: \u4E0D\u900F\u660E (\u9ED2)");
+    wake_hud();
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void fit_window_to_scaled_size(HWND hwnd, int img_w, int img_h, int clamp_work_pct)
+{
+    HMONITOR hMon;
+    MONITORINFO mi;
+    RECT wr, cur_wr, frame_r;
+    int work_w, work_h, frame_w, frame_h, max_cw, max_ch;
+    int cw, ch, ww, wh, nx, ny;
+    int tree_ox;
+
+    if (!hwnd || !IsWindow(hwnd) || !g_app.windowed_mode || !g_app.fit_window_to_image)
+        return;
+    if (img_w <= 0 || img_h <= 0)
+        return;
+
+    hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (!GetMonitorInfoW(hMon, &mi)) {
+        mi.rcWork = g_app.mon_rect;
+    }
+
+    work_w = mi.rcWork.right - mi.rcWork.left;
+    work_h = mi.rcWork.bottom - mi.rcWork.top;
+    if (work_w < 320) work_w = 800;
+    if (work_h < 240) work_h = 600;
+
+    SetRect(&frame_r, 0, 0, 0, 0);
+    AdjustWindowRectEx(&frame_r, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE,
+                       (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    frame_w = frame_r.right - frame_r.left;
+    frame_h = frame_r.bottom - frame_r.top;
+
+    tree_ox = g_app.tree_visible ? g_app.tree_width : 0;
+    {
+        int top_oy = view_top_offset();
+        max_cw = (int)((double)work_w * ((double)clamp_work_pct / 100.0)) - frame_w - tree_ox;
+        max_ch = (int)((double)work_h * ((double)clamp_work_pct / 100.0)) - frame_h - top_oy;
+        if (max_cw < 160) max_cw = 160;
+        if (max_ch < 120) max_ch = 120;
+
+        if (img_w <= max_cw && img_h <= max_ch) {
+            cw = img_w;
+            ch = img_h;
+        } else {
+            double sx = (double)max_cw / (double)img_w;
+            double sy = (double)max_ch / (double)img_h;
+            double sc = (sx < sy) ? sx : sy;
+            cw = (int)((double)img_w * sc + 0.5);
+            ch = (int)((double)img_h * sc + 0.5);
+        }
+        if (cw < 120) cw = 120;
+        if (ch < 90)  ch = 90;
+
+        SetRect(&wr, 0, 0, cw + tree_ox, ch + top_oy);
+    }
+    AdjustWindowRectEx(&wr, (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE), FALSE,
+                       (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+    ww = wr.right - wr.left;
+    wh = wr.bottom - wr.top;
+    if (ww > work_w) ww = work_w;
+    if (wh > work_h) wh = work_h;
+
+    if (GetWindowRect(hwnd, &cur_wr)) {
+        nx = cur_wr.left;
+        ny = cur_wr.top;
+    } else {
+        nx = mi.rcWork.left + (work_w - ww) / 2;
+        ny = mi.rcWork.top  + (work_h - wh) / 2;
+    }
+    if (nx + ww > mi.rcWork.right)  nx = mi.rcWork.right - ww;
+    if (ny + wh > mi.rcWork.bottom) ny = mi.rcWork.bottom - wh;
+    if (nx < mi.rcWork.left) nx = mi.rcWork.left;
+    if (ny < mi.rcWork.top)  ny = mi.rcWork.top;
+
+    SetWindowPos(hwnd, g_app.always_on_top ? HWND_TOPMOST : NULL,
+                 nx, ny, ww, wh,
+                 (g_app.always_on_top ? 0 : SWP_NOZORDER) | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    g_app.fit_mode = 1;
+    g_app.pan_x = 0.0;
+    g_app.pan_y = 0.0;
+}
+
+static void fit_window_to_current_image(HWND hwnd)
+{
+    if (!hwnd || !IsWindow(hwnd) || !g_app.windowed_mode || !g_app.fit_window_to_image)
+        return;
+    if (!g_app.has_image || g_app.loaded.w <= 0 || g_app.loaded.h <= 0)
+        return;
+    if (g_app.gal_active || g_app.tour_active || g_app.multi_count > 0 || g_app.edit_cmp_active)
+        return;
+    fit_window_to_scaled_size(hwnd, g_app.loaded.w, g_app.loaded.h, 78);
+}
+
 static void apply_window_mode(HWND hwnd)
 {
     if (g_app.windowed_mode) {
@@ -2342,6 +3134,8 @@ static void apply_window_mode(HWND hwnd)
         SetWindowPos(hwnd, HWND_NOTOPMOST,
             g_app.mon_rect.left + 80, g_app.mon_rect.top + 60,
             1024, 720, SWP_FRAMECHANGED);
+        if (g_app.fit_window_to_image)
+            fit_window_to_current_image(hwnd);
     } else {
         SetWindowLongPtrW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
         SetWindowPos(hwnd, HWND_TOP,
@@ -2350,6 +3144,7 @@ static void apply_window_mode(HWND hwnd)
             g_app.mon_rect.bottom - g_app.mon_rect.top,
             SWP_FRAMECHANGED);
     }
+    apply_backdrop_window_state(hwnd);
     reset_view_transform();
     InvalidateRect(hwnd, NULL, FALSE);
 }
@@ -2683,10 +3478,10 @@ static void fill_alpha_rect(HDC hdc, const RECT *r, COLORREF rgb, BYTE alpha)
 static const wchar_t *sort_label_w(void)
 {
     static wchar_t buf[32];
-    const wchar_t *name = L"\u540D\u524D"; /* 名前 */
-    if (g_app.sort_mode == SORT_DATE) name = L"\u65E5\u4ED8"; /* 日付 */
-    else if (g_app.sort_mode == SORT_SIZE) name = L"\u30B5\u30A4\u30BA"; /* サイズ */
-    else if (g_app.sort_mode == SORT_RANDOM) name = L"\u30E9\u30F3\u30C0\u30E0"; /* ランダム */
+    const wchar_t *name = L_(L"\u540D\u524D", L"Name"); /* 名前 */
+    if (g_app.sort_mode == SORT_DATE) name = L_(L"\u65E5\u4ED8", L"Date"); /* 日付 */
+    else if (g_app.sort_mode == SORT_SIZE) name = L_(L"\u30B5\u30A4\u30BA", L"Size"); /* サイズ */
+    else if (g_app.sort_mode == SORT_RANDOM) name = L_(L"\u30E9\u30F3\u30C0\u30E0", L"Random"); /* ランダム */
     _snwprintf(buf, 31, L"%ls%ls", name, g_app.sort_desc ? L"\u2193" : L"\u2191");
     buf[31] = L'\0';
     return buf;
@@ -2701,6 +3496,10 @@ static void draw_filmstrip(HDC hdc, int cw, int bar_top)
     int base_bottom = bar_top - 4;
     double now = now_ms();
     int off, count = 0;
+    const wchar_t *miss_jobs[52];
+    int miss_cnt = 0;
+    static int s_last_pf_idx = -999;
+    static double s_last_pf_ms = 0.0;
     int hover_dir_idx = (g_app.strip_hover_slot >= 0 && g_app.strip_hover_slot < g_app.strip_count)
         ? g_app.strip_dir_indices[g_app.strip_hover_slot] : -1;
 
@@ -2729,132 +3528,202 @@ static void draw_filmstrip(HDC hdc, int cw, int bar_top)
             cw,
             base_bottom + 4);
 
-        for (d = 0; d < n_ord; d++) {
-            int dir_idx;
-            int dist;
-            double elapsed, delay_ms, dur_ms, t, ease;
-            int w, h, cx, x, y, draw_h;
-            RECT r;
-            LoadedImage th;
-            int is_cur, is_hov;
+        /* Picasa-style symmetric center-outward smooth slide-up (no vertical squashing, clipped cleanly at bottom) */
+        {
+            int clip_saved = SaveDC(hdc);
+            IntersectClipRect(hdc, 0, 0, cw, base_bottom + 3);
 
-            off = order[d];
-            dir_idx = g_app.dir_index + off;
-            if (dir_idx < 0 || dir_idx >= g_app.dir_count)
-                continue;
+            for (d = 0; d < n_ord; d++) {
+                int dir_idx;
+                int dist;
+                double elapsed, delay_ms, dur_ms, t, ease;
+                int w, h, cx, x, y, slide_px;
+                RECT r;
+                LoadedImage th;
+                int is_cur, is_hov;
 
-            dist = (off < 0) ? -off : off;
-            elapsed = now - g_app.strip_anim_start_ms;
-            delay_ms = (double)dist * 32.0;
-            dur_ms = 130.0;
-            t = (elapsed - delay_ms) / dur_ms;
-            if (t <= 0.0)
-                continue;
-            if (t > 1.0)
-                t = 1.0;
+                off = order[d];
+                dir_idx = g_app.dir_index + off;
+                if (dir_idx < 0 || dir_idx >= g_app.dir_count)
+                    continue;
 
-            /* Snappy card flip-up (ease-out back: pops slightly past 1.0 then settles) */
-            {
-                const double c1 = 1.70158;
-                const double c3 = c1 + 1.0;
-                double u = t - 1.0;
-                ease = 1.0 + c3 * u * u * u + c1 * u * u;
-            }
+                dist = (off < 0) ? -off : off;
+                elapsed = now - g_app.strip_anim_start_ms;
+                delay_ms = (double)dist * 48.0;
+                dur_ms = 140.0;
+                t = (elapsed - delay_ms) / dur_ms;
+                if (t <= 0.0)
+                    continue;
+                if (t > 1.0)
+                    t = 1.0;
 
-            is_cur = (off == 0);
-            w = is_cur ? cur_w : thumb_w;
-            h = is_cur ? cur_h : thumb_h;
+                /* Smooth ease-out cubic (silky deceleration, no cartoon bounce) */
+                {
+                    double u = 1.0 - t;
+                    ease = 1.0 - u * u * u;
+                }
 
-            {
-                int vis_off = g_app.manga_rtl ? -off : off;
-                if (vis_off == 0) {
-                    cx = center_x;
-                } else if (vis_off > 0) {
-                    cx = center_x + cur_w / 2 + gap + (vis_off - 1) * (thumb_w + gap) + thumb_w / 2;
+                is_cur = (off == 0);
+                is_hov = (hover_dir_idx >= 0 && hover_dir_idx == dir_idx);
+                w = is_cur ? cur_w : (is_hov ? (thumb_w + 8) : thumb_w);
+                h = is_cur ? cur_h : (is_hov ? (thumb_h + 6) : thumb_h);
+
+                {
+                    int vis_off = g_app.manga_rtl ? -off : off;
+                    if (vis_off == 0) {
+                        cx = center_x;
+                    } else if (vis_off > 0) {
+                        cx = center_x + cur_w / 2 + gap + (vis_off - 1) * (thumb_w + gap) + thumb_w / 2;
+                    } else {
+                        cx = center_x - cur_w / 2 - gap + (vis_off + 1) * (thumb_w + gap) - thumb_w / 2;
+                    }
+                }
+
+                if (cx + w / 2 < 0 || cx - w / 2 > cw)
+                    continue;
+
+                /* Keep full aspect-correct card height and slide cleanly up from below base_bottom */
+                slide_px = (int)((1.0 - ease) * (double)(h + 14) + 0.5);
+                x = cx - w / 2;
+                y = base_bottom - h + slide_px;
+                if (is_hov && !is_cur)
+                    y -= 4;
+
+                SetRect(&r, x, y, x + w, y + h);
+
+                if (count < MAX_STRIP_ITEMS) {
+                    g_app.strip_rects[count] = r;
+                    g_app.strip_dir_indices[count] = dir_idx;
+                    count++;
+                }
+
+                /* Subtle drop shadow beneath each thumbnail card */
+                {
+                    RECT sh;
+                    SetRect(&sh, r.left + 3, r.top + 4, r.right + 4, r.bottom + 3);
+                    fill_alpha_rect(hdc, &sh, RGB(0, 0, 0), (BYTE)(110.0 * ease));
+                }
+
+                if (img_cache_get_thumb(g_app.dir_entries[dir_idx].path, &th) && th.bgr && th.w > 0 && th.h > 0) {
+                    /* Center-crop (object-fit: cover) with true undistorted height */
+                    int src_x = 0, src_y = 0, src_w = th.w, src_h = th.h;
+                    double tile_aspect = (double)w / (double)h;
+                    double img_aspect = (double)th.w / (double)th.h;
+                    const uint8_t *row_ptr;
+                    BITMAPINFO bmi;
+
+                    if (img_aspect > tile_aspect) {
+                        src_w = (int)((double)th.h * tile_aspect + 0.5);
+                        if (src_w < 1) src_w = 1;
+                        if (src_w > th.w) src_w = th.w;
+                        src_x = (th.w - src_w) / 2;
+                    } else {
+                        src_h = (int)((double)th.w / tile_aspect + 0.5);
+                        if (src_h < 1) src_h = 1;
+                        if (src_h > th.h) src_h = th.h;
+                        src_y = (th.h - src_h) / 2;
+                    }
+
+                    row_ptr = th.bgr + (size_t)src_y * (size_t)th.stride;
+                    memset(&bmi, 0, sizeof(bmi));
+                    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                    bmi.bmiHeader.biWidth = th.w;
+                    bmi.bmiHeader.biHeight = -src_h; /* top-down */
+                    bmi.bmiHeader.biPlanes = 1;
+                    bmi.bmiHeader.biBitCount = 24;
+                    bmi.bmiHeader.biCompression = BI_RGB;
+
+                    SetStretchBltMode(hdc, HALFTONE);
+                    SetBrushOrgEx(hdc, 0, 0, NULL);
+                    StretchDIBits(
+                        hdc,
+                        x, y, w, h,
+                        src_x, 0, src_w, src_h,
+                        row_ptr, &bmi, DIB_RGB_COLORS, SRCCOPY);
+                    img_loader_free(&th);
+
+                    /* Subtle edge-distance dim + smooth fade-in veil like Picasa */
+                    {
+                        double edge_dim = (is_cur || is_hov) ? 0.0 : ((double)dist / (double)(half + 2)) * 90.0;
+                        double fade_dim = (1.0 - ease) * 140.0;
+                        int dim_a = (int)(edge_dim + fade_dim);
+                        if (dim_a > 190) dim_a = 190;
+                        if (dim_a > 6)
+                            fill_alpha_rect(hdc, &r, RGB(10, 12, 16), (BYTE)dim_a);
+                    }
                 } else {
-                    cx = center_x - cur_w / 2 - gap + (vis_off + 1) * (thumb_w + gap) - thumb_w / 2;
+                    img_loader_free(&th);
+                    if (miss_cnt < 52)
+                        miss_jobs[miss_cnt++] = g_app.dir_entries[dir_idx].path;
+                    fill_alpha_rect(hdc, &r, RGB(34, 38, 46), (BYTE)(200.0 * ease));
+                }
+
+                /* Picasa-style crisp white/silver frame */
+                {
+                    COLORREF bcol = is_cur ? RGB(255, 255, 255)
+                                  : (is_hov ? RGB(175, 220, 255) : RGB(115, 122, 138));
+                    HPEN pen = CreatePen(PS_SOLID, (is_cur || is_hov) ? 2 : 1, bcol);
+                    HGDIOBJ old_p = SelectObject(hdc, pen);
+                    HGDIOBJ old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                    Rectangle(hdc, r.left, r.top, r.right, r.bottom);
+                    SelectObject(hdc, old_p);
+                    SelectObject(hdc, old_b);
+                    DeleteObject(pen);
                 }
             }
 
-            if (cx + w / 2 < 0 || cx - w / 2 > cw)
-                continue;
-
-            draw_h = (int)((double)h * (0.08 + 0.92 * ease) + 0.5);
-            if (draw_h < 3) draw_h = 3;
-            x = cx - w / 2;
-            y = base_bottom - draw_h + (int)((1.0 - (t > 1.0 ? 1.0 : t)) * 24.0 + 0.5);
-
-            is_hov = (hover_dir_idx >= 0 && hover_dir_idx == dir_idx);
-            if (is_hov)
-                y -= 5;
-
-            SetRect(&r, x, y, x + w, y + draw_h);
-
-            if (count < MAX_STRIP_ITEMS) {
-                g_app.strip_rects[count] = r;
-                g_app.strip_dir_indices[count] = dir_idx;
-                count++;
-            }
-
-            if (img_cache_get_thumb(g_app.dir_entries[dir_idx].path, &th)) {
-                /* Center-crop (object-fit: cover) to fill the tile edge-to-edge with zero margins */
-                int src_x = 0, src_y = 0, src_w = th.w, src_h = th.h;
-                double tile_aspect = (double)w / (double)draw_h;
-                double img_aspect = (double)th.w / (double)th.h;
-                BITMAPINFO bmi;
-
-                if (img_aspect > tile_aspect) {
-                    /* Image is wider than tile: crop left/right */
-                    src_w = (int)((double)th.h * tile_aspect + 0.5);
-                    if (src_w < 1) src_w = 1;
-                    if (src_w > th.w) src_w = th.w;
-                    src_x = (th.w - src_w) / 2;
-                } else {
-                    /* Image is taller than tile: crop top/bottom */
-                    src_h = (int)((double)th.w / tile_aspect + 0.5);
-                    if (src_h < 1) src_h = 1;
-                    if (src_h > th.h) src_h = th.h;
-                    src_y = (th.h - src_h) / 2;
-                }
-
-                memset(&bmi, 0, sizeof(bmi));
-                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                bmi.bmiHeader.biWidth = th.w;
-                bmi.bmiHeader.biHeight = -th.h; /* top-down */
-                bmi.bmiHeader.biPlanes = 1;
-                bmi.bmiHeader.biBitCount = 24;
-                bmi.bmiHeader.biCompression = BI_RGB;
-
-                SetStretchBltMode(hdc, HALFTONE);
-                SetBrushOrgEx(hdc, 0, 0, NULL);
-                /* StretchDIBits source Y is from bottom of DIB even for top-down?
-                 * For top-down DIB, ySrc is measured from top in Windows GDI when biHeight < 0,
-                 * but Wine/GDI safest approach is passing bottom-up Y = th.h - src_y - src_h */
-                StretchDIBits(
-                    hdc,
-                    x, y, w, draw_h,
-                    src_x, th.h - src_y - src_h, src_w, src_h,
-                    th.bgr, &bmi, DIB_RGB_COLORS, SRCCOPY);
-                img_loader_free(&th);
-            } else {
-                fill_alpha_rect(hdc, &r, RGB(34, 38, 46), (BYTE)(210.0 * ease));
-            }
-
-            /* Crisp tile border (highlight active & hovered, seamless otherwise) */
-            if (is_cur || is_hov) {
-                COLORREF bcol = is_cur ? RGB(255, 255, 255) : RGB(110, 190, 255);
-                HPEN pen = CreatePen(PS_SOLID, 2, bcol);
-                HGDIOBJ old_p = SelectObject(hdc, pen);
-                HGDIOBJ old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-                Rectangle(hdc, r.left, r.top, r.right, r.bottom);
-                SelectObject(hdc, old_p);
-                SelectObject(hdc, old_b);
-                DeleteObject(pen);
-            }
+            RestoreDC(hdc, clip_saved);
         }
     }
 
+    if (miss_cnt > 0 && (s_last_pf_idx != g_app.dir_index || (now - s_last_pf_ms) > 450.0)) {
+        s_last_pf_idx = g_app.dir_index;
+        s_last_pf_ms = now;
+        img_cache_set_thumb_prefetch(miss_jobs, miss_cnt);
+    }
+
     g_app.strip_count = count;
+}
+
+static void ensure_histogram_computed(void)
+{
+    const uint8_t *bgr = g_app.loaded.bgr;
+    int w = g_app.loaded.w;
+    int h = g_app.loaded.h;
+    int stride = g_app.loaded.stride;
+    int step, y, x;
+
+    if (!bgr || w <= 0 || h <= 0) {
+        g_app.hist_valid = 0;
+        return;
+    }
+    if (g_app.hist_valid && g_app.hist_src_ptr == bgr &&
+        g_app.hist_src_w == w && g_app.hist_src_h == h)
+        return;
+
+    memset(g_app.hist_r, 0, sizeof(g_app.hist_r));
+    memset(g_app.hist_g, 0, sizeof(g_app.hist_g));
+    memset(g_app.hist_b, 0, sizeof(g_app.hist_b));
+    memset(g_app.hist_l, 0, sizeof(g_app.hist_l));
+
+    step = (w * h > 1500000) ? 4 : ((w * h > 400000) ? 2 : 1);
+    for (y = 0; y < h; y += step) {
+        const uint8_t *row = bgr + (size_t)y * (size_t)stride;
+        for (x = 0; x < w; x += step) {
+            uint8_t b = row[x * 3 + 0];
+            uint8_t g = row[x * 3 + 1];
+            uint8_t r = row[x * 3 + 2];
+            uint8_t l = (uint8_t)((r * 77u + g * 150u + b * 29u) >> 8);
+            g_app.hist_b[b]++;
+            g_app.hist_g[g]++;
+            g_app.hist_r[r]++;
+            g_app.hist_l[l]++;
+        }
+    }
+    g_app.hist_src_ptr = bgr;
+    g_app.hist_src_w = w;
+    g_app.hist_src_h = h;
+    g_app.hist_valid = 1;
 }
 
 static void draw_info_overlay(HDC hdc, int cw, int ch)
@@ -2864,11 +3733,15 @@ static void draw_info_overlay(HDC hdc, int cw, int ch)
     int max_w = 0, i;
     int line_h = 18;
     int pad_x = 12, pad_y = 9;
+    int hist_h = 68;
+    int card_x = (g_app.tree_visible ? g_app.tree_width : 0) + 14;
     RECT card;
     double cur_z;
 
     if (!g_app.info_overlay || !g_app.has_image)
         return;
+
+    ensure_histogram_computed();
 
     cur_z = g_app.fit_mode
         ? calc_fit_zoom(cw, ch, g_app.loaded.w, g_app.loaded.h)
@@ -2924,11 +3797,12 @@ static void draw_info_overlay(HDC hdc, int cw, int ch)
         GetTextExtentPoint32W(hdc, lines[i], (int)wcslen(lines[i]), &sz);
         if (sz.cx > max_w) max_w = sz.cx;
     }
-    if (max_w > cw - 40) max_w = cw - 40;
-    if (max_w < 160) max_w = 160;
+    if (max_w > cw - card_x - 24) max_w = cw - card_x - 24;
+    if (max_w < 256) max_w = 256;
 
-    SetRect(&card, 14, 30, 14 + max_w + pad_x * 2, 30 + nlines * line_h + pad_y * 2);
-    fill_alpha_rect(hdc, &card, RGB(14, 16, 22), 205);
+    SetRect(&card, card_x, 30, card_x + max_w + pad_x * 2,
+            30 + nlines * line_h + pad_y * 2 + (g_app.hist_valid ? (hist_h + 10) : 0));
+    fill_alpha_rect(hdc, &card, RGB(14, 16, 22), 210);
 
     {
         HPEN pen = CreatePen(PS_SOLID, 1, RGB(70, 76, 92));
@@ -2947,6 +3821,59 @@ static void draw_info_overlay(HDC hdc, int cw, int ch)
                 card.right - pad_x, card.top + pad_y + (i + 1) * line_h);
         SetTextColor(hdc, (i == 0) ? RGB(255, 255, 255) : RGB(210, 218, 232));
         DrawTextW(hdc, lines[i], -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+
+    /* RGB + Luminance histogram */
+    if (g_app.hist_valid) {
+        RECT hr;
+        uint32_t max_v = 1;
+        int bx, k;
+        SetRect(&hr, card.left + pad_x, card.top + pad_y + nlines * line_h + 6,
+                card.left + pad_x + 256, card.top + pad_y + nlines * line_h + 6 + hist_h);
+        if (hr.right > card.right - pad_x) hr.right = card.right - pad_x;
+        fill_alpha_rect(hdc, &hr, RGB(8, 10, 14), 230);
+
+        for (k = 2; k < 254; k++) {
+            if (g_app.hist_r[k] > max_v) max_v = g_app.hist_r[k];
+            if (g_app.hist_g[k] > max_v) max_v = g_app.hist_g[k];
+            if (g_app.hist_b[k] > max_v) max_v = g_app.hist_b[k];
+            if (g_app.hist_l[k] > max_v) max_v = g_app.hist_l[k];
+        }
+        {
+            HPEN pr = CreatePen(PS_SOLID, 1, RGB(215, 65, 65));
+            HPEN pg = CreatePen(PS_SOLID, 1, RGB(65, 200, 95));
+            HPEN pb = CreatePen(PS_SOLID, 1, RGB(75, 135, 235));
+            HPEN pl = CreatePen(PS_SOLID, 1, RGB(220, 225, 235));
+            HGDIOBJ op = SelectObject(hdc, pl);
+            int hw = hr.right - hr.left;
+            for (bx = 0; bx < hw; bx++) {
+                int bin = (bx * 255) / (hw > 1 ? (hw - 1) : 1);
+                int x = hr.left + bx;
+                int bh_l = (int)((uint64_t)g_app.hist_l[bin] * (uint64_t)(hist_h - 4) / max_v);
+                int bh_r = (int)((uint64_t)g_app.hist_r[bin] * (uint64_t)(hist_h - 4) / max_v);
+                int bh_g = (int)((uint64_t)g_app.hist_g[bin] * (uint64_t)(hist_h - 4) / max_v);
+                int bh_b = (int)((uint64_t)g_app.hist_b[bin] * (uint64_t)(hist_h - 4) / max_v);
+                if (bh_l > hist_h - 4) bh_l = hist_h - 4;
+                if (bh_r > hist_h - 4) bh_r = hist_h - 4;
+                if (bh_g > hist_h - 4) bh_g = hist_h - 4;
+                if (bh_b > hist_h - 4) bh_b = hist_h - 4;
+                if (bh_l > 0) { SelectObject(hdc, pl); MoveToEx(hdc, x, hr.bottom - 1, NULL); LineTo(hdc, x, hr.bottom - 1 - bh_l); }
+                if (bh_r > 0) { SelectObject(hdc, pr); MoveToEx(hdc, x, hr.bottom - 1 - bh_r, NULL); LineTo(hdc, x, hr.bottom - 1 - bh_r - 2); }
+                if (bh_g > 0) { SelectObject(hdc, pg); MoveToEx(hdc, x, hr.bottom - 1 - bh_g, NULL); LineTo(hdc, x, hr.bottom - 1 - bh_g - 2); }
+                if (bh_b > 0) { SelectObject(hdc, pb); MoveToEx(hdc, x, hr.bottom - 1 - bh_b, NULL); LineTo(hdc, x, hr.bottom - 1 - bh_b - 2); }
+            }
+            SelectObject(hdc, op);
+            DeleteObject(pr); DeleteObject(pg); DeleteObject(pb); DeleteObject(pl);
+        }
+        {
+            HPEN pen = CreatePen(PS_SOLID, 1, RGB(58, 66, 82));
+            HGDIOBJ op = SelectObject(hdc, pen);
+            HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, hr.left, hr.top, hr.right, hr.bottom);
+            SelectObject(hdc, op);
+            SelectObject(hdc, ob);
+            DeleteObject(pen);
+        }
     }
 }
 
@@ -3033,7 +3960,7 @@ static int draw_seekbar(HDC hdc, int cw, int bottom_y)
     SetRectEmpty(&g_app.seek_pin_rect);
     SetRectEmpty(&g_app.seek_exit_rect);
 
-    if ((!g_app.zip_arc && !g_app.spread_mode) || g_app.dir_count <= 1 || g_app.dir_index < 0)
+    if ((!g_app.zip_arc && !g_app.spread_mode && !g_app.seekbar_in_view) || g_app.dir_count <= 1 || g_app.dir_index < 0)
         return bottom_y;
 
     total = g_app.dir_count;
@@ -3194,9 +4121,10 @@ static void draw_hud(HDC hdc, int cw, int ch)
     wchar_t zoom_lbl[32];
     double cur_z;
 
-    /* Top info strip: only shown when pointer touches the very top edge */
+    /* Top info strip: shown below the pinned mode bar when pointer approaches top edge */
     if (g_app.top_bar_visible) {
-        SetRect(&top_r, 0, 0, cw, 24);
+        int ty = view_top_offset();
+        SetRect(&top_r, 0, ty, cw, ty + 24);
         fill_alpha_rect(hdc, &top_r, RGB(14, 14, 18), 165);
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(225, 230, 238));
@@ -3257,9 +4185,11 @@ static void draw_hud(HDC hdc, int cw, int ch)
     labels[HUD_ROT_L]    = L"\u21BA";
     labels[HUD_ROT_R]    = L"\u21BB";
     labels[HUD_FX]       = (g_app.thunder_enabled || g_app.pseudo4_enabled || g_app.focus_peaking)
-                           ? L"\u52B9\u679C\u25CF" : L"\u52B9\u679C\u25BE"; /* 効果● / 効果▾ */
+                           ? L_(L"\u52B9\u679C\u25CF", L"FX\u25CF") : L_(L"\u52B9\u679C\u25BE", L"FX\u25BE");
     labels[HUD_SORT]     = sort_label_w();
-    labels[HUD_BACKDROP] = g_app.backdrop_mode ? L"\u900F\u904E" : L"\u9ED2";
+    labels[HUD_BACKDROP] = (g_app.backdrop_mode == BACKDROP_ALPHA)   ? L_(L"\u534A\u900F\u660E", L"Alpha")
+                         : (g_app.backdrop_mode == BACKDROP_CAPTURE) ? L_(L"\u900F\u904E\u98A8", L"Dim")
+                                                                     : L_(L"\u9ED2", L"Black");
     labels[HUD_CLOSE]    = L"\u2715";
 
     for (i = 0; i < HUD_COUNT; i++)
@@ -4083,8 +5013,11 @@ static void draw_tour_card(HDC hdc, int side, const RECT *box, const LoadedImage
     SetBkMode(hdc, TRANSPARENT);
     SelectObject(hdc, g_app.hfont_small);
     SetTextColor(hdc, RGB(245, 248, 255));
-    DrawTextW(hdc, is_locked ? L"LOCKED" : L"LOCK", -1, &lock_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-    DrawTextW(hdc, L"\u9078\u5B9A(F10)", -1, &move_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc,
+        is_locked ? (side == 0 ? L"LOCKED(Q)" : L"LOCKED(W)")
+                  : (side == 0 ? L"LOCK(Q)"   : L"LOCK(W)"),
+        -1, &lock_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L_(L"\u9078\u5B9A(F10/K)", L"Pick(F10/K)"), -1, &move_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     SetRect(&img_box, box->left + pad, box->top + top_btn_h + 7, box->right - pad, box->bottom - label_h - 4);
     g_app.tour_img_boxes[side] = img_box;
@@ -4175,7 +5108,8 @@ static void paint_tournament(HDC hdc, int cw, int ch)
 {
     RECT top_r, bot_r;
     int margin = 6, gap = 6;
-    int top_h = 32, bot_h = 30;
+    int y0 = MODE_BAR_H;
+    int top_h = y0 + 32, bot_h = 30;
     int card_w = (cw - margin * 2 - gap) / 2;
     int card_y0 = top_h + 4;
     int card_y1 = ch - bot_h - 4;
@@ -4188,7 +5122,7 @@ static void paint_tournament(HDC hdc, int cw, int ch)
         ? (g_app.tour_next_cnt + (g_app.tour_pool_cnt - g_app.tour_pos) + (li >= 0 ? 1 : 0) + (ri >= 0 ? 1 : 0))
         : (g_app.tour_next_cnt + (g_app.tour_pool_cnt - g_app.tour_pos));
 
-    SetRect(&top_r, 0, 0, cw, top_h);
+    SetRect(&top_r, 0, y0, cw, top_h);
     fill_alpha_rect(hdc, &top_r, RGB(14, 16, 22), 225);
     {
         wchar_t zbuf[64] = L"";
@@ -4238,7 +5172,8 @@ static void paint_tournament(HDC hdc, int cw, int ch)
     SelectObject(hdc, g_app.hfont_small);
     SetTextColor(hdc, RGB(205, 212, 226));
     DrawTextW(hdc,
-        L"[\u2190/\u2192] \u9078\u629E | [Shift/\u53F3\u9577\u62BC\u3057] 100%\u7B49\u500D | [Enter] \u5358\u72EC\u78BA\u8A8D | [Space] \u4E21\u65B9\u6B8B\u3059 | [\u2193/Del] \u4E21\u65B9\u30DC\u30C4 | [F10/K] \u9078\u5B9A | [Tab] \u65B9\u5F0F\u5207\u66FF | [U] \u623B\u3059",
+        L_(L"[\u2190/\u2192] \u9078\u629E | [Q/W] LOCK | [Shift/\u53F3\u9577\u62BC\u3057] 100%\u7B49\u500D | [Enter] \u5358\u72EC\u78BA\u8A8D | [Space] \u4E21\u65B9\u6B8B\u3059 | [\u2193/Del] \u4E21\u65B9\u30DC\u30C4 | [F10/K] \u9078\u5B9A | [Tab] \u65B9\u5F0F\u5207\u66FF | [U] \u623B\u3059",
+           L"[Left/Right] Pick | [Q/W] LOCK | [Shift/R-Hold] 100% Loupe | [Enter] Solo | [Space] Keep Both | [Down/Del] Drop Both | [F10/K] Move | [Tab] Mode | [U] Undo"),
         -1, &bot_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
     draw_top_right_controls(hdc, cw);
@@ -4287,11 +5222,11 @@ static int gal_selected_count(void)
 static const wchar_t *gal_group_mode_label(void)
 {
     switch (g_app.gal_group_mode) {
-    case GAL_GRP_YEAR:   return L"\u5E74\u3054\u3068";
-    case GAL_GRP_MONTH:  return L"\u6708\u3054\u3068";
-    case GAL_GRP_DAY:    return L"\u65E5\u3054\u3068";
-    case GAL_GRP_FOLDER: return L"\u30D5\u30A9\u30EB\u30C0";
-    default:             return L"\u306A\u3057";
+    case GAL_GRP_YEAR:   return L_(L"\u5E74\u3054\u3068", L"Year");
+    case GAL_GRP_MONTH:  return L_(L"\u6708\u3054\u3068", L"Month");
+    case GAL_GRP_DAY:    return L_(L"\u65E5\u3054\u3068", L"Day");
+    case GAL_GRP_FOLDER: return L_(L"\u30D5\u30A9\u30EB\u30C0", L"Folder");
+    default:             return L_(L"\u306A\u3057", L"None");
     }
 }
 
@@ -4462,7 +5397,9 @@ static void gal_rebuild_layout(int cw)
 {
     int n = g_app.dir_count;
     int margin = 10, gap = 6, sb_w = 14;
-    int avail_w = cw - margin * 2 - sb_w;
+    int tree_ox = g_app.tree_visible ? g_app.tree_width : 0;
+    int left_x = tree_ox + margin;
+    int avail_w = (cw - tree_ox) - margin * 2 - sb_w;
     int target_h = g_app.gal_row_h;
     int y = margin;
     int i;
@@ -4485,14 +5422,14 @@ static void gal_rebuild_layout(int cw)
     if (g_app.gal_group_mode == GAL_GRP_NONE) {
         for (i = 0; i < n; i++)
             g_app.gal_tiles[i].dir_idx = i;
-        gal_layout_range(0, n, avail_w, margin, gap, target_h, &y);
+        gal_layout_range(0, n, avail_w, left_x, gap, target_h, &y);
     } else {
         GalSortItem *items = (GalSortItem *)malloc((size_t)n * sizeof(GalSortItem));
         int hdr_cap = 32;
         int pos = 0;
         if (!items) {
             for (i = 0; i < n; i++) g_app.gal_tiles[i].dir_idx = i;
-            gal_layout_range(0, n, avail_w, margin, gap, target_h, &y);
+            gal_layout_range(0, n, avail_w, left_x, gap, target_h, &y);
             g_app.gal_total_h = y + margin;
             return;
         }
@@ -4527,7 +5464,7 @@ static void gal_rebuild_layout(int cw)
                     y += h->h + 4;
                 }
             }
-            gal_layout_range(pos, end, avail_w, margin, gap, target_h, &y);
+            gal_layout_range(pos, end, avail_w, left_x, gap, target_h, &y);
             pos = end;
         }
         free(items);
@@ -4590,7 +5527,7 @@ static void gal_schedule_prefetch(int ch)
 
 static int gal_hit_test(int mx, int my)
 {
-    int top_h = 38;
+    int top_h = MODE_BAR_H + 38;
     int cy = my - top_h + g_app.gal_scroll_y;
     int i;
     if (!g_app.gal_tiles || my < top_h) return -1;
@@ -4604,7 +5541,7 @@ static int gal_hit_test(int mx, int my)
 
 static int gal_hit_test_header(int my)
 {
-    int top_h = 38;
+    int top_h = MODE_BAR_H + 38;
     int cy = my - top_h + g_app.gal_scroll_y;
     int i;
     if (!g_app.gal_headers || my < top_h) return -1;
@@ -4677,6 +5614,7 @@ static void gal_open(void)
     if (g_app.tour_active)
         tour_stop();
     g_app.gal_active = 1;
+    g_app.tree_visible = g_app.tree_vis_by_mode[APP_MODE_GALLERY] ? 1 : 0;
     g_app.gal_hover = -1;
     GetClientRect(g_app.hwnd, &rc);
     gal_rebuild_layout(rc.right - rc.left);
@@ -4693,11 +5631,41 @@ static void gal_open(void)
     InvalidateRect(g_app.hwnd, NULL, FALSE);
 }
 
+static void gal_open_pos_fitwin(int pos)
+{
+    int idx = (pos >= 0 && pos < g_app.gal_tile_cnt && g_app.gal_tiles)
+        ? g_app.gal_tiles[pos].dir_idx : -1;
+    wchar_t exe[MAX_PATH * 2];
+    wchar_t cmd[MAX_PATH * 4];
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+
+    if (idx < 0 || idx >= g_app.dir_count)
+        return;
+    if (g_app.zip_arc || wcsncmp(g_app.dir_entries[idx].path, L"zip://", 6) == 0) {
+        show_toast(L"\u66F8\u5EAB\u5185\u30DA\u30FC\u30B8\u306F\u5225\u7A93\u8D77\u52D5\u3067\u304D\u307E\u305B\u3093");
+        return;
+    }
+    if (GetModuleFileNameW(NULL, exe, MAX_PATH * 2) == 0)
+        return;
+    _snwprintf(cmd, MAX_PATH * 4 - 1, L"\"%ls\" --new-window --fitwin \"%ls\"",
+               exe, g_app.dir_entries[idx].path);
+    cmd[MAX_PATH * 4 - 1] = L'\0';
+    memset(&si, 0, sizeof(si));
+    si.cb = sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    if (CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+    }
+}
+
 static void gal_close_and_open_pos(int pos)
 {
     int idx = (pos >= 0 && pos < g_app.gal_tile_cnt && g_app.gal_tiles)
         ? g_app.gal_tiles[pos].dir_idx : -1;
     g_app.gal_active = 0;
+    g_app.tree_visible = g_app.tree_vis_by_mode[g_app.book_mode || g_app.spread_mode ? APP_MODE_BOOK : APP_MODE_VIEW] ? 1 : 0;
     g_app.gal_sb_dragging = 0;
     g_app.gal_sz_dragging = 0;
     if (idx >= 0 && idx < g_app.dir_count) {
@@ -4814,28 +5782,50 @@ static void gal_move_selected_to_select(void)
 
 static void paint_gallery(HDC hdc, int cw, int ch)
 {
-    int top_h = 38, bot_h = 28;
+    int y0 = MODE_BAR_H;
+    int top_h = y0 + 38, bot_h = 28;
     int view_h = ch - top_h - bot_h;
+    int tree_ox = g_app.tree_visible ? g_app.tree_width : 0;
     int i, saved, relayout_needed = 0;
-    RECT top_r, bot_r;
+    RECT top_r, bot_r, title_r;
     wchar_t hdr[256];
 
     if (g_app.gal_layout_dirty || g_app.gal_layout_cw != cw || g_app.gal_tile_cnt != g_app.dir_count)
         gal_rebuild_layout(cw);
     gal_clamp_scroll(ch);
 
-    /* Top header bar with Group button and Thumbnail Size slider */
-    SetRect(&top_r, 0, 0, cw, top_h);
+    /* Top header bar with Tree button, Group button, and Thumbnail Size slider */
+    SetRect(&top_r, tree_ox, y0, cw, top_h);
     fill_alpha_rect(hdc, &top_r, RGB(14, 16, 22), 232);
+
+    SetRect(&g_app.gal_tree_btn_rect, tree_ox + 8, y0 + 6, tree_ox + 72, top_h - 6);
+    fill_alpha_rect(hdc, &g_app.gal_tree_btn_rect,
+        g_app.tree_visible ? RGB(45, 105, 185) : RGB(38, 44, 58), 220);
+    {
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(80, 100, 135));
+        HGDIOBJ op = SelectObject(hdc, pen);
+        HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, g_app.gal_tree_btn_rect.left, g_app.gal_tree_btn_rect.top,
+                  g_app.gal_tree_btn_rect.right, g_app.gal_tree_btn_rect.bottom);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        DeleteObject(pen);
+    }
+    SetBkMode(hdc, TRANSPARENT);
+    SelectObject(hdc, g_app.hfont_small);
+    SetTextColor(hdc, RGB(242, 246, 255));
+    DrawTextW(hdc, L_(L"\u30C4\u30EA\u30FC(N)", L"Tree(N)"), -1, &g_app.gal_tree_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    SetRect(&title_r, tree_ox + 80, y0, cw, top_h);
     _snwprintf(hdr, 255,
-        L"  \u30AE\u30E3\u30E9\u30EA\u30FC%ls   |   %d \u679A   |   \u9078\u629E: %d",
-        g_app.zip_arc ? L" [\u66F8\u5EAB]" : L"",
+        L_(L"\u30AE\u30E3\u30E9\u30EA\u30FC%ls   |   %d \u679A   |   \u9078\u629E: %d",
+           L"Gallery%ls   |   %d items   |   Selected: %d"),
+        g_app.zip_arc ? L_(L" [\u66F8\u5EAB]", L" [Archive]") : L"",
         g_app.dir_count, gal_selected_count());
     hdr[255] = L'\0';
-    SetBkMode(hdc, TRANSPARENT);
     SelectObject(hdc, g_app.hfont_ui);
     SetTextColor(hdc, RGB(238, 244, 255));
-    DrawTextW(hdc, hdr, -1, &top_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, hdr, -1, &title_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     /* Right-side controls in header: [表示: XX] [並び: XX] [グループ: XX] [小 ──●── 大] */
     {
@@ -4854,7 +5844,7 @@ static void paint_gallery(HDC hdc, int cw, int ch)
         double ratio;
         wchar_t grp_lbl[48], sort_lbl[48];
 
-        SetRect(&g_app.gal_mode_btn_rect, mode_l, 6, mode_r, top_h - 6);
+        SetRect(&g_app.gal_mode_btn_rect, mode_l, y0 + 6, mode_r, top_h - 6);
         fill_alpha_rect(hdc, &g_app.gal_mode_btn_rect,
             g_app.gal_tile_mode ? RGB(45, 105, 185) : RGB(38, 44, 58), 220);
         {
@@ -4869,10 +5859,12 @@ static void paint_gallery(HDC hdc, int cw, int ch)
         }
         SelectObject(hdc, g_app.hfont_small);
         SetTextColor(hdc, RGB(242, 246, 255));
-        DrawTextW(hdc, g_app.gal_tile_mode ? L"\u8868\u793A: \u30BF\u30A4\u30EB" : L"\u8868\u793A: \u6577\u304D\u8A70\u3081",
+        DrawTextW(hdc, g_app.gal_tile_mode
+            ? L_(L"\u8868\u793A: \u30BF\u30A4\u30EB", L"View: Tile")
+            : L_(L"\u8868\u793A: \u6577\u304D\u8A70\u3081", L"View: Grid"),
                   -1, &g_app.gal_mode_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-        SetRect(&g_app.gal_sort_btn_rect, sort_l, 6, sort_r, top_h - 6);
+        SetRect(&g_app.gal_sort_btn_rect, sort_l, y0 + 6, sort_r, top_h - 6);
         fill_alpha_rect(hdc, &g_app.gal_sort_btn_rect, RGB(38, 44, 58), 220);
         {
             HPEN pen = CreatePen(PS_SOLID, 1, RGB(80, 100, 135));
@@ -4884,13 +5876,13 @@ static void paint_gallery(HDC hdc, int cw, int ch)
             SelectObject(hdc, ob);
             DeleteObject(pen);
         }
-        _snwprintf(sort_lbl, 47, L"\u4E26\u3073: %ls\u25BE", sort_label_w());
+        _snwprintf(sort_lbl, 47, L_(L"\u4E26\u3073: %ls\u25BE", L"Sort: %ls\u25BE"), sort_label_w());
         sort_lbl[47] = L'\0';
         SelectObject(hdc, g_app.hfont_small);
         SetTextColor(hdc, RGB(242, 246, 255));
         DrawTextW(hdc, sort_lbl, -1, &g_app.gal_sort_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-        SetRect(&g_app.gal_grp_btn_rect, grp_l, 6, grp_r, top_h - 6);
+        SetRect(&g_app.gal_grp_btn_rect, grp_l, y0 + 6, grp_r, top_h - 6);
         fill_alpha_rect(hdc, &g_app.gal_grp_btn_rect,
             g_app.gal_group_mode != GAL_GRP_NONE ? RGB(45, 105, 185) : RGB(38, 44, 58), 220);
         {
@@ -4903,24 +5895,24 @@ static void paint_gallery(HDC hdc, int cw, int ch)
             SelectObject(hdc, ob);
             DeleteObject(pen);
         }
-        _snwprintf(grp_lbl, 47, L"\u30B0\u30EB\u30FC\u30D7: %ls", gal_group_mode_label());
+        _snwprintf(grp_lbl, 47, L_(L"\u30B0\u30EB\u30FC\u30D7: %ls", L"Group: %ls"), gal_group_mode_label());
         grp_lbl[47] = L'\0';
         SelectObject(hdc, g_app.hfont_small);
         SetTextColor(hdc, RGB(242, 246, 255));
         DrawTextW(hdc, grp_lbl, -1, &g_app.gal_grp_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         /* Thumbnail size slider */
-        SetRect(&g_app.gal_sz_bar_rect, sz_l, 4, sz_r, top_h - 4);
-        SetRect(&lbl_l, sz_l, 4, sz_l + 20, top_h - 4);
-        SetRect(&lbl_r, sz_r - 20, 4, sz_r, top_h - 4);
+        SetRect(&g_app.gal_sz_bar_rect, sz_l, y0 + 4, sz_r, top_h - 4);
+        SetRect(&lbl_l, sz_l, y0 + 4, sz_l + 20, top_h - 4);
+        SetRect(&lbl_r, sz_r - 20, y0 + 4, sz_r, top_h - 4);
         SetTextColor(hdc, RGB(185, 198, 218));
-        DrawTextW(hdc, L"\u5C0F", -1, &lbl_l, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        DrawTextW(hdc, L"\u5927", -1, &lbl_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L_(L"\u5C0F", L"S"), -1, &lbl_l, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        DrawTextW(hdc, L_(L"\u5927", L"L"), -1, &lbl_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         track_l = lbl_l.right + 6;
         track_r = lbl_r.left - 6;
-        track_cy = top_h / 2;
-        SetRect(&g_app.gal_sz_track_rect, track_l, 4, track_r, top_h - 4);
+        track_cy = y0 + 19;
+        SetRect(&g_app.gal_sz_track_rect, track_l, y0 + 4, track_r, top_h - 4);
         SetRect(&tr, track_l, track_cy - 2, track_r, track_cy + 2);
         fill_alpha_rect(hdc, &tr, RGB(65, 74, 92), 230);
 
@@ -5263,7 +6255,7 @@ static void draw_crop_corner_loupe(
 
 static void draw_help_overlay(HDC hdc, int cw, int ch)
 {
-    static const wchar_t *const left_col[] = {
+    static const wchar_t *const left_col_ja[] = {
         L"[\u57FA\u672C\u30FB\u8868\u793A]",
         L"  \u2190 / \u2192, Space    : \u524D / \u6B21\u306E\u753B\u50CF\uFF08\u30DA\u30FC\u30B8\uFF09",
         L"  Home / End       : \u5148\u982D / \u672B\u5C3E\u3078",
@@ -5282,7 +6274,7 @@ static void draw_help_overlay(HDC hdc, int cw, int ch)
         L"  Enter / BackSpace: \u66F8\u5EAB\u306B\u5165\u308B / \u30D5\u30A9\u30EB\u30C0\u3078\u623B\u308B",
         L"  Ctrl + \u2190 / \u2192    : \u524D / \u6B21\u306E\u66F8\u5EAB\u3078\u79FB\u52D5"
     };
-    static const wchar_t *const right_col[] = {
+    static const wchar_t *const right_col_ja[] = {
         L"[\u52B9\u679C\u30FBR\uFF21\uFF37\u30FB\u30D4\u30F3\u30C8]",
         L"  E / P            : \u7A32\u59BB\u5E38\u6642ON / 1\u56DE\u518D\u751F",
         L"  1..5 / \u2191\u2193        : \u7A32\u59BB\u6E1B\u8272\u6570 / \u901F\u5EA6",
@@ -5305,8 +6297,52 @@ static void draw_help_overlay(HDC hdc, int cw, int ch)
         L"  Ctrl+S / Ctrl+Z  : \u5225\u540D\u4FDD\u5B58 / \u7DE8\u96C6\u3092\u623B\u3059",
         L"  Alt + 1..3       : \u5916\u90E8\u30BD\u30D5\u30C8\u3078\u6E21\u3059"
     };
-    int nl = (int)(sizeof(left_col) / sizeof(left_col[0]));
-    int nr = (int)(sizeof(right_col) / sizeof(right_col[0]));
+    static const wchar_t *const left_col_en[] = {
+        L"[Basic / View]",
+        L"  \u2190 / \u2192, Space    : Prev / Next image (page)",
+        L"  Home / End       : First / Last",
+        L"  Z, + / X, -      : Zoom in / out (or Wheel)",
+        L"  C / 0 / MidClick : Fit \u21D4 100% Actual size",
+        L"  L / R            : Rotate 90\u00B0 CCW / CW",
+        L"  Right-drag       : Zoom to selected area",
+        L"  S / D / U        : Sort / Descending / Subfolders",
+        L"  I / B / T / F    : Info / Thumbs / BG / Frame",
+        L"  O / DblClick BG  : Open file",
+        L"  Esc / Q          : Quit",
+        L"",
+        L"[Book / Archive (.zip/.rar/.7z)]",
+        L"  W / M / A        : Spread / RTL / Page-turn FX",
+        L"  Shift + \u2190 / \u2192   : Shift spread by 1 page",
+        L"  Enter / BackSpace: Enter archive / Return",
+        L"  Ctrl + \u2190 / \u2192    : Prev / Next archive"
+    };
+    static const wchar_t *const right_col_en[] = {
+        L"[Effects / RAW / Focus]",
+        L"  E / P            : Thunder FX ON / Play once",
+        L"  1..5 / \u2191\u2193        : Thunder colors / Speed",
+        L"  G                : 4-Color Tone Curve",
+        L"  H                : Focus Peaking",
+        L"  J                : Toggle RAW Decode (libraw.dll)",
+        L"",
+        L"[Select / Tournament Mode (V)]",
+        L"  \u2190, 1 / \u2192, 2      : Keep Left / Right (or Click)",
+        L"  Space / U        : Keep Both / Undo",
+        L"  Q / W            : LOCK Left / Right",
+        L"  Wheel / +/-      : Synced Zoom (Drag to pan)",
+        L"  K / Shift+K      : Pick / Move all kept",
+        L"",
+        L"[File / Edit / Tools]",
+        L"  K                : Move to _selected folder",
+        L"  Ctrl+C / Ctrl+E  : Copy path / Explorer",
+        L"  Ctrl+T / Ctrl+Y  : Straighten / Crop",
+        L"  Ctrl+D / Ctrl+R  : Draw tools / Resize",
+        L"  Ctrl+S / Ctrl+Z  : Save As / Undo edit",
+        L"  Alt + 1..3       : Send to external app"
+    };
+    const wchar_t *const *left_col  = lang_is_en() ? left_col_en  : left_col_ja;
+    const wchar_t *const *right_col = lang_is_en() ? right_col_en : right_col_ja;
+    int nl = (int)(sizeof(left_col_ja) / sizeof(left_col_ja[0]));
+    int nr = (int)(sizeof(right_col_ja) / sizeof(right_col_ja[0]));
     int rows = (nl > nr) ? nl : nr;
     int line_h = 20;
     int card_w = (cw < 780) ? (cw - 32) : 748;
@@ -5337,7 +6373,8 @@ static void draw_help_overlay(HDC hdc, int cw, int ch)
     SetRect(&hdr_r, x0 + 18, y0 + 10, x0 + card_w - 18, y0 + 40);
     SelectObject(hdc, g_app.hfont_ui);
     SetTextColor(hdc, RGB(255, 255, 255));
-    DrawTextW(hdc, L"PICathunder  \u30AD\u30FC\u64CD\u4F5C\u4E00\u89A7", -1, &hdr_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L_(L"PICathunder  \u30AD\u30FC\u64CD\u4F5C\u4E00\u89A7", L"PICathunder  Keyboard Shortcuts"),
+              -1, &hdr_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, g_app.hfont_small);
     for (i = 0; i < nl; i++) {
@@ -5357,7 +6394,1514 @@ static void draw_help_overlay(HDC hdc, int cw, int ch)
 
     SetRect(&ftr_r, x0 + 18, card.bottom - 28, x0 + card_w - 18, card.bottom - 6);
     SetTextColor(hdc, RGB(165, 175, 195));
-    DrawTextW(hdc, L"F1 / ? / Esc \u307E\u305F\u306F\u30AF\u30EA\u30C3\u30AF\u3067\u9589\u3058\u308B", -1, &ftr_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L_(L"F1 / ? / Esc \u307E\u305F\u306F\u30AF\u30EA\u30C3\u30AF\u3067\u9589\u3058\u308B", L"Press F1 / ? / Esc or click to close"),
+              -1, &ftr_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+}
+
+/* -------------------------------------------------------------------------
+ * Explorer-like Folder Tree Sidebar
+ * ------------------------------------------------------------------------- */
+
+#define TREE_HEADER_H 38
+#define TREE_ROW_H    24
+
+static int mode_bar_is_pinned(void)
+{
+    return !is_fitwin_image_only();
+}
+
+static int tree_top_y(void)
+{
+    return mode_bar_is_pinned() ? MODE_BAR_H : 0;
+}
+
+static void tree_ensure_inited(void)
+{
+    if (!g_app.ftree_inited) {
+        folder_tree_init(&g_app.ftree);
+        g_app.ftree_inited = 1;
+    }
+}
+
+static void tree_clamp_scroll(int ch)
+{
+    int view_h = ch - (tree_top_y() + TREE_HEADER_H);
+    int total_h = folder_tree_row_count(&g_app.ftree) * TREE_ROW_H + 8;
+    int max_sc = total_h - view_h;
+    if (max_sc < 0) max_sc = 0;
+    if (g_app.tree_scroll_y < 0) g_app.tree_scroll_y = 0;
+    if (g_app.tree_scroll_y > max_sc) g_app.tree_scroll_y = max_sc;
+}
+
+static void tree_ensure_row_visible(int row_idx, int ch)
+{
+    int view_h = ch - (tree_top_y() + TREE_HEADER_H);
+    int ry;
+    if (row_idx < 0 || view_h <= 0) return;
+    ry = row_idx * TREE_ROW_H;
+    if (ry < g_app.tree_scroll_y)
+        g_app.tree_scroll_y = ry;
+    else if (ry + TREE_ROW_H > g_app.tree_scroll_y + view_h)
+        g_app.tree_scroll_y = ry + TREE_ROW_H - view_h;
+    tree_clamp_scroll(ch);
+}
+
+static void tree_sync_to_current(HWND hwnd)
+{
+    const wchar_t *ref = g_app.filer_active ? g_app.filer.cur_dir
+                       : (g_app.zip_arc ? g_app.zip_path : g_app.cur_path);
+    RECT rc;
+    int row;
+    tree_ensure_inited();
+    if (!ref || !ref[0]) return;
+    row = folder_tree_expand_to_path(&g_app.ftree, ref);
+    if (row >= 0) {
+        g_app.tree_selected_row = row;
+        GetClientRect(hwnd, &rc);
+        tree_ensure_row_visible(row, rc.bottom - rc.top);
+    }
+}
+
+static int get_current_app_mode(void);
+
+static void apply_tree_visibility_for_mode(HWND hwnd, int mode)
+{
+    int want;
+    if (mode < 0 || mode >= 6) return;
+    want = g_app.tree_vis_by_mode[mode] ? 1 : 0;
+    g_app.tree_visible = want;
+    if (want) {
+        tree_sync_to_current(hwnd);
+    }
+    if (g_app.gal_active && hwnd && IsWindow(hwnd)) {
+        RECT rc;
+        GetClientRect(hwnd, &rc);
+        g_app.gal_layout_dirty = 1;
+        gal_rebuild_layout(rc.right - rc.left);
+        gal_schedule_prefetch(rc.bottom - rc.top);
+    }
+}
+
+static void toggle_folder_tree(HWND hwnd)
+{
+    RECT rc;
+    int mode = get_current_app_mode();
+    GetClientRect(hwnd, &rc);
+    g_app.tree_visible = !g_app.tree_visible;
+    if (mode >= 0 && mode < 6) {
+        g_app.tree_vis_by_mode[mode] = g_app.tree_visible ? 1 : 0;
+        save_settings();
+    }
+    if (g_app.tree_visible) {
+        tree_sync_to_current(hwnd);
+    }
+    if (g_app.gal_active) {
+        g_app.gal_layout_dirty = 1;
+        gal_rebuild_layout(rc.right - rc.left);
+        gal_schedule_prefetch(rc.bottom - rc.top);
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void open_folder_from_tree(HWND hwnd, int row_idx)
+{
+    const FolderTreeRow *r = folder_tree_get_row(&g_app.ftree, row_idx);
+    wchar_t probe[MAX_PATH * 2];
+    size_t plen;
+    RECT rc;
+    int i, loaded = 0;
+
+    if (!r || !r->path || !r->path[0])
+        return;
+
+    g_app.tree_selected_row = row_idx;
+    if (g_app.filer_active) {
+        filer_set_dir(&g_app.filer, r->path, NULL);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+    plen = wcslen(r->path);
+    if (plen >= MAX_PATH * 2 - 16)
+        return;
+
+    if (r->path[plen - 1] == L'\\' || r->path[plen - 1] == L'/')
+        _snwprintf(probe, MAX_PATH * 2 - 1, L"%ls__picathunder_dir__", r->path);
+    else
+        _snwprintf(probe, MAX_PATH * 2 - 1, L"%ls\\__picathunder_dir__", r->path);
+    probe[MAX_PATH * 2 - 1] = L'\0';
+
+    close_active_zip();
+    build_dir_list(probe);
+
+    GetClientRect(hwnd, &rc);
+    if (g_app.dir_count <= 0) {
+        folder_tree_expand(&g_app.ftree, row_idx);
+        show_toast(L"\u3053\u306E\u30D5\u30A9\u30EB\u30C0\u306B\u306F\u753B\u50CF\u304C\u3042\u308A\u307E\u305B\u3093");
+        if (g_app.gal_active) {
+            gal_free_buffers();
+            g_app.gal_scroll_y = 0;
+            g_app.gal_focus = 0;
+            g_app.gal_anchor = -1;
+            gal_rebuild_layout(rc.right - rc.left);
+        }
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+
+    if (g_app.gal_active) {
+        wcsncpy(g_app.cur_path, g_app.dir_entries[0].path, MAX_PATH * 2 - 1);
+        g_app.cur_path[MAX_PATH * 2 - 1] = L'\0';
+        g_app.dir_index = 0;
+        gal_free_buffers();
+        g_app.gal_scroll_y = 0;
+        g_app.gal_focus = 0;
+        g_app.gal_anchor = -1;
+        gal_rebuild_layout(rc.right - rc.left);
+        gal_schedule_prefetch(rc.bottom - rc.top);
+        update_title();
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+
+    for (i = 0; i < g_app.dir_count && i < 16; i++) {
+        if (load_image_file(g_app.dir_entries[i].path, 0)) {
+            g_app.dir_index = i;
+            loaded = 1;
+            break;
+        }
+    }
+    if (!loaded) {
+        show_toast(L"\u753B\u50CF\u3092\u958B\u3051\u307E\u305B\u3093\u3067\u3057\u305F");
+    } else {
+        schedule_prefetch();
+        update_title();
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static int tree_hit_row(int x, int y)
+{
+    int row;
+    int hdr_bot = tree_top_y() + TREE_HEADER_H;
+    if (!g_app.tree_visible || x < 0 || x >= g_app.tree_width - 10 || y < hdr_bot)
+        return -1;
+    row = (y - hdr_bot + g_app.tree_scroll_y) / TREE_ROW_H;
+    if (row < 0 || row >= folder_tree_row_count(&g_app.ftree))
+        return -1;
+    return row;
+}
+
+static void paint_folder_tree(HDC hdc, int ch)
+{
+    int tw = g_app.tree_width;
+    int top0 = tree_top_y();
+    int hdr_bot = top0 + TREE_HEADER_H;
+    int view_h = ch - hdr_bot;
+    int row_cnt, first_row, last_row, i, saved;
+    RECT bg_r, hdr_r, title_r;
+
+    if (!g_app.tree_visible || tw <= 0 || ch <= 0)
+        return;
+
+    tree_ensure_inited();
+    tree_clamp_scroll(ch);
+    row_cnt = folder_tree_row_count(&g_app.ftree);
+
+    /* Solid dark sidebar background */
+    SetRect(&bg_r, 0, top0, tw, ch);
+    {
+        HBRUSH br = CreateSolidBrush(RGB(22, 25, 33));
+        FillRect(hdc, &bg_r, br);
+        DeleteObject(br);
+    }
+
+    /* Header bar */
+    SetRect(&hdr_r, 0, top0, tw, hdr_bot);
+    {
+        HBRUSH br = CreateSolidBrush(RGB(16, 19, 26));
+        FillRect(hdc, &hdr_r, br);
+        DeleteObject(br);
+    }
+    SetRect(&title_r, 10, top0, tw - 54, hdr_bot);
+    SetBkMode(hdc, TRANSPARENT);
+    SelectObject(hdc, g_app.hfont_ui);
+    SetTextColor(hdc, RGB(230, 238, 250));
+    DrawTextW(hdc, L_(L"\u30D5\u30A9\u30EB\u30C0\u30C4\u30EA\u30FC", L"Folders"), -1, &title_r,
+              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+    /* [◎] sync button & [×] close button */
+    SetRect(&g_app.tree_btn_sync,  tw - 50, top0 + 7, tw - 28, top0 + 31);
+    SetRect(&g_app.tree_btn_close, tw - 26, top0 + 7, tw - 4,  top0 + 31);
+    SelectObject(hdc, g_app.hfont_small);
+    SetTextColor(hdc, RGB(180, 200, 230));
+    DrawTextW(hdc, L"\u25CE", -1, &g_app.tree_btn_sync, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    SetTextColor(hdc, RGB(205, 210, 222));
+    DrawTextW(hdc, L"\u00D7", -1, &g_app.tree_btn_close, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+    /* Header bottom separator */
+    {
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(46, 52, 66));
+        HGDIOBJ op = SelectObject(hdc, pen);
+        MoveToEx(hdc, 0, hdr_bot - 1, NULL);
+        LineTo(hdc, tw, hdr_bot - 1);
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+    }
+
+    /* Rows clipped to body area */
+    saved = SaveDC(hdc);
+    IntersectClipRect(hdc, 0, hdr_bot, tw - 10, ch);
+
+    first_row = g_app.tree_scroll_y / TREE_ROW_H;
+    last_row = (g_app.tree_scroll_y + view_h) / TREE_ROW_H + 1;
+    if (first_row < 0) first_row = 0;
+    if (last_row > row_cnt) last_row = row_cnt;
+
+    SelectObject(hdc, g_app.hfont_small);
+    for (i = first_row; i < last_row; i++) {
+        const FolderTreeRow *r = folder_tree_get_row(&g_app.ftree, i);
+        int ry = hdr_bot + i * TREE_ROW_H - g_app.tree_scroll_y;
+        int indent = 6 + r->depth * 14;
+        RECT rr, arrow_r, txt_r;
+        if (!r) continue;
+
+        SetRect(&rr, 2, ry, tw - 11, ry + TREE_ROW_H);
+        if (i == g_app.tree_selected_row) {
+            HBRUSH br = CreateSolidBrush(RGB(44, 92, 158));
+            FillRect(hdc, &rr, br);
+            DeleteObject(br);
+        } else if (i == g_app.tree_hover_row) {
+            HBRUSH br = CreateSolidBrush(RGB(36, 42, 56));
+            FillRect(hdc, &rr, br);
+            DeleteObject(br);
+        }
+
+        /* Expand/collapse arrow */
+        SetRect(&arrow_r, indent, ry, indent + 14, ry + TREE_ROW_H);
+        if (r->has_children) {
+            SetTextColor(hdc, (i == g_app.tree_selected_row) ? RGB(230, 240, 255) : RGB(150, 162, 184));
+            DrawTextW(hdc, r->expanded ? L"\u25BE" : L"\u25B8", -1, &arrow_r,
+                      DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        /* Mini folder/drive icon */
+        {
+            int ix = indent + 16;
+            int iy = ry + 6;
+            HBRUSH fbr = CreateSolidBrush(r->is_drive ? RGB(130, 175, 225) : RGB(225, 185, 85));
+            RECT ir1, ir2;
+            if (r->is_drive) {
+                SetRect(&ir1, ix, iy + 2, ix + 13, iy + 11);
+                FillRect(hdc, &ir1, fbr);
+            } else {
+                SetRect(&ir1, ix, iy, ix + 6, iy + 3);
+                SetRect(&ir2, ix, iy + 2, ix + 13, iy + 11);
+                FillRect(hdc, &ir1, fbr);
+                FillRect(hdc, &ir2, fbr);
+            }
+            DeleteObject(fbr);
+        }
+
+        /* Folder name */
+        SetRect(&txt_r, indent + 34, ry, tw - 14, ry + TREE_ROW_H);
+        SetTextColor(hdc, (i == g_app.tree_selected_row) ? RGB(255, 255, 255) : RGB(220, 228, 240));
+        DrawTextW(hdc, r->name ? r->name : L"", -1, &txt_r,
+                  DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+    }
+
+    RestoreDC(hdc, saved);
+
+    /* Slim scrollbar */
+    SetRectEmpty(&g_app.tree_sb_track);
+    SetRectEmpty(&g_app.tree_sb_thumb);
+    {
+        int total_h = row_cnt * TREE_ROW_H + 8;
+        if (view_h > 20 && total_h > view_h) {
+            int th_h = (int)((double)view_h * (double)view_h / (double)total_h);
+            int max_sc = total_h - view_h;
+            int ty;
+            if (th_h < 24) th_h = 24;
+            if (th_h > view_h) th_h = view_h;
+            ty = hdr_bot + (int)((double)g_app.tree_scroll_y * (double)(view_h - th_h) / (double)max_sc);
+            SetRect(&g_app.tree_sb_track, tw - 9, hdr_bot + 2, tw - 2, ch - 2);
+            SetRect(&g_app.tree_sb_thumb, tw - 8, ty, tw - 3, ty + th_h);
+            {
+                HBRUSH br = CreateSolidBrush(g_app.tree_sb_dragging ? RGB(130, 165, 220) : RGB(75, 86, 108));
+                FillRect(hdc, &g_app.tree_sb_thumb, br);
+                DeleteObject(br);
+            }
+        }
+    }
+
+    /* Right resize border */
+    {
+        HPEN pen = CreatePen(PS_SOLID, 1, g_app.tree_resizing ? RGB(95, 160, 245) : RGB(52, 60, 78));
+        HGDIOBJ op = SelectObject(hdc, pen);
+        MoveToEx(hdc, tw - 1, 0, NULL);
+        LineTo(hdc, tw - 1, ch);
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * 2-4 Image Multi-Compare Mode (F8: LOCK + Synchronized 100% Zoom/Pan)
+ * & Slideshow (F6) & Live Folder Watcher (Tether / Auto-View)
+ * ------------------------------------------------------------------------- */
+
+static void multi_stop(void)
+{
+    int i;
+    for (i = 0; i < 4; i++) {
+        img_loader_free(&g_app.multi_img[i]);
+        g_app.multi_idx[i] = -1;
+        g_app.multi_lock[i] = 0;
+    }
+    g_app.multi_count = 0;
+    g_app.multi_dragging = 0;
+    g_app.multi_zoom_100 = 0;
+    g_app.multi_zoom = 1.0;
+    g_app.multi_pan_x = 0.0;
+    g_app.multi_pan_y = 0.0;
+}
+
+static void multi_load_slot(int slot)
+{
+    int di;
+    if (slot < 0 || slot >= 4) return;
+    img_loader_free(&g_app.multi_img[slot]);
+    di = g_app.multi_idx[slot];
+    if (di >= 0 && di < g_app.dir_count) {
+        img_cache_load(g_app.dir_entries[di].path, &g_app.multi_img[slot]);
+    }
+}
+
+static int multi_is_idx_used(int idx, int ignore_slot)
+{
+    int i;
+    for (i = 0; i < g_app.multi_count; i++) {
+        if (i != ignore_slot && g_app.multi_idx[i] == idx)
+            return 1;
+    }
+    return 0;
+}
+
+static void multi_start(int count)
+{
+    int i, cur;
+    if (count < 2) count = 2;
+    if (count > 4) count = 4;
+    if (g_app.dir_count < 2) {
+        show_toast(L"\u6BD4\u8F03\u3059\u308B\u753B\u50CF\u304C2\u679A\u4EE5\u4E0A\u3042\u308A\u307E\u305B\u3093");
+        return;
+    }
+    if (count > g_app.dir_count) count = g_app.dir_count;
+
+    g_app.gal_active = 0;
+    tour_stop();
+    g_app.slide_active = 0;
+
+    if (g_app.multi_count == 0) {
+        cur = (g_app.dir_index >= 0 && g_app.dir_index < g_app.dir_count) ? g_app.dir_index : 0;
+        for (i = 0; i < 4; i++) {
+            g_app.multi_lock[i] = 0;
+            g_app.multi_idx[i] = -1;
+        }
+        g_app.multi_count = count;
+        for (i = 0; i < count; i++) {
+            g_app.multi_idx[i] = (cur + i) % g_app.dir_count;
+            multi_load_slot(i);
+        }
+        g_app.multi_focus = 0;
+        g_app.multi_zoom_100 = 0;
+        g_app.multi_zoom = 1.0;
+        g_app.multi_pan_x = 0.0;
+        g_app.multi_pan_y = 0.0;
+    } else {
+        int old_cnt = g_app.multi_count;
+        g_app.multi_count = count;
+        for (i = count; i < 4; i++) {
+            img_loader_free(&g_app.multi_img[i]);
+            g_app.multi_idx[i] = -1;
+            g_app.multi_lock[i] = 0;
+        }
+        for (i = old_cnt; i < count; i++) {
+            int base = (i > 0 && g_app.multi_idx[i - 1] >= 0) ? g_app.multi_idx[i - 1] : 0;
+            int cand = (base + 1) % g_app.dir_count;
+            int tries = 0;
+            while (multi_is_idx_used(cand, i) && tries < g_app.dir_count) {
+                cand = (cand + 1) % g_app.dir_count;
+                tries++;
+            }
+            g_app.multi_idx[i] = cand;
+            g_app.multi_lock[i] = 0;
+            multi_load_slot(i);
+        }
+        if (g_app.multi_focus >= count) g_app.multi_focus = 0;
+    }
+
+    {
+        wchar_t msg[96];
+        _snwprintf(msg, 95, L"\u30DE\u30EB\u30C1\u6BD4\u8F03: %d\u679A\u8868\u793A (F8: \u5207\u66FF / Shift+\u30AF\u30EA\u30C3\u30AF: \u4E00\u6589\u7B49\u500D)", count);
+        msg[95] = L'\0';
+        show_toast(msg);
+    }
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void multi_cycle_layout(void)
+{
+    if (g_app.multi_count == 0) multi_start(2);
+    else if (g_app.multi_count == 2 && g_app.dir_count >= 3) multi_start(3);
+    else if (g_app.multi_count == 3 && g_app.dir_count >= 4) multi_start(4);
+    else {
+        int focus_idx = (g_app.multi_focus >= 0 && g_app.multi_focus < g_app.multi_count)
+            ? g_app.multi_idx[g_app.multi_focus] : -1;
+        multi_stop();
+        if (focus_idx >= 0 && focus_idx < g_app.dir_count) {
+            load_image_file(g_app.dir_entries[focus_idx].path, 0);
+        }
+        show_toast(L"\u30DE\u30EB\u30C1\u6BD4\u8F03\u3092\u7D42\u4E86\u3057\u307E\u3057\u305F");
+        InvalidateRect(g_app.hwnd, NULL, FALSE);
+    }
+}
+
+static void multi_step(int dir)
+{
+    int i;
+    if (g_app.multi_count <= 0 || g_app.dir_count <= 0) return;
+    for (i = 0; i < g_app.multi_count; i++) {
+        int idx, tries = 0;
+        if (g_app.multi_lock[i]) continue;
+        idx = g_app.multi_idx[i];
+        if (idx < 0) idx = 0;
+        do {
+            idx = (idx + dir + g_app.dir_count) % g_app.dir_count;
+            tries++;
+        } while (multi_is_idx_used(idx, i) && tries < g_app.dir_count);
+        g_app.multi_idx[i] = idx;
+        multi_load_slot(i);
+    }
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void multi_select_slot(int slot)
+{
+    int di, i;
+    wchar_t moved[MAX_PATH * 2];
+    if (slot < 0 || slot >= g_app.multi_count) return;
+    di = g_app.multi_idx[slot];
+    if (di < 0 || di >= g_app.dir_count || g_app.zip_arc) {
+        show_toast(L"\u66F8\u5EAB\u5185\u30D5\u30A1\u30A4\u30EB\u306F\u79FB\u52D5\u3067\u304D\u307E\u305B\u3093");
+        return;
+    }
+    if (!move_file_to_select_folder(g_app.dir_entries[di].path, moved, MAX_PATH * 2)) {
+        show_toast(L"\u9078\u5B9A\u30D5\u30A9\u30EB\u30C0\u3078\u306E\u79FB\u52D5\u306B\u5931\u6557\u3057\u307E\u3057\u305F");
+        return;
+    }
+    free(g_app.dir_entries[di].path);
+    free(g_app.dir_entries[di].name);
+    if (di < g_app.dir_count - 1) {
+        memmove(&g_app.dir_entries[di], &g_app.dir_entries[di + 1],
+                (size_t)(g_app.dir_count - 1 - di) * sizeof(DirEntry));
+    }
+    g_app.dir_count--;
+    if (g_app.dir_count < 2) {
+        multi_stop();
+        if (g_app.dir_count == 1) load_image_file(g_app.dir_entries[0].path, 0);
+        else { g_app.has_image = 0; img_loader_free(&g_app.loaded); }
+        InvalidateRect(g_app.hwnd, NULL, FALSE);
+        return;
+    }
+    for (i = 0; i < g_app.multi_count; i++) {
+        if (g_app.multi_idx[i] > di) g_app.multi_idx[i]--;
+    }
+    g_app.multi_lock[slot] = 0;
+    {
+        int cand = (di < g_app.dir_count) ? di : 0;
+        int tries = 0;
+        while (multi_is_idx_used(cand, slot) && tries < g_app.dir_count) {
+            cand = (cand + 1) % g_app.dir_count;
+            tries++;
+        }
+        g_app.multi_idx[slot] = cand;
+        multi_load_slot(slot);
+    }
+    {
+        wchar_t msg[128];
+        _snwprintf(msg, 127, L"\u9078\u5B9A\u79FB\u52D5: %ls", basename_w(moved));
+        msg[127] = L'\0';
+        show_toast(msg);
+    }
+    InvalidateRect(g_app.hwnd, NULL, FALSE);
+}
+
+static void paint_multi_compare(HDC hdc, int cw, int ch)
+{
+    int tree_ox = g_app.tree_visible ? g_app.tree_width : 0;
+    int bot_h = 28;
+    int avail_w = cw - tree_ox;
+    int avail_h = ch - bot_h;
+    int cols = (g_app.multi_count == 4) ? 2 : g_app.multi_count;
+    int rows = (g_app.multi_count == 4) ? 2 : 1;
+    int gap = 6;
+    int cell_w, cell_h, i;
+    RECT bot_r;
+
+    if (cols < 1 || rows < 1 || avail_w < 64 || avail_h < 64) return;
+    cell_w = (avail_w - gap * (cols + 1)) / cols;
+    cell_h = (avail_h - gap * (rows + 1)) / rows;
+
+    for (i = 0; i < g_app.multi_count; i++) {
+        int c = i % cols;
+        int r = i / cols;
+        int x0 = tree_ox + gap + c * (cell_w + gap);
+        int y0 = gap + r * (cell_h + gap);
+        int hdr_h = 26;
+        RECT pr, hdr_r, img_r, lr;
+        const LoadedImage *im = &g_app.multi_img[i];
+
+        SetRect(&pr, x0, y0, x0 + cell_w, y0 + cell_h);
+        g_app.multi_rects[i] = pr;
+
+        /* Panel background */
+        fill_alpha_rect(hdc, &pr, RGB(16, 18, 24), 235);
+
+        /* Header bar with filename + [LOCK] button */
+        SetRect(&hdr_r, x0, y0, x0 + cell_w, y0 + hdr_h);
+        fill_alpha_rect(hdc, &hdr_r,
+            (i == g_app.multi_focus) ? RGB(36, 62, 102) : RGB(24, 28, 38), 240);
+
+        SetRect(&lr, x0 + cell_w - 58, y0 + 3, x0 + cell_w - 4, y0 + hdr_h - 3);
+        g_app.multi_lock_rects[i] = lr;
+        fill_alpha_rect(hdc, &lr, g_app.multi_lock[i] ? RGB(200, 115, 30) : RGB(48, 54, 68), 235);
+        SetBkMode(hdc, TRANSPARENT);
+        SelectObject(hdc, g_app.hfont_small);
+        SetTextColor(hdc, RGB(255, 255, 255));
+        DrawTextW(hdc, g_app.multi_lock[i] ? L"LOCK" : L"FREE", -1, &lr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+        {
+            RECT tr;
+            wchar_t lbl[256];
+            const wchar_t *nm = (g_app.multi_idx[i] >= 0 && g_app.multi_idx[i] < g_app.dir_count)
+                ? basename_w(g_app.dir_entries[g_app.multi_idx[i]].name) : L"-";
+            SetRect(&tr, x0 + 8, y0, lr.left - 6, y0 + hdr_h);
+            _snwprintf(lbl, 255, L"[%d] %ls (%d/%d)", i + 1, nm, g_app.multi_idx[i] + 1, g_app.dir_count);
+            lbl[255] = L'\0';
+            SetTextColor(hdc, RGB(235, 242, 252));
+            DrawTextW(hdc, lbl, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        }
+
+        /* Image viewport */
+        SetRect(&img_r, x0 + 2, y0 + hdr_h + 2, x0 + cell_w - 2, y0 + cell_h - 2);
+        if (im->bgr && im->w > 0 && im->h > 0 && img_r.right > img_r.left && img_r.bottom > img_r.top) {
+            int vw = img_r.right - img_r.left;
+            int vh = img_r.bottom - img_r.top;
+            double z;
+            int dw, dh, dx, dy, saved;
+            BITMAPINFO bmi;
+
+            if (g_app.multi_zoom_100) {
+                z = g_app.multi_zoom;
+            } else {
+                double zx = (double)vw / (double)im->w;
+                double zy = (double)vh / (double)im->h;
+                z = (zx < zy) ? zx : zy;
+            }
+            dw = (int)((double)im->w * z + 0.5);
+            dh = (int)((double)im->h * z + 0.5);
+            if (dw < 1) dw = 1;
+            if (dh < 1) dh = 1;
+            dx = img_r.left + (vw - dw) / 2 + (g_app.multi_zoom_100 ? (int)g_app.multi_pan_x : 0);
+            dy = img_r.top  + (vh - dh) / 2 + (g_app.multi_zoom_100 ? (int)g_app.multi_pan_y : 0);
+
+            memset(&bmi, 0, sizeof(bmi));
+            bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+            bmi.bmiHeader.biWidth = im->w;
+            bmi.bmiHeader.biHeight = -im->h;
+            bmi.bmiHeader.biPlanes = 1;
+            bmi.bmiHeader.biBitCount = 24;
+            bmi.bmiHeader.biCompression = BI_RGB;
+
+            saved = SaveDC(hdc);
+            IntersectClipRect(hdc, img_r.left, img_r.top, img_r.right, img_r.bottom);
+            SetStretchBltMode(hdc, g_app.multi_dragging ? COLORONCOLOR : HALFTONE);
+            if (!g_app.multi_dragging) SetBrushOrgEx(hdc, 0, 0, NULL);
+            StretchDIBits(hdc, dx, dy, dw, dh, 0, 0, im->w, im->h,
+                          im->bgr, &bmi, DIB_RGB_COLORS, SRCCOPY);
+            RestoreDC(hdc, saved);
+        }
+
+        /* Focus/lock border */
+        {
+            COLORREF bc = g_app.multi_lock[i] ? RGB(220, 130, 40)
+                        : (i == g_app.multi_focus ? RGB(80, 155, 245) : RGB(52, 58, 72));
+            HPEN pen = CreatePen(PS_SOLID, (i == g_app.multi_focus || g_app.multi_lock[i]) ? 2 : 1, bc);
+            HGDIOBJ op = SelectObject(hdc, pen);
+            HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, pr.left, pr.top, pr.right, pr.bottom);
+            SelectObject(hdc, op);
+            SelectObject(hdc, ob);
+            DeleteObject(pen);
+        }
+    }
+
+    /* Bottom status/help bar */
+    SetRect(&bot_r, tree_ox, ch - bot_h, cw, ch);
+    fill_alpha_rect(hdc, &bot_r, RGB(14, 16, 22), 235);
+    SetBkMode(hdc, TRANSPARENT);
+    SelectObject(hdc, g_app.hfont_small);
+    SetTextColor(hdc, RGB(195, 206, 224));
+    {
+        wchar_t hint[256];
+        _snwprintf(hint, 255,
+            L"  \u30DE\u30EB\u30C1\u6BD4\u8F03 (%d\u679A)  |  %ls  |  [F8/2/3/4] \u679A\u6570  [\u2190/\u2192/\u30DB\u30A4\u30FC\u30EB] \u9001\u308A  [Shift+\u30AF\u30EA\u30C3\u30AF/C] \u4E00\u6589\u7B49\u500D  [\u30C9\u30E9\u30C3\u30B0] \u540C\u671F\u30B9\u30AF\u30ED\u30FC\u30EB  [Q/W/E/R] LOCK  [K/F10] \u9078\u5B9A  [Enter/Esc] \u7D42\u4E86",
+            g_app.multi_count,
+            g_app.multi_zoom_100 ? L"\u540C\u671F\u7B49\u500D\u4E2D" : L"\u30D5\u30A3\u30C3\u30C8\u8868\u793A");
+        hint[255] = L'\0';
+        DrawTextW(hdc, hint, -1, &bot_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+}
+
+static void watch_close(void)
+{
+    if (g_app.watch_handle != INVALID_HANDLE_VALUE && g_app.watch_handle != NULL) {
+        FindCloseChangeNotification(g_app.watch_handle);
+        g_app.watch_handle = INVALID_HANDLE_VALUE;
+    }
+    g_app.watch_dir[0] = L'\0';
+    g_app.watch_pending_ms = 0.0;
+}
+
+static void watch_update_for_current(void)
+{
+    wchar_t dir[MAX_PATH * 2];
+    const wchar_t *base;
+    size_t dlen;
+
+    if (!g_app.watch_enabled || g_app.zip_arc || g_app.include_subfolders || !g_app.cur_path[0] ||
+        wcsncmp(g_app.cur_path, L"zip://", 6) == 0) {
+        watch_close();
+        return;
+    }
+
+    base = basename_w(g_app.cur_path);
+    dlen = (size_t)(base - g_app.cur_path);
+    if (dlen == 0 || dlen >= MAX_PATH * 2) {
+        watch_close();
+        return;
+    }
+    memcpy(dir, g_app.cur_path, dlen * sizeof(wchar_t));
+    dir[dlen] = L'\0';
+    if (dlen > 3 && (dir[dlen - 1] == L'\\' || dir[dlen - 1] == L'/'))
+        dir[dlen - 1] = L'\0';
+
+    if (g_app.watch_handle != INVALID_HANDLE_VALUE && _wcsicmp(g_app.watch_dir, dir) == 0)
+        return;
+
+    watch_close();
+    g_app.watch_handle = FindFirstChangeNotificationW(
+        dir, FALSE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE);
+    if (g_app.watch_handle != INVALID_HANDLE_VALUE && g_app.watch_handle != NULL) {
+        wcsncpy(g_app.watch_dir, dir, MAX_PATH * 2 - 1);
+        g_app.watch_dir[MAX_PATH * 2 - 1] = L'\0';
+    } else {
+        g_app.watch_handle = INVALID_HANDLE_VALUE;
+    }
+}
+
+static void watch_poll_timer(HWND hwnd, double now)
+{
+    if (!g_app.watch_enabled || g_app.watch_handle == INVALID_HANDLE_VALUE || g_app.zip_arc)
+        return;
+
+    if (WaitForSingleObject(g_app.watch_handle, 0) == WAIT_OBJECT_0) {
+        FindNextChangeNotification(g_app.watch_handle);
+        g_app.watch_pending_ms = now + 350.0; /* Wait briefly for writer to finish */
+    }
+
+    if (g_app.watch_pending_ms > 0.0 && now >= g_app.watch_pending_ms) {
+        wchar_t pattern[MAX_PATH * 2];
+        WIN32_FIND_DATAW fd;
+        HANDLE hf;
+        wchar_t newest_path[MAX_PATH * 2] = L"";
+        uint64_t newest_mt = 0;
+
+        g_app.watch_pending_ms = 0.0;
+        if (g_app.gal_active || g_app.tour_active || g_app.multi_count > 0 || g_app.edit_tool != EDIT_TOOL_NONE)
+            return;
+
+        _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls\\*", g_app.watch_dir);
+        pattern[MAX_PATH * 2 - 1] = L'\0';
+        hf = FindFirstFileW(pattern, &fd);
+        if (hf == INVALID_HANDLE_VALUE)
+            return;
+
+        do {
+            wchar_t full[MAX_PATH * 2];
+            int i, known = 0;
+            uint64_t mt;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (!is_candidate_file(fd.cFileName)) continue;
+            _snwprintf(full, MAX_PATH * 2 - 1, L"%ls\\%ls", g_app.watch_dir, fd.cFileName);
+            full[MAX_PATH * 2 - 1] = L'\0';
+            for (i = 0; i < g_app.dir_count; i++) {
+                if (_wcsicmp(g_app.dir_entries[i].path, full) == 0) {
+                    known = 1;
+                    break;
+                }
+            }
+            if (!known) {
+                mt = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+                if (mt >= newest_mt) {
+                    newest_mt = mt;
+                    wcsncpy(newest_path, full, MAX_PATH * 2 - 1);
+                    newest_path[MAX_PATH * 2 - 1] = L'\0';
+                }
+            }
+        } while (FindNextFileW(hf, &fd));
+        FindClose(hf);
+
+        if (newest_path[0]) {
+            if (load_image_file(newest_path, 1)) {
+                wchar_t msg[160];
+                _snwprintf(msg, 159, L"\u65B0\u898F\u753B\u50CF\u3092\u691C\u51FA: %ls", basename_w(newest_path));
+                msg[159] = L'\0';
+                show_toast(msg);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+        }
+    }
+}
+
+static int uf_find(int *par, int x)
+{
+    while (par[x] != x) {
+        par[x] = par[par[x]];
+        x = par[x];
+    }
+    return x;
+}
+
+static void batch_apply_auto_levels(HWND hwnd)
+{
+    int *targets = NULL;
+    int tcnt = 0, i, ok_cnt = 0;
+    int use_sel = (g_app.gal_active && gal_selected_count() > 0);
+    wchar_t msg[256];
+
+    if (g_app.zip_arc || g_app.dir_count <= 0) {
+        show_toast(L"\u66F8\u5EAB\u5185\u3067\u306F\u4E00\u62EC\u9069\u7528\u3067\u304D\u307E\u305B\u3093");
+        return;
+    }
+
+    targets = (int *)malloc((size_t)g_app.dir_count * sizeof(int));
+    if (!targets) return;
+
+    for (i = 0; i < g_app.dir_count; i++) {
+        if (use_sel && (!g_app.gal_sel || i >= g_app.gal_sel_cnt || !g_app.gal_sel[i]))
+            continue;
+        if (is_zip_ext_w(g_app.dir_entries[i].path))
+            continue;
+        targets[tcnt++] = i;
+    }
+    if (tcnt == 0) {
+        free(targets);
+        show_toast(L"\u5BFE\u8C61\u306E\u753B\u50CF\u304C\u3042\u308A\u307E\u305B\u3093");
+        return;
+    }
+
+    _snwprintf(msg, 255,
+        L"%d \u679A\u306E\u753B\u50CF\u306B\u81EA\u52D5\u30EC\u30D9\u30EB\u88DC\u6B63 (\u4E2D\u592E\u91CD\u70B9\uFF0B\u6697\u90E8\u88DC\u6B63)\u3092\u4E00\u62EC\u9069\u7528\u3057\u3001\n"
+        L"\u5143\u30D5\u30A9\u30EB\u30C0\u5185\u306E \"_autolevel\" \u30D5\u30A9\u30EB\u30C0\u3078\u4FDD\u5B58\u3057\u307E\u3059\u3002\n\u5B9F\u884C\u3057\u307E\u3059\u304B\uFF1F",
+        tcnt);
+    msg[255] = L'\0';
+    if (MessageBoxW(hwnd, msg, L"\u81EA\u52D5\u30EC\u30D9\u30EB\u4E00\u62EC\u9069\u7528", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+        free(targets);
+        return;
+    }
+
+    SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    for (i = 0; i < tcnt; i++) {
+        const wchar_t *src = g_app.dir_entries[targets[i]].path;
+        const wchar_t *base = basename_w(src);
+        size_t dlen = (size_t)(base - src);
+        wchar_t out_dir[MAX_PATH * 2], out_path[MAX_PATH * 2], title[256];
+        LoadedImage im;
+
+        _snwprintf(title, 255, L"PICathunder - \u81EA\u52D5\u30EC\u30D9\u30EB\u4E00\u62EC\u51E6\u7406 (%d / %d) %ls",
+                   i + 1, tcnt, base);
+        title[255] = L'\0';
+        SetWindowTextW(hwnd, title);
+
+        if (dlen + 16 >= MAX_PATH * 2) continue;
+        memcpy(out_dir, src, dlen * sizeof(wchar_t));
+        out_dir[dlen] = L'\0';
+        wcscat(out_dir, L"_autolevel");
+        CreateDirectoryW(out_dir, NULL);
+
+        if (img_loader_load(src, 0, &im)) {
+            const wchar_t *dot = wcsrchr(base, L'.');
+            img_edit_auto_levels(&im);
+            if (dot && (_wcsicmp(dot, L".png") == 0 || _wcsicmp(dot, L".bmp") == 0 ||
+                        _wcsicmp(dot, L".jpg") == 0 || _wcsicmp(dot, L".jpeg") == 0)) {
+                _snwprintf(out_path, MAX_PATH * 2 - 1, L"%ls\\%ls", out_dir, base);
+            } else {
+                _snwprintf(out_path, MAX_PATH * 2 - 1, L"%ls\\%ls.jpg", out_dir, base);
+            }
+            out_path[MAX_PATH * 2 - 1] = L'\0';
+            if (img_edit_save_file(&im, out_path, 92))
+                ok_cnt++;
+            img_loader_free(&im);
+        }
+    }
+    free(targets);
+    SetCursor(LoadCursorW(NULL, IDC_ARROW));
+    update_title();
+
+    _snwprintf(msg, 255, L"%d / %d \u679A\u306B\u81EA\u52D5\u30EC\u30D9\u30EB\u88DC\u6B63\u3092\u9069\u7528\u3057\u307E\u3057\u305F (_autolevel)", ok_cnt, tcnt);
+    msg[255] = L'\0';
+    show_toast(msg);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void find_similar_images(HWND hwnd)
+{
+    int n = g_app.dir_count;
+    int limit = (n > 4000) ? 4000 : n;
+    uint64_t *hashes = NULL;
+    uint8_t *valid = NULL;
+    int *par = NULL, *gsize = NULL, *order = NULL;
+    int i, j, grp_cnt = 0, sim_total = 0;
+    wchar_t title[256], msg[256];
+
+    if (limit < 2) {
+        show_toast(L"\u6BD4\u8F03\u3059\u308B\u753B\u50CF\u304C2\u679A\u4EE5\u4E0A\u3042\u308A\u307E\u305B\u3093");
+        return;
+    }
+
+    hashes = (uint64_t *)calloc((size_t)limit, sizeof(uint64_t));
+    valid  = (uint8_t *)calloc((size_t)limit, 1);
+    par    = (int *)malloc((size_t)limit * sizeof(int));
+    gsize  = (int *)calloc((size_t)limit, sizeof(int));
+    order  = (int *)malloc((size_t)limit * sizeof(int));
+    if (!hashes || !valid || !par || !gsize || !order) {
+        free(hashes); free(valid); free(par); free(gsize); free(order);
+        return;
+    }
+
+    SetCursor(LoadCursorW(NULL, IDC_WAIT));
+    for (i = 0; i < limit; i++) {
+        LoadedImage im;
+        par[i] = i;
+        if ((i & 15) == 0) {
+            _snwprintf(title, 255, L"PICathunder - \u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22\u4E2D... (%d / %d)", i + 1, limit);
+            title[255] = L'\0';
+            SetWindowTextW(hwnd, title);
+        }
+        if (is_zip_ext_w(g_app.dir_entries[i].path))
+            continue;
+        memset(&im, 0, sizeof(im));
+        if (img_cache_get_thumb(g_app.dir_entries[i].path, &im) ||
+            img_loader_load(g_app.dir_entries[i].path, 64, &im)) {
+            hashes[i] = img_edit_compute_dhash64(&im);
+            valid[i] = 1;
+            img_loader_free(&im);
+        }
+    }
+
+    /* Cluster images with Hamming distance <= 8 (64-bit dHash, >=87.5% perceptual similarity) */
+    for (i = 0; i < limit; i++) {
+        if (!valid[i]) continue;
+        for (j = i + 1; j < limit; j++) {
+            uint64_t diff;
+            if (!valid[j]) continue;
+            diff = hashes[i] ^ hashes[j];
+            if (__builtin_popcountll(diff) <= 8) {
+                int ri = uf_find(par, i);
+                int rj = uf_find(par, j);
+                if (ri != rj) par[rj] = ri;
+            }
+        }
+    }
+
+    for (i = 0; i < limit; i++) {
+        if (valid[i]) gsize[uf_find(par, i)]++;
+    }
+
+    /* Collect all images belonging to clusters of size >= 2, grouped together */
+    for (i = 0; i < limit; i++) {
+        if (valid[i] && uf_find(par, i) == i && gsize[i] >= 2) {
+            grp_cnt++;
+            for (j = 0; j < limit; j++) {
+                if (valid[j] && uf_find(par, j) == i)
+                    order[sim_total++] = j;
+            }
+        }
+    }
+
+    SetCursor(LoadCursorW(NULL, IDC_ARROW));
+
+    if (sim_total < 2) {
+        free(hashes); free(valid); free(par); free(gsize); free(order);
+        update_title();
+        show_toast(L"\u985E\u4F3C\u753B\u50CF\u306F\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3067\u3057\u305F");
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+
+    /* Build a filtered list of similar groups and open in Gallery for instant side-by-side review */
+    {
+        DirEntry *ne = (DirEntry *)calloc((size_t)sim_total, sizeof(DirEntry));
+        if (ne) {
+            RECT rc;
+            for (i = 0; i < sim_total; i++) {
+                const DirEntry *src = &g_app.dir_entries[order[i]];
+                ne[i].path = _wcsdup(src->path);
+                ne[i].name = _wcsdup(src->name);
+                ne[i].size = src->size;
+                ne[i].mtime = src->mtime;
+                ne[i].rand_key = src->rand_key;
+            }
+            free_dir_list();
+            g_app.dir_entries = ne;
+            g_app.dir_count = sim_total;
+            g_app.dir_index = 0;
+            g_app.gal_group_mode = GAL_GRP_NONE;
+            gal_free_buffers();
+            g_app.gal_active = 1;
+            g_app.gal_scroll_y = 0;
+            g_app.gal_focus = 0;
+            g_app.gal_anchor = -1;
+            GetClientRect(hwnd, &rc);
+            gal_rebuild_layout(rc.right - rc.left);
+            gal_schedule_prefetch(rc.bottom - rc.top);
+            update_title();
+            _snwprintf(msg, 255, L"\u985E\u4F3C\u753B\u50CF: %d \u30B0\u30EB\u30FC\u30D7 (%d \u679A) \u3092\u691C\u51FA [F8:\u30DE\u30EB\u30C1\u6BD4\u8F03 / V:\u52DD\u3061\u629C\u304D]",
+                       grp_cnt, sim_total);
+            msg[255] = L'\0';
+            show_toast(msg);
+        }
+    }
+
+    free(hashes); free(valid); free(par); free(gsize); free(order);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void toggle_slideshow(HWND hwnd)
+{
+    if (g_app.slide_active) {
+        g_app.slide_active = 0;
+        show_toast(L"\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC\u3092\u505C\u6B62\u3057\u307E\u3057\u305F");
+    } else {
+        if (g_app.dir_count < 2) {
+            show_toast(L"\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC\u3059\u308B\u753B\u50CF\u304C2\u679A\u4EE5\u4E0A\u3042\u308A\u307E\u305B\u3093");
+            return;
+        }
+        g_app.gal_active = 0;
+        tour_stop();
+        multi_stop();
+        g_app.slide_active = 1;
+        g_app.slide_last_ms = now_ms();
+        {
+            wchar_t msg[128];
+            _snwprintf(msg, 127, L"\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC\u958B\u59CB (%.1f\u79D2\u9593\u9694 / F6\u30FB\u0045sc\u3067\u505C\u6B62)",
+                       (double)g_app.slide_interval_ms / 1000.0);
+            msg[127] = L'\0';
+            show_toast(msg);
+        }
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void edit_cmp_handle_btn(HWND hwnd, int btn)
+{
+    if (!g_app.has_image) return;
+    switch (btn) {
+    case 0:
+        edit_push_undo();
+        img_edit_auto_levels(&g_app.loaded);
+        edit_finish(L"\u81EA\u52D5\u30EC\u30D9\u30EB\u88DC\u6B63 (\u4E2D\u592E\u91CD\u70B9\uFF0B\u6697\u90E8\u88DC\u6B63)", 0);
+        break;
+    case 1:
+        edit_push_undo();
+        img_edit_brightness_contrast(&g_app.loaded, 10, 0);
+        edit_finish(L"\u660E\u308B\u3055 +10", 0);
+        break;
+    case 2:
+        edit_push_undo();
+        img_edit_brightness_contrast(&g_app.loaded, -10, 0);
+        edit_finish(L"\u660E\u308B\u3055 -10", 0);
+        break;
+    case 3:
+        edit_push_undo();
+        img_edit_brightness_contrast(&g_app.loaded, 0, 10);
+        edit_finish(L"\u30B3\u30F3\u30C8\u30E9\u30B9\u30C8 +10", 0);
+        break;
+    case 4:
+        edit_push_undo();
+        img_edit_brightness_contrast(&g_app.loaded, 0, -10);
+        edit_finish(L"\u30B3\u30F3\u30C8\u30E9\u30B9\u30C8 -10", 0);
+        break;
+    case 5:
+        edit_push_undo();
+        img_edit_sharpen(&g_app.loaded);
+        edit_finish(L"\u30B7\u30E3\u30FC\u30D7", 0);
+        break;
+    case 6:
+        edit_push_undo();
+        img_edit_grayscale(&g_app.loaded);
+        edit_finish(L"\u30B0\u30EC\u30FC\u30B9\u30B1\u30FC\u30EB", 0);
+        break;
+    case 7:
+        edit_push_undo();
+        img_edit_flip(&g_app.loaded, 1);
+        edit_finish(L"\u5DE6\u53F3\u53CD\u8EE2", 0);
+        break;
+    case 8:  edit_set_tool(EDIT_TOOL_CROP); break;
+    case 9:  edit_start_straighten(); break;
+    case 10: edit_resize_prompt(); break;
+    case 11: edit_undo(); break;
+    case 12:
+        if (g_app.edit_orig_img.bgr) {
+            edit_push_undo();
+            img_edit_clone(&g_app.edit_orig_img, &g_app.loaded);
+            edit_finish(L"\u7DE8\u96C6\u524D\u306E\u72B6\u614B\u306B\u30EA\u30BB\u30C3\u30C8\u3057\u307E\u3057\u305F", 1);
+        }
+        break;
+    case 13: (void)hwnd; edit_save_as_dialog(); break;
+    case 14: edit_cmp_exit(1); break;
+    case 15: edit_cmp_exit(0); break;
+    }
+}
+
+static void paint_edit_compare(HDC hdc, int cw, int ch)
+{
+    int y0 = MODE_BAR_H;
+    int top_h = y0 + 42, bot_h = 30, gap = 14, pad = 14;
+    int card_w = (cw - pad * 2 - gap) / 2;
+    int card_h = ch - top_h - bot_h - 16;
+    RECT top_r, bot_r;
+    int i;
+    static const int bw[16] = { 66, 46, 46, 56, 56, 52, 38, 42, 54, 42, 52, 42, 52, 48, 48, 48 };
+    const wchar_t *blbl[16] = {
+        L"\u81EA\u52D5\u30EC\u30D9\u30EB",
+        L"\u660E\u308B\u3055+", L"\u660E\u308B\u3055-",
+        L"\u30B3\u30F3\u30C8+", L"\u30B3\u30F3\u30C8-",
+        L"\u30B7\u30E3\u30FC\u30D7", L"\u767D\u9ED2", L"\u53CD\u8EE2",
+        L"\u5207\u308A\u629C\u304D", L"\u50BE\u304D", L"\u30EA\u30B5\u30A4\u30BA",
+        L"\u623B\u3059", L"\u30EA\u30BB\u30C3\u30C8",
+        L"\u4FDD\u5B58", L"\u78BA\u5B9A", L"\u7834\u68C4"
+    };
+
+    SetRect(&top_r, 0, y0, cw, top_h);
+    fill_alpha_rect(hdc, &top_r, RGB(14, 17, 24), 240);
+    {
+        int x = 10;
+        SetBkMode(hdc, TRANSPARENT);
+        SelectObject(hdc, g_app.hfont_small);
+        for (i = 0; i < 16; i++) {
+            RECT br;
+            int w = bw[i];
+            if (i == 13) {
+                int right_need = bw[13] + bw[14] + bw[15] + 24 + (g_app.windowed_mode ? 0 : 84);
+                int rx = cw - right_need;
+                if (rx > x + 8) x = rx;
+            }
+            SetRect(&br, x, y0 + 8, x + w, y0 + 34);
+            g_app.edit_cmp_btns[i] = br;
+            if (i == 13) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(55, 155, 90) : RGB(40, 120, 70), 235);
+            else if (i == 14) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(65, 135, 225) : RGB(45, 105, 190), 235);
+            else if (i == 15) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(195, 70, 70) : RGB(150, 52, 52), 235);
+            else fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(62, 74, 96) : RGB(36, 42, 56), 225);
+            SetTextColor(hdc, RGB(242, 246, 255));
+            DrawTextW(hdc, blbl[i], -1, &br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            x += w + 4;
+        }
+    }
+
+    {
+        double rel_x = 0.5, rel_y = 0.5;
+        if (g_app.edit_cmp_loupe) {
+            int src_card = (g_app.edit_cmp_loupe_x >= pad + card_w + gap / 2) ? 1 : 0;
+            RECT cr;
+            int cx0 = pad + src_card * (card_w + gap);
+            SetRect(&cr, cx0 + 4, top_h + 34, cx0 + card_w - 4, top_h + 8 + card_h - 4);
+            if (cr.right > cr.left && cr.bottom > cr.top) {
+                rel_x = (double)(g_app.edit_cmp_loupe_x - cr.left) / (double)(cr.right - cr.left);
+                rel_y = (double)(g_app.edit_cmp_loupe_y - cr.top)  / (double)(cr.bottom - cr.top);
+                if (rel_x < 0.0) rel_x = 0.0;
+                if (rel_x > 1.0) rel_x = 1.0;
+                if (rel_y < 0.0) rel_y = 0.0;
+                if (rel_y > 1.0) rel_y = 1.0;
+            }
+        }
+
+        for (i = 0; i < 2; i++) {
+            const LoadedImage *im = (i == 0 && g_app.edit_orig_img.bgr) ? &g_app.edit_orig_img : &g_app.loaded;
+            int x0 = pad + i * (card_w + gap);
+            int y0 = top_h + 8;
+            int hdr_h = 26;
+            RECT pr, hdr_r, img_r;
+            wchar_t hdr[128];
+
+            SetRect(&pr, x0, y0, x0 + card_w, y0 + card_h);
+            g_app.edit_cmp_cards[i] = pr;
+            fill_alpha_rect(hdc, &pr, RGB(18, 20, 27), 235);
+
+            SetRect(&hdr_r, x0, y0, x0 + card_w, y0 + hdr_h);
+            fill_alpha_rect(hdc, &hdr_r, (i == 0) ? RGB(42, 46, 58) : RGB(36, 78, 138), 240);
+            _snwprintf(hdr, 127, L"  %ls   (%d x %d px)",
+                       (i == 0) ? L"\u7DE8\u96C6\u524D (Before)" : L"\u7DE8\u96C6\u5F8C (After)",
+                       im->w, im->h);
+            hdr[127] = L'\0';
+            SetBkMode(hdc, TRANSPARENT);
+            SelectObject(hdc, g_app.hfont_ui);
+            SetTextColor(hdc, RGB(245, 248, 255));
+            DrawTextW(hdc, hdr, -1, &hdr_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            SetRect(&img_r, x0 + 4, y0 + hdr_h + 4, x0 + card_w - 4, y0 + card_h - 4);
+            if (im->bgr && im->w > 0 && im->h > 0 && img_r.right > img_r.left && img_r.bottom > img_r.top) {
+                int vw = img_r.right - img_r.left;
+                int vh = img_r.bottom - img_r.top;
+                double z;
+                int dw, dh, dx, dy, saved;
+                BITMAPINFO bmi;
+
+                memset(&bmi, 0, sizeof(bmi));
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = im->w;
+                bmi.bmiHeader.biHeight = -im->h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 24;
+                bmi.bmiHeader.biCompression = BI_RGB;
+
+                if (g_app.edit_cmp_loupe) {
+                    z = (double)g_app.tour_loupe_pct / 100.0;
+                    if (z < 0.5) z = 0.5;
+                    dw = (int)((double)im->w * z + 0.5);
+                    dh = (int)((double)im->h * z + 0.5);
+                    dx = img_r.left + vw / 2 - (int)(rel_x * (double)dw + 0.5);
+                    dy = img_r.top  + vh / 2 - (int)(rel_y * (double)dh + 0.5);
+                } else {
+                    double zx = (double)vw / (double)im->w;
+                    double zy = (double)vh / (double)im->h;
+                    z = (zx < zy) ? zx : zy;
+                    dw = (int)((double)im->w * z + 0.5);
+                    dh = (int)((double)im->h * z + 0.5);
+                    dx = img_r.left + (vw - dw) / 2;
+                    dy = img_r.top  + (vh - dh) / 2;
+                }
+                if (dw < 1) dw = 1;
+                if (dh < 1) dh = 1;
+
+                saved = SaveDC(hdc);
+                IntersectClipRect(hdc, img_r.left, img_r.top, img_r.right, img_r.bottom);
+                SetStretchBltMode(hdc, g_app.edit_cmp_loupe ? COLORONCOLOR : HALFTONE);
+                if (!g_app.edit_cmp_loupe) SetBrushOrgEx(hdc, 0, 0, NULL);
+                StretchDIBits(hdc, dx, dy, dw, dh, 0, 0, im->w, im->h,
+                              im->bgr, &bmi, DIB_RGB_COLORS, SRCCOPY);
+                RestoreDC(hdc, saved);
+            }
+
+            {
+                HPEN pen = CreatePen(PS_SOLID, (i == 1) ? 2 : 1, (i == 1) ? RGB(75, 145, 235) : RGB(62, 68, 84));
+                HGDIOBJ op = SelectObject(hdc, pen);
+                HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                Rectangle(hdc, pr.left, pr.top, pr.right, pr.bottom);
+                SelectObject(hdc, op);
+                SelectObject(hdc, ob);
+                DeleteObject(pen);
+            }
+        }
+    }
+
+    if (g_app.edit_cmp_loupe) {
+        RECT lr;
+        wchar_t lbuf[64];
+        SetRect(&lr, cw / 2 - 72, top_h + 14, cw / 2 + 72, top_h + 38);
+        fill_alpha_rect(hdc, &lr, RGB(20, 26, 40), 230);
+        _snwprintf(lbuf, 63, L"\u540C\u6642\u30EB\u30FC\u30DA %d%%", g_app.tour_loupe_pct);
+        lbuf[63] = L'\0';
+        SelectObject(hdc, g_app.hfont_small);
+        SetTextColor(hdc, RGB(255, 225, 120));
+        DrawTextW(hdc, lbuf, -1, &lr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
+    SetRect(&bot_r, 0, ch - bot_h, cw, ch);
+    fill_alpha_rect(hdc, &bot_r, RGB(14, 16, 22), 238);
+    SetBkMode(hdc, TRANSPARENT);
+    SelectObject(hdc, g_app.hfont_small);
+    SetTextColor(hdc, RGB(195, 206, 224));
+    DrawTextW(hdc,
+        L"  \u7DE8\u96C6\u30E2\u30FC\u30C9 (\u30D3\u30D5\u30A9\u30FC/\u30A2\u30D5\u30BF\u30FC\u6BD4\u8F03)  |  [Shift/\u53F3\u62BC\u3057] \u5DE6\u53F3\u540C\u6642\u62E1\u5927\u30EB\u30FC\u30DA (\u30DB\u30A4\u30FC\u30EB\u3067\u500D\u7387)  |  [Shift+U] \u81EA\u52D5\u30EC\u30D9\u30EB  [Ctrl+Z] \u623B\u3059  [Ctrl+S] \u4FDD\u5B58  [Enter] \u78BA\u5B9A  [Esc] \u7834\u68C4",
+        -1, &bot_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+}
+
+/* -------------------------------------------------------------------------
+ * ACDSee-style 4-Tab Mode Bar (表示 / ギャラリー / 編集 / ファイラ)
+ * ------------------------------------------------------------------------- */
+
+static int get_current_app_mode(void)
+{
+    if (g_app.filer_active) return APP_MODE_FILER;
+    if (g_app.gal_active)   return APP_MODE_GALLERY;
+    if (g_app.tour_active)  return APP_MODE_SELECT;
+    if (g_app.edit_cmp_active || g_app.edit_tool != EDIT_TOOL_NONE) return APP_MODE_EDIT;
+    if (g_app.book_mode || g_app.spread_mode) return APP_MODE_BOOK;
+    return APP_MODE_VIEW;
+}
+
+static void get_current_dir_for_ipc(wchar_t *out, size_t cap)
+{
+    const wchar_t *src;
+    wchar_t *sl;
+    if (!out || cap == 0) return;
+    out[0] = L'\0';
+    if (g_app.filer_active && g_app.filer.cur_dir[0]) {
+        wcsncpy(out, g_app.filer.cur_dir, cap - 1);
+        out[cap - 1] = L'\0';
+        return;
+    }
+    src = g_app.zip_arc ? g_app.zip_path : g_app.cur_path;
+    if (src && src[0]) {
+        wcsncpy(out, src, cap - 1);
+        out[cap - 1] = L'\0';
+        sl = wcsrchr(out, L'\\');
+        if (!sl) sl = wcsrchr(out, L'/');
+        if (sl) {
+            if (sl == out + 2 && out[1] == L':') sl[1] = L'\0';
+            else *sl = L'\0';
+        }
+        return;
+    }
+    GetCurrentDirectoryW((DWORD)(cap - 1), out);
+    out[cap - 1] = L'\0';
+}
+
+static void filer_ensure_init(void)
+{
+    if (!g_app.filer_inited) {
+        filer_init(&g_app.filer);
+        g_app.filer_inited = 1;
+    }
+}
+
+static void switch_app_mode(HWND hwnd, int mode)
+{
+    int cur = get_current_app_mode();
+    if (cur == mode) return;
+
+    if (mode == APP_MODE_EDIT && !g_app.has_image) {
+        show_toast(L"\u7DE8\u96C6\u3059\u308B\u753B\u50CF\u3092\u5148\u306B\u958B\u3044\u3066\u304F\u3060\u3055\u3044");
+        return;
+    }
+
+    /* Exit current specialized modes cleanly */
+    if (g_app.edit_cmp_active && mode != APP_MODE_EDIT)
+        edit_cmp_exit(1);
+    if (g_app.edit_tool != EDIT_TOOL_NONE && mode != APP_MODE_EDIT) {
+        g_app.edit_tool = EDIT_TOOL_NONE;
+        g_app.edit_dragging = 0;
+        g_app.crop_drag_mode = 0;
+        g_app.straighten_mode = 0;
+        g_app.straighten_dragging = 0;
+    }
+    if (g_app.tour_active) tour_stop();
+    if (g_app.multi_count > 0) multi_stop();
+    g_app.slide_active = 0;
+
+    if (mode == APP_MODE_VIEW) {
+        int was_spread = g_app.spread_mode;
+        g_app.gal_active = 0;
+        g_app.filer_active = 0;
+        g_app.book_mode = 0;
+        g_app.spread_mode = 0;
+        g_app.return_to_filer = 0;
+        if (was_spread && g_app.has_image && g_app.cur_path[0])
+            load_image_file(g_app.cur_path, 0);
+        else if (g_app.has_image)
+            schedule_prefetch();
+    } else if (mode == APP_MODE_BOOK) {
+        int was_spread = g_app.spread_mode;
+        g_app.gal_active = 0;
+        g_app.filer_active = 0;
+        g_app.book_mode = 1;
+        g_app.spread_mode = 1;
+        g_app.page_flip_fx = 1;
+        g_app.return_to_filer = 0;
+        if (!was_spread && g_app.has_image && g_app.cur_path[0])
+            load_image_file(g_app.cur_path, 0);
+        else if (g_app.has_image)
+            schedule_prefetch();
+    } else if (mode == APP_MODE_GALLERY) {
+        int from_filer = g_app.filer_active;
+        g_app.filer_active = 0;
+        g_app.book_mode = 0;
+        g_app.return_to_filer = 0;
+        if (from_filer && g_app.filer.cur_dir[0]) {
+            for (int fi = 0; fi < g_app.filer.count; fi++) {
+                if (g_app.filer.entries[fi].is_image) {
+                    build_dir_list(g_app.filer.entries[fi].path);
+                    break;
+                }
+            }
+        }
+        gal_open();
+    } else if (mode == APP_MODE_SELECT) {
+        int from_filer = g_app.filer_active;
+        g_app.gal_active = 0;
+        g_app.filer_active = 0;
+        g_app.book_mode = 0;
+        g_app.return_to_filer = 0;
+        if (from_filer && g_app.filer.cur_dir[0]) {
+            for (int fi = 0; fi < g_app.filer.count; fi++) {
+                if (g_app.filer.entries[fi].is_image) {
+                    build_dir_list(g_app.filer.entries[fi].path);
+                    break;
+                }
+            }
+        }
+        tour_start();
+    } else if (mode == APP_MODE_EDIT) {
+        g_app.gal_active = 0;
+        g_app.filer_active = 0;
+        g_app.book_mode = 0;
+        edit_cmp_enter();
+    } else if (mode == APP_MODE_FILER) {
+        wchar_t dir[MAX_PATH * 2];
+        const wchar_t *sel_name = NULL;
+        get_current_dir_for_ipc(dir, MAX_PATH * 2);
+        if (!g_app.zip_arc && g_app.cur_path[0]) {
+            const wchar_t *sl = wcsrchr(g_app.cur_path, L'\\');
+            if (sl && sl[1]) sel_name = sl + 1;
+        }
+        g_app.gal_active = 0;
+        g_app.book_mode = 0;
+        filer_ensure_init();
+        if (dir[0])
+            filer_set_dir(&g_app.filer, dir, sel_name);
+        else
+            filer_refresh(&g_app.filer);
+        filer_query_partner_dir(&g_app.filer, hwnd);
+        g_app.filer_active = 1;
+        g_app.return_to_filer = 0;
+    }
+    apply_tree_visibility_for_mode(hwnd, get_current_app_mode());
+    update_title();
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void draw_mode_tabs(HDC hdc, int cw)
+{
+    const wchar_t *labels_full[6] = {
+        L_(L"\u8868\u793A(Ctrl+1)", L"View(Ctrl+1)"),
+        L_(L"\u30B5\u30E0\u30CD(Ctrl+2)", L"Thumbs(Ctrl+2)"),
+        L_(L"\u8AAD\u66F8(Ctrl+3)", L"Book(Ctrl+3)"),
+        L_(L"\u7DE8\u96C6(Ctrl+4)", L"Edit(Ctrl+4)"),
+        L_(L"\u9078\u5225(Ctrl+5)", L"Select(Ctrl+5)"),
+        L_(L"\u30D5\u30A1\u30A4\u30E9(Ctrl+6)", L"Filer(Ctrl+6)")
+    };
+    const wchar_t *labels_short[6] = {
+        L_(L"\u8868\u793A(1)", L"View(1)"),
+        L_(L"\u30B5\u30E0\u30CD(2)", L"Thumbs(2)"),
+        L_(L"\u8AAD\u66F8(3)", L"Book(3)"),
+        L_(L"\u7DE8\u96C6(4)", L"Edit(4)"),
+        L_(L"\u9078\u5225(5)", L"Select(5)"),
+        L_(L"\u30D5\u30A1\u30A4\u30E9(6)", L"Filer(6)")
+    };
+    const wchar_t **labels = labels_full;
+    int tws[6];
+    int cur = get_current_app_mode();
+    int i, x, tot = 0;
+    int max_tabs_w = cw - (g_app.windowed_mode ? 20 : 104);
+    RECT bar_r;
+
+    if (is_fitwin_image_only()) {
+        for (i = 0; i < 6; i++) SetRectEmpty(&g_app.mode_tab_rects[i]);
+        return;
+    }
+
+    SetRect(&bar_r, 0, 0, cw, MODE_BAR_H);
+    fill_alpha_rect(hdc, &bar_r, RGB(12, 15, 22), 248);
+    {
+        HPEN pen = CreatePen(PS_SOLID, 1, RGB(38, 46, 64));
+        HGDIOBJ op = SelectObject(hdc, pen);
+        MoveToEx(hdc, 0, MODE_BAR_H - 1, NULL);
+        LineTo(hdc, cw, MODE_BAR_H - 1);
+        SelectObject(hdc, op);
+        DeleteObject(pen);
+    }
+
+    SetBkMode(hdc, TRANSPARENT);
+    SelectObject(hdc, g_app.hfont_small);
+
+    for (i = 0; i < 6; i++) {
+        SIZE sz = {0, 0};
+        GetTextExtentPoint32W(hdc, labels_full[i], (int)wcslen(labels_full[i]), &sz);
+        tws[i] = sz.cx + 16;
+        tot += tws[i] + 4;
+    }
+    if (tot > max_tabs_w) {
+        labels = labels_short;
+        for (i = 0; i < 6; i++) {
+            SIZE sz = {0, 0};
+            GetTextExtentPoint32W(hdc, labels_short[i], (int)wcslen(labels_short[i]), &sz);
+            tws[i] = sz.cx + 12;
+        }
+    }
+
+    x = 8;
+    for (i = 0; i < 6; i++) {
+        RECT tr;
+        int active = (i == cur);
+        int hov = (i == g_app.mode_tab_hover);
+        SetRect(&tr, x, 3, x + tws[i], MODE_BAR_H - 2);
+        g_app.mode_tab_rects[i] = tr;
+        if (active) {
+            fill_alpha_rect(hdc, &tr, (i == APP_MODE_FILER) ? RGB(42, 92, 152) : RGB(45, 98, 175), 245);
+            {
+                RECT ul;
+                SetRect(&ul, tr.left + 4, tr.bottom - 2, tr.right - 4, tr.bottom);
+                HBRUSH br = CreateSolidBrush((i == APP_MODE_FILER) ? RGB(255, 210, 95) : RGB(125, 200, 255));
+                FillRect(hdc, &ul, br);
+                DeleteObject(br);
+            }
+        } else if (hov) {
+            fill_alpha_rect(hdc, &tr, RGB(38, 46, 66), 230);
+        }
+        SetTextColor(hdc, active ? RGB(255, 255, 255) : RGB(182, 195, 220));
+        DrawTextW(hdc, labels[i], -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        x += tws[i] + 4;
+    }
+
+    {
+        RECT badge;
+        int rx = cw - (g_app.windowed_mode ? 10 : 94);
+        if (rx - (x + 12) > 90) {
+            const wchar_t *btxt = (cur == APP_MODE_FILER)
+                ? L_(L"[\u30D5\u30A1\u30A4\u30EB\u64CD\u4F5C\u53EF]", L"[File Ops]")
+                : (cur == APP_MODE_EDIT)
+                    ? L_(L"[\u753B\u50CF\u7DE8\u96C6\u30E2\u30FC\u30C9]", L"[Image Edit]")
+                    : (cur == APP_MODE_SELECT)
+                        ? L_(L"[\u52DD\u3061\u629C\u304D\u9078\u5225]", L"[Cull / Select]")
+                        : L_(L"[\u95B2\u89A7\u5C02\u7528]", L"[View Only]");
+            SetRect(&badge, x + 12, 0, rx, MODE_BAR_H);
+            SetTextColor(hdc, (cur == APP_MODE_FILER) ? RGB(255, 215, 115) : RGB(130, 150, 180));
+            DrawTextW(hdc, btxt, -1, &badge, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
+}
+
+static int hit_test_mode_tabs(int x, int y)
+{
+    POINT pt = { x, y };
+    int i;
+    for (i = 0; i < 6; i++) {
+        if (!IsRectEmpty(&g_app.mode_tab_rects[i]) && PtInRect(&g_app.mode_tab_rects[i], pt))
+            return i;
+    }
+    return -1;
 }
 
 static void paint_scene(HWND hwnd)
@@ -5386,8 +7930,12 @@ static void paint_scene(HWND hwnd)
     hMem = CreateCompatibleDC(hdc);
     HGDIOBJ old_bb = SelectObject(hMem, g_app.hbm_backbuf);
 
-    /* 1. Draw background (pseudo-translucent desktop capture or solid dark) */
-    if (g_app.backdrop_mode && !g_app.windowed_mode && g_app.hbm_backdrop) {
+    /* 1. Draw background (real translucent colorkey, desktop capture dim, or solid dark) */
+    if (g_app.alpha_layer_active && !g_app.windowed_mode) {
+        HBRUSH br = CreateSolidBrush(BACKDROP_COLORKEY);
+        FillRect(hMem, &rc, br);
+        DeleteObject(br);
+    } else if (g_app.backdrop_mode == BACKDROP_CAPTURE && !g_app.windowed_mode && g_app.hbm_backdrop) {
         HDC hBg = CreateCompatibleDC(hdc);
         HGDIOBJ old_bg = SelectObject(hBg, g_app.hbm_backdrop);
         BitBlt(hMem, 0, 0, cw, ch, hBg, 0, 0, SRCCOPY);
@@ -5399,9 +7947,39 @@ static void paint_scene(HWND hwnd)
         DeleteObject(br);
     }
 
+    /* 1.35. MIEL/FD Filer mode */
+    if (g_app.filer_active) {
+        int left_x = g_app.tree_visible ? g_app.tree_width : 0;
+        filer_paint(&g_app.filer, hMem, g_app.hfont_ui, g_app.hfont_small,
+                    left_x, MODE_BAR_H, cw, ch, g_app.tree_visible);
+        paint_folder_tree(hMem, ch);
+        draw_mode_tabs(hMem, cw);
+        draw_top_right_controls(hMem, cw);
+        draw_help_overlay(hMem, cw, ch);
+        if (g_app.toast_text[0] && now_ms() < g_app.toast_until_ms) {
+            SIZE sz = {0, 0};
+            RECT tr;
+            SelectObject(hMem, g_app.hfont_ui);
+            GetTextExtentPoint32W(hMem, g_app.toast_text, (int)wcslen(g_app.toast_text), &sz);
+            SetRect(&tr, (cw - sz.cx) / 2 - 18, ch - 82, (cw + sz.cx) / 2 + 18, ch - 52);
+            fill_alpha_rect(hMem, &tr, RGB(20, 24, 34), 228);
+            SetBkMode(hMem, TRANSPARENT);
+            SetTextColor(hMem, RGB(255, 225, 130));
+            DrawTextW(hMem, g_app.toast_text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        BitBlt(hdc, 0, 0, cw, ch, hMem, 0, 0, SRCCOPY);
+        SelectObject(hMem, old_bb);
+        DeleteDC(hMem);
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
     /* 1.4. Justified Gallery thumbnail view */
     if (g_app.gal_active) {
         paint_gallery(hMem, cw, ch);
+        paint_folder_tree(hMem, ch);
+        draw_mode_tabs(hMem, cw);
+        draw_top_right_controls(hMem, cw);
         draw_help_overlay(hMem, cw, ch);
         if (g_app.toast_text[0] && now_ms() < g_app.toast_until_ms) {
             SIZE sz = {0, 0};
@@ -5421,9 +7999,58 @@ static void paint_scene(HWND hwnd)
         return;
     }
 
+    /* 1.42. Before/After Edit Comparison mode (tournament-style side-by-side UI) */
+    if (g_app.edit_cmp_active && g_app.edit_tool == EDIT_TOOL_NONE && g_app.has_image) {
+        paint_edit_compare(hMem, cw, ch);
+        draw_mode_tabs(hMem, cw);
+        draw_top_right_controls(hMem, cw);
+        draw_help_overlay(hMem, cw, ch);
+        if (g_app.toast_text[0] && now_ms() < g_app.toast_until_ms) {
+            SIZE sz = {0, 0};
+            RECT tr;
+            SelectObject(hMem, g_app.hfont_ui);
+            GetTextExtentPoint32W(hMem, g_app.toast_text, (int)wcslen(g_app.toast_text), &sz);
+            SetRect(&tr, (cw - sz.cx) / 2 - 18, ch - 72, (cw + sz.cx) / 2 + 18, ch - 42);
+            fill_alpha_rect(hMem, &tr, RGB(20, 24, 34), 220);
+            SetBkMode(hMem, TRANSPARENT);
+            SetTextColor(hMem, RGB(240, 246, 255));
+            DrawTextW(hMem, g_app.toast_text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        BitBlt(hdc, 0, 0, cw, ch, hMem, 0, 0, SRCCOPY);
+        SelectObject(hMem, old_bb);
+        DeleteDC(hMem);
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
+    /* 1.45. 2-4 image Multi-Compare mode (F8) */
+    if (g_app.multi_count > 0) {
+        paint_multi_compare(hMem, cw, ch);
+        paint_folder_tree(hMem, ch);
+        draw_help_overlay(hMem, cw, ch);
+        if (g_app.toast_text[0] && now_ms() < g_app.toast_until_ms) {
+            SIZE sz = {0, 0};
+            RECT tr;
+            SelectObject(hMem, g_app.hfont_ui);
+            GetTextExtentPoint32W(hMem, g_app.toast_text, (int)wcslen(g_app.toast_text), &sz);
+            SetRect(&tr, (cw - sz.cx) / 2 - 18, ch - 72, (cw + sz.cx) / 2 + 18, ch - 42);
+            fill_alpha_rect(hMem, &tr, RGB(20, 24, 34), 220);
+            SetBkMode(hMem, TRANSPARENT);
+            SetTextColor(hMem, RGB(240, 246, 255));
+            DrawTextW(hMem, g_app.toast_text, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+        BitBlt(hdc, 0, 0, cw, ch, hMem, 0, 0, SRCCOPY);
+        SelectObject(hMem, old_bb);
+        DeleteDC(hMem);
+        EndPaint(hwnd, &ps);
+        return;
+    }
+
     /* 1.5. Tournament comparison mode renders side-by-side UI */
     if (g_app.tour_active) {
         paint_tournament(hMem, cw, ch);
+        draw_mode_tabs(hMem, cw);
+        draw_top_right_controls(hMem, cw);
         draw_help_overlay(hMem, cw, ch);
         if (g_app.toast_text[0] && now_ms() < g_app.toast_until_ms) {
             SIZE sz = {0, 0};
@@ -5474,13 +8101,17 @@ static void paint_scene(HWND hwnd)
             dx = (dw > cw) ? -(int)((double)(dw - cw) * tx + 0.5) : ((cw - dw) / 2);
             dy = (dh > ch) ? -(int)((double)(dh - ch) * ty + 0.5) : ((ch - dh) / 2);
         } else {
-            z = g_app.fit_mode ? calc_fit_zoom(cw, ch, iw, ih) : g_app.zoom;
+            int tree_ox = g_app.tree_visible ? g_app.tree_width : 0;
+            int top_oy = view_top_offset();
+            int eff_w = (cw - tree_ox > 64) ? (cw - tree_ox) : cw;
+            int eff_h = (ch - top_oy > 64) ? (ch - top_oy) : ch;
+            z = g_app.fit_mode ? calc_fit_zoom(eff_w, eff_h, iw, ih) : g_app.zoom;
             dw = (int)((double)iw * z + 0.5);
             dh = (int)((double)ih * z + 0.5);
             if (dw < 1) dw = 1;
             if (dh < 1) dh = 1;
-            dx = (int)((double)cw * 0.5 + g_app.pan_x - (double)dw * 0.5 + 0.5);
-            dy = (int)((double)ch * 0.5 + g_app.pan_y - (double)dh * 0.5 + 0.5);
+            dx = tree_ox + (int)((double)eff_w * 0.5 + g_app.pan_x - (double)dw * 0.5 + 0.5);
+            dy = top_oy + (int)((double)eff_h * 0.5 + g_app.pan_y - (double)dh * 0.5 + 0.5);
         }
 
         SetRect(&g_app.last_img_rect, dx, dy, dx + dw, dy + dh);
@@ -5541,7 +8172,8 @@ static void paint_scene(HWND hwnd)
             }
         }
 
-        /* Page-flip transition (old page peels/slides off with fold highlight & shadow) */
+        /* Page-flip transition: realistic center-spine book turn in 2-page spread,
+           or single-sheet turn in single-page mode */
         if (g_app.flip_active && g_app.flip_prev.bgr) {
             double elapsed = now_ms() - g_app.flip_start_ms;
             double dur = (double)(g_app.page_flip_dur_ms >= 100 ? g_app.page_flip_dur_ms : 520);
@@ -5553,37 +8185,165 @@ static void paint_scene(HWND hwnd)
                 double ease = 0.5 - 0.5 * cos(3.14159265358979323846 * t);
                 int pw = g_app.flip_prev.w;
                 int ph = g_app.flip_prev.h;
-                int vis_w = (int)((double)dw * (1.0 - ease) + 0.5);
-                int peel_left = (g_app.manga_rtl ? (g_app.flip_dir < 0) : (g_app.flip_dir > 0));
-                if (vis_w > 2) {
-                    BITMAPINFO pbmi;
-                    int dst_x = peel_left ? dx : (dx + dw - vis_w);
-                    int src_w = (int)((double)pw * (1.0 - ease) + 0.5);
-                    int src_x = peel_left ? (pw - src_w) : 0;
-                    int edge_x = peel_left ? (dx + vis_w) : (dx + dw - vis_w);
-                    if (src_w < 1) src_w = 1;
+                BITMAPINFO pbmi, nbmi;
 
-                    memset(&pbmi, 0, sizeof(pbmi));
-                    pbmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-                    pbmi.bmiHeader.biWidth = pw;
-                    pbmi.bmiHeader.biHeight = -ph;
-                    pbmi.bmiHeader.biPlanes = 1;
-                    pbmi.bmiHeader.biBitCount = 24;
-                    pbmi.bmiHeader.biCompression = BI_RGB;
+                memset(&pbmi, 0, sizeof(pbmi));
+                pbmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                pbmi.bmiHeader.biWidth = pw;
+                pbmi.bmiHeader.biHeight = -ph;
+                pbmi.bmiHeader.biPlanes = 1;
+                pbmi.bmiHeader.biBitCount = 24;
+                pbmi.bmiHeader.biCompression = BI_RGB;
 
-                    SetStretchBltMode(hMem, COLORONCOLOR);
-                    StretchDIBits(
-                        hMem,
-                        dst_x, dy, vis_w, dh,
-                        src_x, 0, src_w, ph,
-                        g_app.flip_prev.bgr, &pbmi, DIB_RGB_COLORS, SRCCOPY);
+                memset(&nbmi, 0, sizeof(nbmi));
+                nbmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                nbmi.bmiHeader.biWidth = iw;
+                nbmi.bmiHeader.biHeight = -ih;
+                nbmi.bmiHeader.biPlanes = 1;
+                nbmi.bmiHeader.biBitCount = 24;
+                nbmi.bmiHeader.biCompression = BI_RGB;
 
-                    /* Paper fold highlight & cast shadow along the peel edge */
+                SetStretchBltMode(hMem, COLORONCOLOR);
+
+                if (g_app.spread_showing_two && dw >= 8 && pw >= 8 && iw >= 8) {
+                    /* True book page turn around center spine */
+                    int half_dw = dw / 2;
+                    int right_dw = dw - half_dw;
+                    int spine_x = dx + half_dw;
+                    int half_pw = pw / 2;
+                    int half_iw = iw / 2;
+                    /* RTL next (flip_dir > 0) turns left page over to right; LTR next turns right to left */
+                    int turn_l2r = g_app.manga_rtl ? (g_app.flip_dir > 0) : (g_app.flip_dir < 0);
+                    double ang = ease * 3.14159265358979323846;
+                    double c = cos(ang);
+                    double s = sin(ang);
+                    RECT sh_r, hl_r, dim_r;
+
+                    if (turn_l2r) {
+                        /* Right half still shows OLD right page underneath throughout the turn */
+                        StretchDIBits(hMem,
+                            spine_x, dy, right_dw, dh,
+                            half_pw, 0, pw - half_pw, ph,
+                            g_app.flip_prev.bgr, &pbmi, DIB_RGB_COLORS, SRCCOPY);
+
+                        if (c >= 0.0) {
+                            /* First half (0..90 deg): OLD left page lifts toward center spine */
+                            int page_w = (int)((double)half_dw * c + 0.5);
+                            if (page_w > 1) {
+                                int px = spine_x - page_w;
+                                /* Cast shadow onto newly revealed NEW left page */
+                                int sw = (int)(32.0 * s + 6.0);
+                                SetRect(&sh_r, (px - sw > dx) ? (px - sw) : dx, dy, px, dy + dh);
+                                if (sh_r.right > sh_r.left)
+                                    fill_alpha_rect(hMem, &sh_r, RGB(0, 0, 0), (BYTE)(145.0 * s));
+
+                                StretchDIBits(hMem,
+                                    px, dy, page_w, dh,
+                                    0, 0, half_pw, ph,
+                                    g_app.flip_prev.bgr, &pbmi, DIB_RGB_COLORS, SRCCOPY);
+
+                                /* Subtle shading as page tilts away from light + bright curl edge */
+                                SetRect(&dim_r, px, dy, spine_x, dy + dh);
+                                fill_alpha_rect(hMem, &dim_r, RGB(0, 0, 0), (BYTE)(75.0 * s));
+                                SetRect(&hl_r, px, dy, (px + 10 < spine_x) ? (px + 10) : spine_x, dy + dh);
+                                fill_alpha_rect(hMem, &hl_r, RGB(245, 248, 255), (BYTE)(85.0 * s));
+                            }
+                        } else {
+                            /* Second half (90..180 deg): NEW right page lays down from spine to right */
+                            int page_w = (int)((double)right_dw * (-c) + 0.5);
+                            if (page_w > 1) {
+                                int edge_x = spine_x + page_w;
+                                int sw = (int)(32.0 * s + 6.0);
+                                /* Cast shadow onto OLD right page ahead of landing edge */
+                                SetRect(&sh_r, edge_x, dy, (edge_x + sw < dx + dw) ? (edge_x + sw) : (dx + dw), dy + dh);
+                                if (sh_r.right > sh_r.left)
+                                    fill_alpha_rect(hMem, &sh_r, RGB(0, 0, 0), (BYTE)(145.0 * s));
+
+                                StretchDIBits(hMem,
+                                    spine_x, dy, page_w, dh,
+                                    half_iw, 0, iw - half_iw, ih,
+                                    pixels, &nbmi, DIB_RGB_COLORS, SRCCOPY);
+
+                                SetRect(&dim_r, spine_x, dy, edge_x, dy + dh);
+                                fill_alpha_rect(hMem, &dim_r, RGB(0, 0, 0), (BYTE)(65.0 * s));
+                                SetRect(&hl_r, (edge_x - 10 > spine_x) ? (edge_x - 10) : spine_x, dy, edge_x, dy + dh);
+                                fill_alpha_rect(hMem, &hl_r, RGB(245, 248, 255), (BYTE)(85.0 * s));
+                            }
+                        }
+                    } else {
+                        /* Left half still shows OLD left page underneath throughout the turn */
+                        StretchDIBits(hMem,
+                            dx, dy, half_dw, dh,
+                            0, 0, half_pw, ph,
+                            g_app.flip_prev.bgr, &pbmi, DIB_RGB_COLORS, SRCCOPY);
+
+                        if (c >= 0.0) {
+                            /* First half (0..90 deg): OLD right page lifts toward center spine */
+                            int page_w = (int)((double)right_dw * c + 0.5);
+                            if (page_w > 1) {
+                                int edge_x = spine_x + page_w;
+                                int sw = (int)(32.0 * s + 6.0);
+                                SetRect(&sh_r, edge_x, dy, (edge_x + sw < dx + dw) ? (edge_x + sw) : (dx + dw), dy + dh);
+                                if (sh_r.right > sh_r.left)
+                                    fill_alpha_rect(hMem, &sh_r, RGB(0, 0, 0), (BYTE)(145.0 * s));
+
+                                StretchDIBits(hMem,
+                                    spine_x, dy, page_w, dh,
+                                    half_pw, 0, pw - half_pw, ph,
+                                    g_app.flip_prev.bgr, &pbmi, DIB_RGB_COLORS, SRCCOPY);
+
+                                SetRect(&dim_r, spine_x, dy, edge_x, dy + dh);
+                                fill_alpha_rect(hMem, &dim_r, RGB(0, 0, 0), (BYTE)(75.0 * s));
+                                SetRect(&hl_r, (edge_x - 10 > spine_x) ? (edge_x - 10) : spine_x, dy, edge_x, dy + dh);
+                                fill_alpha_rect(hMem, &hl_r, RGB(245, 248, 255), (BYTE)(85.0 * s));
+                            }
+                        } else {
+                            /* Second half (90..180 deg): NEW left page lays down from spine to left */
+                            int page_w = (int)((double)half_dw * (-c) + 0.5);
+                            if (page_w > 1) {
+                                int px = spine_x - page_w;
+                                int sw = (int)(32.0 * s + 6.0);
+                                SetRect(&sh_r, (px - sw > dx) ? (px - sw) : dx, dy, px, dy + dh);
+                                if (sh_r.right > sh_r.left)
+                                    fill_alpha_rect(hMem, &sh_r, RGB(0, 0, 0), (BYTE)(145.0 * s));
+
+                                StretchDIBits(hMem,
+                                    px, dy, page_w, dh,
+                                    0, 0, half_iw, ih,
+                                    pixels, &nbmi, DIB_RGB_COLORS, SRCCOPY);
+
+                                SetRect(&dim_r, px, dy, spine_x, dy + dh);
+                                fill_alpha_rect(hMem, &dim_r, RGB(0, 0, 0), (BYTE)(65.0 * s));
+                                SetRect(&hl_r, px, dy, (px + 10 < spine_x) ? (px + 10) : spine_x, dy + dh);
+                                fill_alpha_rect(hMem, &hl_r, RGB(245, 248, 255), (BYTE)(85.0 * s));
+                            }
+                        }
+                    }
+
+                    /* Center spine crease shadow */
                     {
+                        RECT sp_r;
+                        SetRect(&sp_r, spine_x - 5, dy, spine_x + 5, dy + dh);
+                        fill_alpha_rect(hMem, &sp_r, RGB(0, 0, 0), 95);
+                    }
+                } else {
+                    /* Single-page mode: sheet turns toward binding edge */
+                    int vis_w = (int)((double)dw * (1.0 - ease) + 0.5);
+                    int peel_left = (g_app.manga_rtl ? (g_app.flip_dir < 0) : (g_app.flip_dir > 0));
+                    if (vis_w > 2) {
+                        int dst_x = peel_left ? dx : (dx + dw - vis_w);
+                        int edge_x = peel_left ? (dx + vis_w) : (dx + dw - vis_w);
                         RECT fold_r, sh_r;
-                        int fw = 16;
-                        int sw = 28;
-                        double fade = 1.0 - t * 0.75;
+                        int fw = 12;
+                        int sw = 24;
+                        double s = sin(ease * 3.14159265358979323846);
+
+                        StretchDIBits(
+                            hMem,
+                            dst_x, dy, vis_w, dh,
+                            0, 0, pw, ph,
+                            g_app.flip_prev.bgr, &pbmi, DIB_RGB_COLORS, SRCCOPY);
+
                         if (peel_left) {
                             SetRect(&fold_r, edge_x - fw, dy, edge_x, dy + dh);
                             SetRect(&sh_r,   edge_x,      dy, edge_x + sw, dy + dh);
@@ -5591,8 +8351,8 @@ static void paint_scene(HWND hwnd)
                             SetRect(&fold_r, edge_x,      dy, edge_x + fw, dy + dh);
                             SetRect(&sh_r,   edge_x - sw, dy, edge_x,      dy + dh);
                         }
-                        fill_alpha_rect(hMem, &fold_r, RGB(245, 248, 255), (BYTE)(110.0 * fade));
-                        fill_alpha_rect(hMem, &sh_r,   RGB(0, 0, 0),       (BYTE)(165.0 * fade));
+                        fill_alpha_rect(hMem, &fold_r, RGB(245, 248, 255), (BYTE)(95.0 * s));
+                        fill_alpha_rect(hMem, &sh_r,   RGB(0, 0, 0),       (BYTE)(150.0 * s));
                     }
                 }
             }
@@ -5663,8 +8423,28 @@ static void paint_scene(HWND hwnd)
         fill_alpha_rect(hMem, &rlef, RGB(0, 0, 0), 155);
         fill_alpha_rect(hMem, &rrig, RGB(0, 0, 0), 155);
 
-        /* Subtle rule-of-thirds grid + bright frame */
-        {
+        /* Subtle rule-of-thirds grid + bright frame (supports rotated crop box) */
+        if (fabs(g_app.crop_angle_deg) >= 0.05) {
+            double rad = g_app.crop_angle_deg * (3.14159265358979323846 / 180.0);
+            double ca = cos(rad), sa = sin(rad);
+            double hw = (double)(r - l) * 0.5;
+            double hh = (double)(b - t) * 0.5;
+            double cx = (double)mx, cy = (double)my;
+            POINT pts[5];
+            double lx[4] = { -hw,  hw,  hw, -hw };
+            double ly[4] = { -hh, -hh,  hh,  hh };
+            int k;
+            HPEN pbox = CreatePen(PS_SOLID, 2, RGB(80, 235, 255));
+            HGDIOBJ old_p = SelectObject(hMem, pbox);
+            for (k = 0; k < 4; k++) {
+                pts[k].x = (LONG)(cx + lx[k] * ca - ly[k] * sa + 0.5);
+                pts[k].y = (LONG)(cy + lx[k] * sa + ly[k] * ca + 0.5);
+            }
+            pts[4] = pts[0];
+            Polyline(hMem, pts, 5);
+            SelectObject(hMem, old_p);
+            DeleteObject(pbox);
+        } else {
             HPEN pgrid = CreatePen(PS_SOLID, 1, RGB(140, 190, 220));
             HPEN pbox  = CreatePen(PS_SOLID, 2, RGB(245, 250, 255));
             HGDIOBJ old_p = SelectObject(hMem, pgrid);
@@ -5703,25 +8483,70 @@ static void paint_scene(HWND hwnd)
 
         cw_px = abs(g_app.crop_x1 - g_app.crop_x0);
         ch_px = abs(g_app.crop_y1 - g_app.crop_y0);
-        _snwprintf(sbuf, 63, L"%d x %d px  [Enter/\u30C0\u30D6\u30EB\u30AF\u30EA\u30C3\u30AF\u3067\u78BA\u5B9A]", cw_px, ch_px);
+        if (fabs(g_app.crop_angle_deg) >= 0.05) {
+            _snwprintf(sbuf, 63, L"(%d,%d) %dx%d px  %+.1f\u00B0",
+                g_app.crop_x0 < g_app.crop_x1 ? g_app.crop_x0 : g_app.crop_x1,
+                g_app.crop_y0 < g_app.crop_y1 ? g_app.crop_y0 : g_app.crop_y1,
+                cw_px, ch_px, g_app.crop_angle_deg);
+        } else {
+            _snwprintf(sbuf, 63, L"(%d,%d) %d x %d px",
+                g_app.crop_x0 < g_app.crop_x1 ? g_app.crop_x0 : g_app.crop_x1,
+                g_app.crop_y0 < g_app.crop_y1 ? g_app.crop_y0 : g_app.crop_y1,
+                cw_px, ch_px);
+        }
         sbuf[63] = L'\0';
         SelectObject(hMem, g_app.hfont_small);
         GetTextExtentPoint32W(hMem, sbuf, (int)wcslen(sbuf), &sz);
-        SetRect(&badge, l, (t > 68 ? t - 26 : t + 6), l + sz.cx + 16, (t > 68 ? t - 4 : t + 28));
+        SetRect(&badge, l, (t > 96 ? t - 26 : t + 6), l + sz.cx + 16, (t > 96 ? t - 4 : t + 28));
         fill_alpha_rect(hMem, &badge, RGB(14, 18, 28), 225);
         SetBkMode(hMem, TRANSPARENT);
         SetTextColor(hMem, RGB(255, 240, 140));
         DrawTextW(hMem, sbuf, -1, &badge, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-        /* 4-corner magnified loupes in the 4 window corners for 1-px precision */
+        /* DIBAS32-style Trimming Sub-Bar (below top Edit Toolbar) */
         {
+            static const int sw[7] = { 62, 76, 62, 82, 92, 50, 46 };
+            const wchar_t *slbl[7] = {
+                L"4\u9685\u8868\u793A",
+                L"\u7E26\u6A2A\u6BD4\u56FA\u5B9A",
+                L"\u4E2D\u5FC3\u56FA\u5B9A",
+                L"\u6BD4\u7387/\u30B5\u30A4\u30BA\u25BE",
+                L"\u5EA7\u6A19/\u6570\u5024(S)",
+                L"\u5B9F\u884C",
+                L"\u53D6\u6D88"
+            };
+            int stot = 10, sx, si;
+            RECT sbar;
+            for (si = 0; si < 7; si++) stot += sw[si] + 4;
+            SetRect(&sbar, (cw - stot) / 2, 40, (cw + stot) / 2, 66);
+            fill_alpha_rect(hMem, &sbar, RGB(16, 20, 30), 230);
+            sx = sbar.left + 5;
+            SelectObject(hMem, g_app.hfont_small);
+            for (si = 0; si < 7; si++) {
+                RECT br;
+                int on = (si == 0 && g_app.crop_show_corners) ||
+                         (si == 1 && g_app.crop_lock_aspect) ||
+                         (si == 2 && g_app.crop_lock_center);
+                SetRect(&br, sx, 43, sx + sw[si], 63);
+                g_app.crop_sub_rects[si] = br;
+                if (on) fill_alpha_rect(hMem, &br, RGB(45, 115, 195), 235);
+                else if (si == 5) fill_alpha_rect(hMem, &br, RGB(45, 125, 75), 235);
+                else fill_alpha_rect(hMem, &br, RGB(42, 48, 62), 215);
+                SetTextColor(hMem, RGB(242, 246, 255));
+                DrawTextW(hMem, slbl[si], -1, &br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                sx += sw[si] + 4;
+            }
+        }
+
+        /* 4-corner magnified loupes in the 4 window corners for 1-px precision */
+        if (g_app.crop_show_corners) {
             int cx0 = g_app.crop_x0 < g_app.crop_x1 ? g_app.crop_x0 : g_app.crop_x1;
             int cy0 = g_app.crop_y0 < g_app.crop_y1 ? g_app.crop_y0 : g_app.crop_y1;
             int cx1 = g_app.crop_x0 < g_app.crop_x1 ? g_app.crop_x1 : g_app.crop_x0;
             int cy1 = g_app.crop_y0 < g_app.crop_y1 ? g_app.crop_y1 : g_app.crop_y0;
             int lsz = (cw >= 700 && ch >= 520) ? 116 : 84;
             int pad = 12;
-            int top_y = 44;
+            int top_y = 72;
             int bot_y = ch - lsz - pad;
             int m = g_app.crop_drag_mode;
             int act_tl = (m == 10 || m == 11 || m == 17 || m == 1);
@@ -5869,8 +8694,11 @@ static void paint_scene(HWND hwnd)
         }
     }
 
-    /* 3. Draw floating HUD */
+    /* 3. Draw floating HUD & optional folder tree sidebar */
     draw_hud(hMem, cw, ch);
+    paint_folder_tree(hMem, ch);
+    draw_mode_tabs(hMem, cw);
+    draw_top_right_controls(hMem, cw);
     draw_help_overlay(hMem, cw, ch);
 
     /* 4. Draw brief toast notification if active */
@@ -5987,13 +8815,20 @@ static void open_settings_dialog(HWND hwnd)
     wchar_t old_pri[512], old_exc[512], old_ext[2048];
 
     memset(&ps, 0, sizeof(ps));
+    ps.lang_mode         = g_app.lang_mode;
     ps.windowed_mode     = g_app.windowed_mode;
+    ps.fit_window_to_image = g_app.fit_window_to_image;
     ps.backdrop_mode     = g_app.backdrop_mode;
+    ps.backdrop_alpha    = g_app.backdrop_alpha;
     ps.filmstrip_enabled = g_app.filmstrip_enabled;
+    ps.seekbar_in_view   = g_app.seekbar_in_view;
     ps.hud_pinned        = g_app.hud_pinned;
     ps.info_overlay      = g_app.info_overlay;
     ps.color_mgmt        = g_app.color_mgmt;
+    ps.single_instance   = g_app.single_instance;
     ps.disk_thumb_cache  = g_app.disk_thumb_cache;
+    ps.ram_cache_mb      = g_app.ram_cache_mb;
+    ps.disk_cache_mb     = g_app.disk_cache_mb;
     ps.spread_mode         = (g_app.spread_auto_saved >= 0) ? g_app.spread_auto_saved : g_app.spread_mode;
     ps.auto_spread_archive = g_app.auto_spread_archive;
     ps.manga_rtl         = g_app.manga_rtl;
@@ -6025,15 +8860,28 @@ static void open_settings_dialog(HWND hwnd)
         return;
     }
 
+    g_app.lang_mode         = ps.lang_mode;
+    lang_set_mode(g_app.lang_mode);
     g_app.windowed_mode     = ps.windowed_mode;
+    g_app.fit_window_to_image = ps.fit_window_to_image;
+    g_app.cli_fitwin        = 0;
+    g_app.saved_windowed_mode = g_app.windowed_mode;
+    g_app.saved_fit_window    = g_app.fit_window_to_image;
+    if (g_app.fit_window_to_image) g_app.windowed_mode = 1;
     g_app.backdrop_mode     = ps.backdrop_mode;
+    g_app.backdrop_alpha    = ps.backdrop_alpha;
     g_app.filmstrip_enabled = ps.filmstrip_enabled;
+    g_app.seekbar_in_view   = ps.seekbar_in_view;
     g_app.hud_pinned        = ps.hud_pinned;
     if (g_app.hud_pinned) g_app.hud_visible = 1;
     g_app.info_overlay      = ps.info_overlay;
     g_app.color_mgmt        = ps.color_mgmt;
+    g_app.single_instance   = ps.single_instance;
     g_app.disk_thumb_cache  = ps.disk_thumb_cache;
+    g_app.ram_cache_mb      = ps.ram_cache_mb;
+    g_app.disk_cache_mb     = ps.disk_cache_mb;
     img_cache_set_disk_cache(g_app.disk_thumb_cache);
+    img_cache_set_limits(g_app.ram_cache_mb, g_app.disk_cache_mb);
     g_app.auto_spread_archive = ps.auto_spread_archive;
     if (g_app.zip_arc && g_app.auto_spread_archive) {
         g_app.spread_auto_saved = ps.spread_mode;
@@ -6084,6 +8932,11 @@ static void open_settings_dialog(HWND hwnd)
         }
         if (old_win != g_app.windowed_mode)
             apply_window_mode(hwnd);
+        else {
+            apply_backdrop_window_state(hwnd);
+            if (g_app.fit_window_to_image)
+                fit_window_to_current_image(hwnd);
+        }
 
         if (g_app.has_image &&
             (dec_changed || old_icc != g_app.color_mgmt || old_spread != g_app.spread_mode ||
@@ -6093,120 +8946,209 @@ static void open_settings_dialog(HWND hwnd)
             rebuild_fx_buffer();
         }
     }
-    show_toast(L"\u8A2D\u5B9A\u3092\u4FDD\u5B58\u3057\u307E\u3057\u305F");
+    show_toast(L_(L"\u8A2D\u5B9A\u3092\u4FDD\u5B58\u3057\u307E\u3057\u305F", L"Settings saved"));
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
 static void show_context_menu(HWND hwnd, int sx, int sy)
 {
+    int mode = get_current_app_mode();
     HMENU hm = CreatePopupMenu();
-    HMENU hSort = CreatePopupMenu();
-    HMENU hCol = CreatePopupMenu();
-    HMENU hEdit = CreatePopupMenu();
+    HMENU hMode = CreatePopupMenu();
 
-    AppendMenuW(hEdit, MF_STRING | (g_app.edit_tool == EDIT_TOOL_CROP ? MF_CHECKED : 0),
-        IDM_EDIT_CROP,   L"\u5207\u308A\u629C\u304D (Ctrl+Y)");
-    AppendMenuW(hEdit, MF_STRING | (g_app.edit_tool == EDIT_TOOL_STRAIGHTEN ? MF_CHECKED : 0),
-        IDM_EDIT_TILT,   L"\u50BE\u304D\u88DC\u6B63 (\u7DDA\u5F15\u304D\u89D2\u5EA6\u8868\u793A) (Ctrl+T)");
-    AppendMenuW(hEdit, MF_STRING | (g_app.edit_tool >= EDIT_TOOL_LINE ? MF_CHECKED : 0),
-        IDM_EDIT_DRAW,   L"\u63CF\u753B\u30C4\u30FC\u30EB (\u7DDA\u30FB\u5857\u308A\u3064\u3076\u3057\u30FB\u6587\u5B57) (Ctrl+D)");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_RESIZE, L"\u30EA\u30B5\u30A4\u30BA (\u89E3\u50CF\u5EA6\u5909\u66F4)... (Ctrl+R)");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_FLIP_H, L"\u5DE6\u53F3\u53CD\u8EE2");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_FLIP_V, L"\u4E0A\u4E0B\u53CD\u8EE2");
-    AppendMenuW(hEdit, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_AUTO,   L"\u81EA\u52D5\u30EC\u30D9\u30EB\u88DC\u6B63 (Shift+U)");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_BRI_UP, L"\u660E\u308B\u3055 +10");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_BRI_DN, L"\u660E\u308B\u3055 -10");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_CON_UP, L"\u30B3\u30F3\u30C8\u30E9\u30B9\u30C8 +10");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_CON_DN, L"\u30B3\u30F3\u30C8\u30E9\u30B9\u30C8 -10");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_SHARP,  L"\u30B7\u30E3\u30FC\u30D7");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_GRAY,   L"\u30B0\u30EC\u30FC\u30B9\u30B1\u30FC\u30EB");
-    AppendMenuW(hEdit, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hEdit, MF_STRING | (g_app.has_undo ? 0 : MF_GRAYED),
-        IDM_EDIT_UNDO,   L"\u5143\u306B\u623B\u3059 (Ctrl+Z)");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_COPY,   L"\u753B\u50CF\u3092\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3078\u30B3\u30D4\u30FC (Ctrl+Shift+C)");
-    AppendMenuW(hEdit, MF_STRING, IDM_EDIT_SAVE,   L"\u540D\u524D\u3092\u4ED8\u3051\u3066\u4FDD\u5B58... (Ctrl+S)");
-
-    AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_NAME ? MF_CHECKED : 0),
-        IDM_SORT_NAME, L"\u540D\u524D\u9806 (\u6570\u5024\u81EA\u7136\u9806)");
-    AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_DATE ? MF_CHECKED : 0),
-        IDM_SORT_DATE, L"\u66F4\u65B0\u65E5\u6642\u9806");
-    AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_SIZE ? MF_CHECKED : 0),
-        IDM_SORT_SIZE, L"\u30D5\u30A1\u30A4\u30EB\u30B5\u30A4\u30BA\u9806");
-    AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_RANDOM ? MF_CHECKED : 0),
-        IDM_SORT_RANDOM, L"\u30E9\u30F3\u30C0\u30E0");
-    AppendMenuW(hSort, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hSort, MF_STRING | (g_app.sort_desc ? MF_CHECKED : 0),
-        IDM_SORT_DESC, L"\u964D\u9806 (D)");
-
-    AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 16 ? MF_CHECKED : 0), IDM_COLORS_16,  L"16\u8272 (1)");
-    AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 32 ? MF_CHECKED : 0), IDM_COLORS_32,  L"32\u8272 (2)");
-    AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 64 ? MF_CHECKED : 0), IDM_COLORS_64,  L"64\u8272 (3)");
-    AppendMenuW(hCol, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 2  ? MF_CHECKED : 0), IDM_COLORS_BW2, L"\u767D\u9ED22\u5024 (4)");
-    AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 4  ? MF_CHECKED : 0), IDM_COLORS_GR4, L"4\u968E\u8ABF\u30B0\u30EC\u30FC (5)");
-
-    AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort, L"\u4E26\u3073\u66FF\u3048 (S)");
-    AppendMenuW(hm, MF_POPUP, (UINT_PTR)hEdit, L"\u7C21\u6613\u7DE8\u96C6");
-    AppendMenuW(hm, MF_STRING | (g_app.include_subfolders ? MF_CHECKED : 0),
-        IDM_SUBFOLDERS, L"\u30B5\u30D6\u30D5\u30A9\u30EB\u30C0\u3092\u542B\u3081\u308B (U)");
+    /* Common Mode Switcher submenu */
+    AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_VIEW ? MF_CHECKED : 0),
+        IDM_VIEW_MODE,    L_(L"\u8868\u793A\u30E2\u30FC\u30C9 (Ctrl+1)", L"View Mode (Ctrl+1)"));
+    AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_GALLERY ? MF_CHECKED : 0),
+        IDM_GALLERY,      L_(L"\u30B5\u30E0\u30CD [\u30AE\u30E3\u30E9\u30EA\u30FC] (Ctrl+2)", L"Thumbnails / Gallery (Ctrl+2)"));
+    AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_BOOK ? MF_CHECKED : 0),
+        IDM_BOOK_MODE,    L_(L"\u8AAD\u66F8\u30E2\u30FC\u30C9 [\u898B\u958B\u304D/\u30B3\u30DF\u30C3\u30AF] (Ctrl+3)", L"Book Mode [Spread/Comic] (Ctrl+3)"));
+    AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_EDIT ? MF_CHECKED : 0),
+        IDM_EDIT_MODE,    L_(L"\u7DE8\u96C6\u30E2\u30FC\u30C9 (Ctrl+4)", L"Edit Mode (Ctrl+4)"));
+    AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_SELECT ? MF_CHECKED : 0),
+        IDM_SELECT_MODE,  L_(L"\u9078\u5225\u30E2\u30FC\u30C9 [\u52DD\u3061\u629C\u304D\u6BD4\u8F03] (Ctrl+5)", L"Select Mode [Tournament] (Ctrl+5)"));
+    AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_FILER ? MF_CHECKED : 0),
+        IDM_FILER_MODE,   L_(L"\u30D5\u30A1\u30A4\u30E9 [FD/MIEL] (Ctrl+6)", L"Filer [FD/MIEL] (Ctrl+6)"));
+    AppendMenuW(hm, MF_POPUP, (UINT_PTR)hMode, L_(L"\u30E2\u30FC\u30C9\u5207\u66FF", L"Switch Mode"));
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hm, MF_STRING | (g_app.thunder_enabled ? MF_CHECKED : 0),
-        IDM_THUNDER_ON, L"\u7A32\u59BB\u30A8\u30D5\u30A7\u30AF\u30C8\u5E38\u6642ON (E)");
-    AppendMenuW(hm, MF_STRING,
-        IDM_THUNDER_ONE, L"\u7A32\u59BB\u30921\u56DE\u518D\u751F (P)");
-    AppendMenuW(hm, MF_POPUP, (UINT_PTR)hCol, L"\u7A32\u59BB\u306E\u6E1B\u8272\u6570");
-    AppendMenuW(hm, MF_STRING | (g_app.pseudo4_enabled ? MF_CHECKED : 0),
-        IDM_PSEUDO4, L"\u7591\u4F3C4\u8272\u5857\u308A\u30A8\u30D5\u30A7\u30AF\u30C8 (G)");
-    AppendMenuW(hm, MF_STRING | (g_app.focus_peaking ? MF_CHECKED : 0),
-        IDM_FOCUS_PEAK, L"\u30D4\u30F3\u30C8\u7740\u8272 / \u30D5\u30A9\u30FC\u30AB\u30B9\u30D4\u30FC\u30AD\u30F3\u30B0 (H)");
-    AppendMenuW(hm, MF_STRING | (img_loader_get_raw_develop() ? MF_CHECKED : 0),
-        IDM_RAW_DEVELOP, L"RAW\u672C\u73FE\u50CF\u30E2\u30FC\u30C9 [libraw.dll] (J)");
-    AppendMenuW(hm, MF_STRING | (g_app.color_mgmt ? MF_CHECKED : 0),
-        IDM_COLOR_MGMT, L"\u30AB\u30E9\u30FC\u30DE\u30CD\u30B8\u30E1\u30F3\u30C8 [ICC]");
-    AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hm, MF_STRING | (g_app.spread_mode ? MF_CHECKED : 0),
-        IDM_SPREAD, L"\u898B\u958B\u304D2\u30DA\u30FC\u30B8\u8868\u793A (W)");
-    AppendMenuW(hm, MF_STRING | (g_app.manga_rtl ? MF_CHECKED : 0),
-        IDM_MANGA_RTL, L"\u53F3\u7DB4\u3058 (\u65E5\u672C\u6F2B\u753B\u9806) (M)");
-    AppendMenuW(hm, MF_STRING | (g_app.page_flip_fx ? MF_CHECKED : 0),
-        IDM_PAGE_FLIP, L"\u30DA\u30FC\u30B8\u3081\u304F\u308A\u6F14\u51FA (A)");
-    AppendMenuW(hm, MF_STRING | (g_app.gal_active ? MF_CHECKED : 0),
-        IDM_GALLERY, L"\u30AE\u30E3\u30E9\u30EA\u30FC\u4E00\u89A7 (Tab)");
-    AppendMenuW(hm, MF_STRING | (g_app.tour_active ? MF_CHECKED : 0),
-        IDM_TOURNAMENT, L"\u5199\u771F\u6BD4\u8F03 \u52DD\u3061\u629C\u304D\u30E2\u30FC\u30C9 (V)");
-    if (g_app.zip_arc) {
-        AppendMenuW(hm, MF_STRING, IDM_PREV_ARC, L"\u524D\u306E\u66F8\u5EAB\u3078 (Ctrl+\u2190)");
-        AppendMenuW(hm, MF_STRING, IDM_NEXT_ARC, L"\u6B21\u306E\u66F8\u5EAB\u3078 (Ctrl+\u2192)");
-        AppendMenuW(hm, MF_STRING, IDM_EXIT_ARC, L"\u66F8\u5EAB\u3092\u51FA\u3066\u30D5\u30A9\u30EB\u30C0\u3078 (Shift+BackSpace)");
+
+    if (mode == APP_MODE_FILER) {
+        HMENU hOps = CreatePopupMenu();
+        AppendMenuW(hOps, MF_STRING, IDM_FILER_COPY,   L_(L"\u30B3\u30D4\u30FC (C)...", L"Copy (C)..."));
+        AppendMenuW(hOps, MF_STRING, IDM_FILER_MOVE,   L_(L"\u79FB\u52D5 (M)...", L"Move (M)..."));
+        AppendMenuW(hOps, MF_STRING, IDM_FILER_DEL,    L_(L"\u524A\u9664 / \u3054\u307F\u7BB1 (D)...", L"Delete / Recycle (D)..."));
+        AppendMenuW(hOps, MF_STRING, IDM_FILER_REN,    L_(L"\u540D\u524D\u5909\u66F4 (R)...", L"Rename (R)..."));
+        AppendMenuW(hOps, MF_STRING, IDM_FILER_MKDIR,  L_(L"\u65B0\u898F\u30D5\u30A9\u30EB\u30C0\u4F5C\u6210 (K)...", L"New Folder (K)..."));
+        AppendMenuW(hOps, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hOps, MF_STRING, IDM_FILER_ATTRIB, L_(L"\u5C5E\u6027\u5909\u66F4 Attrib (A)...", L"Attributes (A)..."));
+
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hOps, L_(L"\u30D5\u30A1\u30A4\u30EB\u64CD\u4F5C", L"File Operations"));
+        AppendMenuW(hm, MF_STRING, IDM_FILER_LOGDISK, L_(L"\u30C9\u30E9\u30A4\u30D6\u5207\u66FF Logdisk (L)", L"Change Drive (L)"));
+        AppendMenuW(hm, MF_STRING, IDM_FILER_FILTER,  L_(L"\u30D5\u30A3\u30EB\u30BF (F)...", L"Filter (F)..."));
+        AppendMenuW(hm, MF_STRING, IDM_FILER_SORT,    L_(L"\u4E26\u3073\u66FF\u3048\u5207\u66FF (S)", L"Sort Order (S)"));
+        AppendMenuW(hm, MF_STRING, IDM_FILER_REFRESH, L_(L"\u6700\u65B0\u306E\u72B6\u614B\u306B\u66F4\u65B0 (F5)", L"Refresh (F5)"));
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_STRING, IDM_FILER_SWAP,    L_(L"\u76F8\u624B\u7A93\u3078\u30D5\u30A9\u30FC\u30AB\u30B9\u79FB\u52D5 (Tab)", L"Focus Partner Window (Tab)"));
+        AppendMenuW(hm, MF_STRING, IDM_FILER_PAIR,    L_(L"\u76F8\u624B\u7A93\u3092\u96A3\u306B\u8D77\u52D5 (Shift+N)", L"Open Partner Window (Shift+N)"));
+        AppendMenuW(hm, MF_STRING | (g_app.tree_visible ? MF_CHECKED : 0),
+            IDM_FOLDER_TREE, L_(L"\u30D5\u30A9\u30EB\u30C0\u30C4\u30EA\u30FC\u3092\u8868\u793A (N)", L"Show Folder Tree (N)"));
+        AppendMenuW(hm, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
+            IDM_WINDOWED, L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
+    } else if (mode == APP_MODE_EDIT) {
+        HMENU hTone = CreatePopupMenu();
+        AppendMenuW(hTone, MF_STRING, IDM_EDIT_AUTO,   L_(L"\u81EA\u52D5\u30EC\u30D9\u30EB\u88DC\u6B63 (Shift+U)", L"Auto Levels (Shift+U)"));
+        AppendMenuW(hTone, MF_STRING, IDM_EDIT_BRI_UP, L_(L"\u660E\u308B\u3055 +10", L"Brightness +10"));
+        AppendMenuW(hTone, MF_STRING, IDM_EDIT_BRI_DN, L_(L"\u660E\u308B\u3055 -10", L"Brightness -10"));
+        AppendMenuW(hTone, MF_STRING, IDM_EDIT_CON_UP, L_(L"\u30B3\u30F3\u30C8\u30E9\u30B9\u30C8 +10", L"Contrast +10"));
+        AppendMenuW(hTone, MF_STRING, IDM_EDIT_CON_DN, L_(L"\u30B3\u30F3\u30C8\u30E9\u30B9\u30C8 -10", L"Contrast -10"));
+        AppendMenuW(hTone, MF_STRING, IDM_EDIT_SHARP,  L_(L"\u30B7\u30E3\u30FC\u30D7", L"Sharpen"));
+        AppendMenuW(hTone, MF_STRING, IDM_EDIT_GRAY,   L_(L"\u30B0\u30EC\u30FC\u30B9\u30B1\u30FC\u30EB", L"Grayscale"));
+
+        AppendMenuW(hm, MF_STRING | (g_app.edit_tool == EDIT_TOOL_CROP ? MF_CHECKED : 0),
+            IDM_EDIT_CROP,   L_(L"\u5207\u308A\u629C\u304D (Ctrl+Y)", L"Crop (Ctrl+Y)"));
+        AppendMenuW(hm, MF_STRING | (g_app.edit_tool == EDIT_TOOL_STRAIGHTEN ? MF_CHECKED : 0),
+            IDM_EDIT_TILT,   L_(L"\u50BE\u304D\u88DC\u6B63 (Ctrl+T)", L"Straighten (Ctrl+T)"));
+        AppendMenuW(hm, MF_STRING | (g_app.edit_tool >= EDIT_TOOL_LINE ? MF_CHECKED : 0),
+            IDM_EDIT_DRAW,   L_(L"\u63CF\u753B\u30C4\u30FC\u30EB (Ctrl+D)", L"Draw Tools (Ctrl+D)"));
+        AppendMenuW(hm, MF_STRING, IDM_EDIT_RESIZE, L_(L"\u30EA\u30B5\u30A4\u30BA... (Ctrl+R)", L"Resize... (Ctrl+R)"));
+        AppendMenuW(hm, MF_STRING, IDM_EDIT_FLIP_H, L_(L"\u5DE6\u53F3\u53CD\u8EE2", L"Flip Horizontal"));
+        AppendMenuW(hm, MF_STRING, IDM_EDIT_FLIP_V, L_(L"\u4E0A\u4E0B\u53CD\u8EE2", L"Flip Vertical"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hTone,  L_(L"\u8272\u8ABF\u30FB\u30EC\u30D9\u30EB\u88DC\u6B63", L"Tone & Levels"));
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_STRING | (g_app.has_undo ? 0 : MF_GRAYED),
+            IDM_EDIT_UNDO,   L_(L"\u5143\u306B\u623B\u3059 (Ctrl+Z)", L"Undo (Ctrl+Z)"));
+        AppendMenuW(hm, MF_STRING, IDM_EDIT_COPY,   L_(L"\u753B\u50CF\u3092\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3078\u30B3\u30D4\u30FC (Ctrl+Shift+C)", L"Copy Image to Clipboard (Ctrl+Shift+C)"));
+        AppendMenuW(hm, MF_STRING, IDM_EDIT_SAVE,   L_(L"\u540D\u524D\u3092\u4ED8\u3051\u3066\u4FDD\u5B58... (Ctrl+S)", L"Save As... (Ctrl+S)"));
+    } else if (mode == APP_MODE_GALLERY) {
+        HMENU hSort = CreatePopupMenu();
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_NAME ? MF_CHECKED : 0), IDM_SORT_NAME, L_(L"\u540D\u524D\u9806 (\u81EA\u7136\u9806)", L"Name (Natural)"));
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_DATE ? MF_CHECKED : 0), IDM_SORT_DATE, L_(L"\u66F4\u65B0\u65E5\u6642\u9806", L"Date Modified"));
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_SIZE ? MF_CHECKED : 0), IDM_SORT_SIZE, L_(L"\u30D5\u30A1\u30A4\u30EB\u30B5\u30A4\u30BA\u9806", L"File Size"));
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_RANDOM ? MF_CHECKED : 0), IDM_SORT_RANDOM, L_(L"\u30E9\u30F3\u30C0\u30E0", L"Random"));
+        AppendMenuW(hSort, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_desc ? MF_CHECKED : 0), IDM_SORT_DESC, L_(L"\u964D\u9806 (D)", L"Descending (D)"));
+        AppendMenuW(hSort, MF_STRING | (g_app.include_subfolders ? MF_CHECKED : 0), IDM_SUBFOLDERS, L_(L"\u30B5\u30D6\u30D5\u30A9\u30EB\u30C0\u3092\u542B\u3081\u308B (U)", L"Include Subfolders (U)"));
+
+        AppendMenuW(hm, MF_STRING, IDM_GAL_OPEN_FITWIN, L_(L"\u5225\u30A6\u30A3\u30F3\u30C9\u30A6\u3067\u958B\u304F (-fitwin) [\u4E2D\u30AF\u30EA\u30C3\u30AF / Shift+Enter]", L"Open in Fit Window (-fitwin) [Mid-Click / Shift+Enter]"));
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort, L_(L"\u4E26\u3073\u66FF\u3048 (S)", L"Sort (S)"));
+        AppendMenuW(hm, MF_STRING | (g_app.tree_visible ? MF_CHECKED : 0),
+            IDM_FOLDER_TREE, L_(L"\u30D5\u30A9\u30EB\u30C0\u30C4\u30EA\u30FC\u3092\u8868\u793A (N)", L"Show Folder Tree (N)"));
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_STRING, IDM_FIND_SIMILAR,    L_(L"\u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22...", L"Find Similar Images..."));
+        AppendMenuW(hm, MF_STRING | (g_app.tour_active ? MF_CHECKED : 0),
+            IDM_TOURNAMENT, L_(L"\u5199\u771F\u6BD4\u8F03 \u52DD\u3061\u629C\u304D\u30E2\u30FC\u30C9 (V)", L"Photo Tournament Mode (V)"));
+        AppendMenuW(hm, MF_STRING, IDM_BATCH_AUTOLEVEL, L_(L"\u81EA\u52D5\u30EC\u30D9\u30EB\u4E00\u62EC\u9069\u7528 (Ctrl+Shift+U)...", L"Batch Auto Levels (Ctrl+Shift+U)..."));
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
+            IDM_WINDOWED, L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
+        AppendMenuW(hm, MF_STRING, IDM_OPEN, L_(L"\u30D5\u30A1\u30A4\u30EB\u3092\u958B\u304F (O)...", L"Open File (O)..."));
+    } else if (mode == APP_MODE_BOOK) {
+        HMENU hSort = CreatePopupMenu();
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_NAME ? MF_CHECKED : 0), IDM_SORT_NAME, L_(L"\u540D\u524D\u9806 (\u81EA\u7136\u9806)", L"Name (Natural)"));
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_DATE ? MF_CHECKED : 0), IDM_SORT_DATE, L_(L"\u66F4\u65B0\u65E5\u6642\u9806", L"Date Modified"));
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_SIZE ? MF_CHECKED : 0), IDM_SORT_SIZE, L_(L"\u30D5\u30A1\u30A4\u30EB\u30B5\u30A4\u30BA\u9806", L"File Size"));
+        AppendMenuW(hSort, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_desc ? MF_CHECKED : 0), IDM_SORT_DESC, L_(L"\u964D\u9806 (D)", L"Descending (D)"));
+
+        AppendMenuW(hm, MF_STRING | (g_app.spread_mode ? MF_CHECKED : 0),
+            IDM_SPREAD,    L_(L"\u898B\u958B\u304D2\u30DA\u30FC\u30B8\u8868\u793A (W)", L"2-Page Spread (W)"));
+        AppendMenuW(hm, MF_STRING | (g_app.manga_rtl ? MF_CHECKED : 0),
+            IDM_MANGA_RTL, L_(L"\u53F3\u7DB4\u3058 (\u65E5\u672C\u6F2B\u753B\u9806) (M)", L"Right-to-Left (M)"));
+        AppendMenuW(hm, MF_STRING | (g_app.page_flip_fx ? MF_CHECKED : 0),
+            IDM_PAGE_FLIP, L_(L"\u30DA\u30FC\u30B8\u3081\u304F\u308A\u6F14\u51FA (A)", L"Page Flip FX (A)"));
+        if (g_app.zip_arc) {
+            AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(hm, MF_STRING, IDM_PREV_ARC, L_(L"\u524D\u306E\u66F8\u5EAB\u3078 (Ctrl+\u2190)", L"Previous Archive (Ctrl+Left)"));
+            AppendMenuW(hm, MF_STRING, IDM_NEXT_ARC, L_(L"\u6B21\u306E\u66F8\u5EAB\u3078 (Ctrl+\u2192)", L"Next Archive (Ctrl+Right)"));
+            AppendMenuW(hm, MF_STRING, IDM_EXIT_ARC, L_(L"\u66F8\u5EAB\u3092\u51FA\u3066\u30D5\u30A9\u30EB\u30C0\u3078 (Shift+BackSpace)", L"Exit Archive to Folder (Shift+BackSpace)"));
+        }
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort, L_(L"\u4E26\u3073\u66FF\u3048 (S)", L"Sort (S)"));
+        AppendMenuW(hm, MF_STRING | (g_app.filmstrip_enabled ? MF_CHECKED : 0),
+            IDM_FILMSTRIP, L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7\u8868\u793A (B)", L"Show Filmstrip (B)"));
+        AppendMenuW(hm, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),
+            IDM_INFO_OVL,  L_(L"\u753B\u50CF\u60C5\u5831\u3092\u8868\u793A (I)", L"Image Info (I)"));
+        AppendMenuW(hm, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
+            IDM_WINDOWED,  L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
+        AppendMenuW(hm, MF_STRING, IDM_OPEN, L_(L"\u30D5\u30A1\u30A4\u30EB\u3092\u958B\u304F (O)...", L"Open File (O)..."));
+    } else {
+        /* APP_MODE_VIEW: clean categorized viewer menu */
+        HMENU hSort = CreatePopupMenu();
+        HMENU hFx   = CreatePopupMenu();
+        HMENU hCol  = CreatePopupMenu();
+        HMENU hCmp  = CreatePopupMenu();
+        HMENU hDisp = CreatePopupMenu();
+        HMENU hFile = CreatePopupMenu();
+
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_NAME ? MF_CHECKED : 0), IDM_SORT_NAME, L_(L"\u540D\u524D\u9806 (\u81EA\u7136\u9806)", L"Name (Natural)"));
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_DATE ? MF_CHECKED : 0), IDM_SORT_DATE, L_(L"\u66F4\u65B0\u65E5\u6642\u9806", L"Date Modified"));
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_SIZE ? MF_CHECKED : 0), IDM_SORT_SIZE, L_(L"\u30D5\u30A1\u30A4\u30EB\u30B5\u30A4\u30BA\u9806", L"File Size"));
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_mode == SORT_RANDOM ? MF_CHECKED : 0), IDM_SORT_RANDOM, L_(L"\u30E9\u30F3\u30C0\u30E0", L"Random"));
+        AppendMenuW(hSort, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hSort, MF_STRING | (g_app.sort_desc ? MF_CHECKED : 0), IDM_SORT_DESC, L_(L"\u964D\u9806 (D)", L"Descending (D)"));
+        AppendMenuW(hSort, MF_STRING | (g_app.include_subfolders ? MF_CHECKED : 0), IDM_SUBFOLDERS, L_(L"\u30B5\u30D6\u30D5\u30A9\u30EB\u30C0\u3092\u542B\u3081\u308B (U)", L"Include Subfolders (U)"));
+
+        AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 16 ? MF_CHECKED : 0), IDM_COLORS_16,  L_(L"16\u8272 (1)", L"16 Colors (1)"));
+        AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 32 ? MF_CHECKED : 0), IDM_COLORS_32,  L_(L"32\u8272 (2)", L"32 Colors (2)"));
+        AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 64 ? MF_CHECKED : 0), IDM_COLORS_64,  L_(L"64\u8272 (3)", L"64 Colors (3)"));
+        AppendMenuW(hCol, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 2  ? MF_CHECKED : 0), IDM_COLORS_BW2, L_(L"\u767D\u9ED22\u5024 (4)", L"B&W 2-tone (4)"));
+        AppendMenuW(hCol, MF_STRING | (g_app.num_colors == 4  ? MF_CHECKED : 0), IDM_COLORS_GR4, L_(L"4\u968E\u8ABF\u30B0\u30EC\u30FC (5)", L"4-level Gray (5)"));
+
+        AppendMenuW(hFx, MF_STRING | (g_app.thunder_enabled ? MF_CHECKED : 0), IDM_THUNDER_ON,  L_(L"\u7A32\u59BB\u30A8\u30D5\u30A7\u30AF\u30C8\u5E38\u6642ON (E)", L"Thunder FX Always ON (E)"));
+        AppendMenuW(hFx, MF_STRING, IDM_THUNDER_ONE, L_(L"\u7A32\u59BB\u30921\u56DE\u518D\u751F (P)", L"Play Thunder Once (P)"));
+        AppendMenuW(hFx, MF_POPUP, (UINT_PTR)hCol,   L_(L"\u7A32\u59BB\u306E\u6E1B\u8272\u6570", L"Thunder Colors"));
+        AppendMenuW(hFx, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hFx, MF_STRING | (g_app.pseudo4_enabled ? MF_CHECKED : 0), IDM_PSEUDO4,     L_(L"\u7591\u4F3C4\u8272\u5857\u308A (G)", L"Pseudo 4-Color (G)"));
+        AppendMenuW(hFx, MF_STRING | (g_app.focus_peaking ? MF_CHECKED : 0),   IDM_FOCUS_PEAK,  L_(L"\u30D4\u30F3\u30C8\u7740\u8272 (H)", L"Focus Peaking (H)"));
+        AppendMenuW(hFx, MF_STRING | (img_loader_get_raw_develop() ? MF_CHECKED : 0), IDM_RAW_DEVELOP, L_(L"RAW\u672C\u73FE\u50CF [libraw.dll] (J)", L"RAW Full Develop [libraw.dll] (J)"));
+        AppendMenuW(hFx, MF_STRING | (g_app.color_mgmt ? MF_CHECKED : 0),      IDM_COLOR_MGMT,  L_(L"\u30AB\u30E9\u30FC\u30DE\u30CD\u30B8\u30E1\u30F3\u30C8 [ICC]", L"Color Management [ICC]"));
+
+        AppendMenuW(hCmp, MF_STRING | (g_app.slide_active ? MF_CHECKED : 0),    IDM_SLIDESHOW,   L_(L"\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC (F6)", L"Slideshow (F6)"));
+        AppendMenuW(hCmp, MF_STRING | (g_app.multi_count > 0 ? MF_CHECKED : 0), IDM_MULTI_CMP,   L_(L"\u30DE\u30EB\u30C1\u6BD4\u8F03 2/3/4\u679A (F8)", L"Multi-Compare 2/3/4 (F8)"));
+        AppendMenuW(hCmp, MF_STRING | (g_app.tour_active ? MF_CHECKED : 0),     IDM_TOURNAMENT,  L_(L"\u5199\u771F\u6BD4\u8F03 \u52DD\u3061\u629C\u304D\u30E2\u30FC\u30C9 (V)", L"Photo Tournament Mode (V)"));
+        AppendMenuW(hCmp, MF_STRING, IDM_FIND_SIMILAR, L_(L"\u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22...", L"Find Similar Images..."));
+
+        AppendMenuW(hDisp, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),      IDM_INFO_OVL,       L_(L"\u753B\u50CF\u60C5\u5831 (I)", L"Image Info (I)"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.filmstrip_enabled ? MF_CHECKED : 0), IDM_FILMSTRIP,      L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7 (B)", L"Filmstrip (B)"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.seekbar_in_view ? MF_CHECKED : 0),   IDM_SEEKBAR_VIEW,   L_(L"\u8868\u793A\u30E2\u30FC\u30C9\u3067\u3082\u30B7\u30FC\u30AF\u30D0\u30FC\u3092\u8868\u793A", L"Show Seek Bar in View Mode"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.tree_visible ? MF_CHECKED : 0),      IDM_FOLDER_TREE,    L_(L"\u30D5\u30A9\u30EB\u30C0\u30C4\u30EA\u30FC (N)", L"Folder Tree (N)"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.watch_enabled ? MF_CHECKED : 0),     IDM_WATCH_DIR,      L_(L"\u65B0\u898F\u753B\u50CF\u306E\u81EA\u52D5\u76E3\u8996", L"Auto-Watch New Images"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.always_on_top ? MF_CHECKED : 0),     IDM_TOPMOST,        L_(L"\u6700\u524D\u9762\u306B\u56FA\u5B9A", L"Always on Top"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.fitwin_topmost ? MF_CHECKED : 0),    IDM_FITWIN_TOPMOST, L_(L"-fitwin \u8D77\u52D5\u6642\u306F\u6700\u524D\u9762\u56FA\u5B9A", L"Always on Top in -fitwin"));
+        AppendMenuW(hDisp, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hDisp, MF_STRING | (g_app.backdrop_mode != BACKDROP_OPAQUE ? MF_CHECKED : 0), IDM_BACKDROP,
+            (g_app.backdrop_mode == BACKDROP_ALPHA)   ? L_(L"\u80CC\u666F: \u534A\u900F\u660E (Picasa\u98A8) (T)", L"Backdrop: Translucent (T)") :
+            (g_app.backdrop_mode == BACKDROP_CAPTURE) ? L_(L"\u80CC\u666F: \u900F\u904E\u98A8 (T)", L"Backdrop: Capture Dim (T)") :
+                                                        L_(L"\u80CC\u666F: \u4E0D\u900F\u660E (\u9ED2) (T)", L"Backdrop: Opaque Black (T)"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),       IDM_WINDOWED,    L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.fit_window_to_image ? MF_CHECKED : 0), IDM_FIT_WIN_IMG, L_(L"\u753B\u50CF\u306B\u7A93\u30B5\u30A4\u30BA\u3092\u5408\u308F\u305B\u308B", L"Fit Window to Image"));
+
+        AppendMenuW(hFile, MF_STRING, IDM_OPEN,        L_(L"\u30D5\u30A1\u30A4\u30EB\u3092\u958B\u304F (O)...", L"Open File (O)..."));
+        AppendMenuW(hFile, MF_STRING, IDM_COPY_PATH,   L_(L"\u30D1\u30B9\u3092\u30B3\u30D4\u30FC (Ctrl+C)", L"Copy Path (Ctrl+C)"));
+        AppendMenuW(hFile, MF_STRING, IDM_REVEAL_EXP,  L_(L"\u30A8\u30AF\u30B9\u30D7\u30ED\u30FC\u30E9\u3067\u8868\u793A (Ctrl+E)", L"Show in Explorer (Ctrl+E)"));
+        AppendMenuW(hFile, MF_STRING, IDM_OPEN_SHELL,  L_(L"\u898F\u5B9A\u306E\u30A2\u30D7\u30EA\u3067\u958B\u304F", L"Open with Default App"));
+        if (g_app.ext_app[0][0]) AppendMenuW(hFile, MF_STRING, IDM_EXT_APP1, g_app.ext_app_name[0]);
+        if (g_app.ext_app[1][0]) AppendMenuW(hFile, MF_STRING, IDM_EXT_APP2, g_app.ext_app_name[1]);
+        if (g_app.ext_app[2][0]) AppendMenuW(hFile, MF_STRING, IDM_EXT_APP3, g_app.ext_app_name[2]);
+
+        AppendMenuW(hm, MF_STRING, IDM_FIT_ZOOM,  L_(L"\u753B\u9762\u30D5\u30A3\u30C3\u30C8 / \u7B49\u500D (C)", L"Fit / 100% Zoom (C)"));
+        AppendMenuW(hm, MF_STRING, IDM_ROT_LEFT,  L_(L"\u5DE6\u306B90\u5EA6\u56DE\u8EE2 (L)", L"Rotate Left 90\u00B0 (L)"));
+        AppendMenuW(hm, MF_STRING, IDM_ROT_RIGHT, L_(L"\u53F3\u306B90\u5EA6\u56DE\u8EE2 (R)", L"Rotate Right 90\u00B0 (R)"));
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hCmp,  L_(L"\u6BD4\u8F03\u30FB\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC", L"Compare & Slideshow"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hFx,   L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8\u30FB\u753B\u8CEA", L"Effects & Color"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hDisp, L_(L"\u8868\u793A\u30AA\u30D7\u30B7\u30E7\u30F3", L"View Options"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort, L_(L"\u4E26\u3073\u66FF\u3048 (S)", L"Sort (S)"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hFile, L_(L"\u30D5\u30A1\u30A4\u30EB\u30FB\u5916\u90E8\u9023\u643A", L"File & External Apps"));
     }
+
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hm, MF_STRING, IDM_FIT_ZOOM, L"\u753B\u9762\u30D5\u30A3\u30C3\u30C8 / \u7B49\u500D (C)");
-    AppendMenuW(hm, MF_STRING, IDM_ROT_LEFT, L"\u5DE6\u306B90\u5EA6\u56DE\u8EE2 (L)");
-    AppendMenuW(hm, MF_STRING, IDM_ROT_RIGHT, L"\u53F3\u306B90\u5EA6\u56DE\u8EE2 (R)");
-    AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hm, MF_STRING, IDM_MOVE_SELECT, L"\u9078\u5B9A\u30D5\u30A9\u30EB\u30C0\u3078\u79FB\u52D5 (K)");
-    AppendMenuW(hm, MF_STRING, IDM_COPY_PATH, L"\u30D1\u30B9\u3092\u30B3\u30D4\u30FC (Ctrl+C)");
-    AppendMenuW(hm, MF_STRING, IDM_REVEAL_EXP, L"\u30A8\u30AF\u30B9\u30D7\u30ED\u30FC\u30E9\u3067\u8868\u793A (Ctrl+E)");
-    AppendMenuW(hm, MF_STRING, IDM_OPEN_SHELL, L"\u898F\u5B9A\u306E\u30A2\u30D7\u30EA\u3067\u958B\u304F");
-    if (g_app.ext_app[0][0]) AppendMenuW(hm, MF_STRING, IDM_EXT_APP1, g_app.ext_app_name[0]);
-    if (g_app.ext_app[1][0]) AppendMenuW(hm, MF_STRING, IDM_EXT_APP2, g_app.ext_app_name[1]);
-    if (g_app.ext_app[2][0]) AppendMenuW(hm, MF_STRING, IDM_EXT_APP3, g_app.ext_app_name[2]);
-    AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hm, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),
-        IDM_INFO_OVL, L"\u753B\u50CF\u60C5\u5831\u3092\u8868\u793A (I)");
-    AppendMenuW(hm, MF_STRING | (g_app.filmstrip_enabled ? MF_CHECKED : 0),
-        IDM_FILMSTRIP, L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7\u8868\u793A (B)");
-    AppendMenuW(hm, MF_STRING | (g_app.backdrop_mode ? MF_CHECKED : 0),
-        IDM_BACKDROP, L"\u80CC\u666F\u3092\u900F\u904E\u98A8\u306B\u3059\u308B (T)");
-    AppendMenuW(hm, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
-        IDM_WINDOWED, L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)");
-    AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hm, MF_STRING, IDM_OPEN, L"\u30D5\u30A1\u30A4\u30EB\u3092\u958B\u304F (O)...");
-    AppendMenuW(hm, MF_STRING, IDM_SETTINGS, L"\u8A2D\u5B9A... (Ctrl+,)");
+    AppendMenuW(hm, MF_STRING, IDM_SETTINGS, L_(L"\u8A2D\u5B9A... (Ctrl+,)", L"Settings... (Ctrl+,)"));
     AppendMenuW(hm, MF_STRING | (g_app.help_overlay ? MF_CHECKED : 0),
-        IDM_HELP, L"\u30AD\u30FC\u64CD\u4F5C\u30D8\u30EB\u30D7 (F1)");
-    AppendMenuW(hm, MF_STRING, IDM_EXIT, L"\u7D42\u4E86 (Esc)");
+        IDM_HELP, L_(L"\u30AD\u30FC\u64CD\u4F5C\u30D8\u30EB\u30D7 (F1)", L"Keyboard Help (F1)"));
+    AppendMenuW(hm, MF_STRING, IDM_EXIT, L_(L"\u7D42\u4E86 (Esc)", L"Exit (Esc)"));
 
     TrackPopupMenu(hm, TPM_RIGHTBUTTON, sx, sy, 0, hwnd, NULL);
     DestroyMenu(hm);
@@ -6281,10 +9223,7 @@ static void handle_hud_click(HWND hwnd, int btn, int is_right)
         }
         break;
     case HUD_BACKDROP:
-        g_app.backdrop_mode = !g_app.backdrop_mode;
-        save_settings();
-        wake_hud();
-        InvalidateRect(hwnd, NULL, FALSE);
+        cycle_backdrop_mode(hwnd);
         break;
     case HUD_CLOSE:
         PostMessageW(hwnd, WM_CLOSE, 0, 0);
@@ -6330,11 +9269,86 @@ static int pan_by_keyboard(HWND hwnd, int dx_dir, int dy_dir)
     return 1;
 }
 
+/* -------------------------------------------------------------------------
+ * Dynamic Win32 Touch / Multi-Touch Gesture support (Windows 7+ / Wine safe)
+ * ------------------------------------------------------------------------- */
+
+#define PICA_WM_GESTURE  0x0119
+#define PICA_GID_ZOOM    3
+#define PICA_GID_PAN     4
+#define PICA_GF_BEGIN    0x00000001
+#define PICA_GF_END      0x00000004
+#define PICA_GC_ALLGESTURES 0x00000001
+#define PICA_GC_ZOOM        0x00000001
+#define PICA_GC_PAN         0x00000001
+#define PICA_GC_PAN_WITH_SINGLE_FINGER_VERTICALLY   0x00000002
+#define PICA_GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY 0x00000004
+#define PICA_GC_PAN_WITH_GUTTER                     0x00000008
+#define PICA_GC_PAN_WITH_INERTIA                    0x00000010
+
+typedef struct PicaGestureInfo {
+    UINT      cbSize;
+    DWORD     dwFlags;
+    DWORD     dwID;
+    HWND      hwndTarget;
+    POINTS    ptsLocation;
+    DWORD     dwInstanceID;
+    DWORD     dwSequenceID;
+    ULONGLONG ullArguments;
+    UINT      cbExtraArgs;
+} PicaGestureInfo;
+
+typedef struct PicaGestureConfig {
+    DWORD dwID;
+    DWORD dwWant;
+    DWORD dwBlock;
+} PicaGestureConfig;
+
+typedef BOOL (WINAPI *PFN_GetGestureInfo)(HANDLE, PicaGestureInfo *);
+typedef BOOL (WINAPI *PFN_CloseGestureInfoHandle)(HANDLE);
+typedef BOOL (WINAPI *PFN_SetGestureConfig)(HWND, DWORD, UINT, PicaGestureConfig *, UINT);
+
+static PFN_GetGestureInfo         g_pfn_GetGestureInfo = NULL;
+static PFN_CloseGestureInfoHandle g_pfn_CloseGestureInfoHandle = NULL;
+static PFN_SetGestureConfig       g_pfn_SetGestureConfig = NULL;
+static int                        g_gesture_api_loaded = 0;
+
+static void init_touch_gestures_for_hwnd(HWND hwnd)
+{
+    if (!g_gesture_api_loaded) {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        g_gesture_api_loaded = 1;
+        if (u32) {
+            g_pfn_GetGestureInfo = (PFN_GetGestureInfo)GetProcAddress(u32, "GetGestureInfo");
+            g_pfn_CloseGestureInfoHandle = (PFN_CloseGestureInfoHandle)GetProcAddress(u32, "CloseGestureInfoHandle");
+            g_pfn_SetGestureConfig = (PFN_SetGestureConfig)GetProcAddress(u32, "SetGestureConfig");
+        }
+    }
+    if (g_pfn_SetGestureConfig && hwnd) {
+        PicaGestureConfig gc[2];
+        gc[0].dwID = PICA_GID_ZOOM;
+        gc[0].dwWant = PICA_GC_ZOOM;
+        gc[0].dwBlock = 0;
+        gc[1].dwID = PICA_GID_PAN;
+        gc[1].dwWant = PICA_GC_PAN | PICA_GC_PAN_WITH_SINGLE_FINGER_VERTICALLY |
+                       PICA_GC_PAN_WITH_SINGLE_FINGER_HORIZONTALLY | PICA_GC_PAN_WITH_INERTIA;
+        gc[1].dwBlock = PICA_GC_PAN_WITH_GUTTER;
+        g_pfn_SetGestureConfig(hwnd, 0, 2, gc, sizeof(PicaGestureConfig));
+    }
+}
+
+static int is_touch_mouse_event(void)
+{
+    LPARAM extra = GetMessageExtraInfo();
+    return (((ULONG_PTR)extra & 0xFFFFFF00u) == 0xFF515700u) ? 1 : 0;
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     switch (msg) {
     case WM_CREATE:
         DragAcceptFiles(hwnd, TRUE);
+        init_touch_gestures_for_hwnd(hwnd);
         SetTimer(hwnd, TIMER_ID_ANIM, 12, NULL);
         g_app.hud_hover_btn = -1;
         g_app.strip_hover_slot = -1;
@@ -6343,8 +9357,110 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         g_app.top_bar_visible = 0;
         return 0;
 
-    case WM_APP_THUMB_READY:
+    case PICA_WM_GESTURE: {
+        PicaGestureInfo gi;
+        if (!g_pfn_GetGestureInfo || !g_pfn_CloseGestureInfoHandle)
+            break;
+        memset(&gi, 0, sizeof(gi));
+        gi.cbSize = sizeof(gi);
+        if (!g_pfn_GetGestureInfo((HANDLE)lParam, &gi))
+            break;
+
+        if (gi.dwID == PICA_GID_ZOOM) {
+            POINT pt = { gi.ptsLocation.x, gi.ptsLocation.y };
+            ScreenToClient(hwnd, &pt);
+            if (gi.dwFlags & PICA_GF_BEGIN) {
+                g_app.gest_zoom_active = 1;
+                g_app.gest_zoom_last = gi.ullArguments;
+            } else if (g_app.gest_zoom_active && gi.ullArguments > 0 && g_app.gest_zoom_last > 0) {
+                double factor = (double)gi.ullArguments / (double)g_app.gest_zoom_last;
+                if (factor > 0.2 && factor < 5.0 && fabs(factor - 1.0) > 0.002) {
         if (g_app.gal_active) {
+                        RECT rc_g;
+                        GetClientRect(hwnd, &rc_g);
+                        g_app.gal_row_h = (int)((double)g_app.gal_row_h * factor + 0.5);
+                        if (g_app.gal_row_h < 80) g_app.gal_row_h = 80;
+                        if (g_app.gal_row_h > 360) g_app.gal_row_h = 360;
+                        gal_rebuild_layout(rc_g.right - rc_g.left);
+                        gal_schedule_prefetch(rc_g.bottom - rc_g.top);
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    } else if (!g_app.tour_active && g_app.has_image) {
+                        zoom_at_point(pt.x, pt.y, factor);
+                    }
+                    g_app.gest_zoom_last = gi.ullArguments;
+                }
+            }
+            if (gi.dwFlags & PICA_GF_END) {
+                g_app.gest_zoom_active = 0;
+                g_app.gest_zoom_last = 0;
+            }
+            g_pfn_CloseGestureInfoHandle((HANDLE)lParam);
+            return 0;
+        }
+
+        if (gi.dwID == PICA_GID_PAN) {
+            POINT pt = { gi.ptsLocation.x, gi.ptsLocation.y };
+            RECT rc;
+            ScreenToClient(hwnd, &pt);
+            GetClientRect(hwnd, &rc);
+
+            if (gi.dwFlags & PICA_GF_BEGIN) {
+                g_app.gest_pan_active = 1;
+                g_app.gest_pan_x0 = g_app.gest_pan_lx = pt.x;
+                g_app.gest_pan_y0 = g_app.gest_pan_ly = pt.y;
+                if (g_app.dragging) {
+                    g_app.dragging = 0;
+                    g_app.drag_mode = 0;
+                    ReleaseCapture();
+                }
+            } else if (g_app.gest_pan_active) {
+                int dx = pt.x - g_app.gest_pan_lx;
+                int dy = pt.y - g_app.gest_pan_ly;
+                g_app.gest_pan_lx = pt.x;
+                g_app.gest_pan_ly = pt.y;
+
+                if (g_app.tree_visible && g_app.gest_pan_x0 < g_app.tree_width) {
+                    g_app.tree_scroll_y -= dy;
+                    tree_clamp_scroll(rc.bottom - rc.top);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                } else if (g_app.gal_active) {
+                    g_app.gal_scroll_y -= dy;
+                    gal_clamp_scroll(rc.bottom - rc.top);
+                    gal_schedule_prefetch(rc.bottom - rc.top);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                } else if (!g_app.tour_active && g_app.has_image && !g_app.fit_mode) {
+                    g_app.pan_x += (double)dx;
+                    g_app.pan_y += (double)dy;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+            }
+
+            if (gi.dwFlags & PICA_GF_END) {
+                if (g_app.gest_pan_active && !g_app.gal_active && !g_app.tour_active &&
+                    g_app.has_image && g_app.fit_mode &&
+                    !(g_app.tree_visible && g_app.gest_pan_x0 < g_app.tree_width)) {
+                    int tdx = pt.x - g_app.gest_pan_x0;
+                    int tdy = pt.y - g_app.gest_pan_y0;
+                    if (abs(tdx) >= 60 && abs(tdx) > abs(tdy)) {
+                        int step = (tdx > 0) ? (g_app.manga_rtl ? 1 : -1) : (g_app.manga_rtl ? -1 : 1);
+                        navigate_dir(step);
+                    }
+                }
+                g_app.gest_pan_active = 0;
+            }
+            g_pfn_CloseGestureInfoHandle((HANDLE)lParam);
+            return 0;
+        }
+
+        g_pfn_CloseGestureInfoHandle((HANDLE)lParam);
+        break;
+    }
+
+    case WM_APP_THUMB_READY:
+        if (g_app.filer_active) {
+            if (g_app.filer.right_pane_mode == 0 || filer_poll_preview(&g_app.filer))
+                InvalidateRect(hwnd, NULL, FALSE);
+        } else if (g_app.gal_active) {
             g_app.gal_dirty = 1;
         } else if (g_app.hud_visible && g_app.filmstrip_enabled) {
             InvalidateRect(hwnd, NULL, FALSE);
@@ -6355,24 +9471,49 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (wParam == TIMER_ID_ANIM) {
             int need_paint = 0;
             double now = now_ms();
+            if (g_app.filer_active && filer_poll_preview(&g_app.filer)) {
+                need_paint = 1;
+            }
             if (g_app.gal_active && g_app.gal_dirty && (now - g_app.gal_last_paint_ms) >= 100.0) {
                 g_app.gal_dirty = 0;
                 g_app.gal_last_paint_ms = now;
                 need_paint = 1;
             }
             if (g_app.thunder_active && g_app.has_image) {
-                if (pic_thunder_tick(&g_app.thunder, g_app.speed_level))
+                double dt = now - g_app.thunder_last_ms;
+                g_app.thunder_last_ms = now;
+                if (pic_thunder_tick(&g_app.thunder, g_app.speed_level, dt))
                     need_paint = 1;
+                if (g_app.thunder.phase == PIC_PHASE_DONE) {
+                    g_app.thunder_active = 0;
+                    pic_thunder_free(&g_app.thunder);
+                    need_paint = 1;
+                }
             }
             if (g_app.flip_active) {
                 need_paint = 1;
             }
+            if (g_app.slide_active && !g_app.gal_active && !g_app.tour_active && g_app.multi_count == 0) {
+                if ((now - g_app.slide_last_ms) >= (double)g_app.slide_interval_ms) {
+                    g_app.slide_last_ms = now;
+                    if (g_app.dir_count > 0) {
+                        int nxt = (g_app.dir_index + 1) % g_app.dir_count;
+                        if (load_image_file(g_app.dir_entries[nxt].path, 0)) {
+                            g_app.dir_index = nxt;
+                            schedule_prefetch();
+                            update_title();
+                            need_paint = 1;
+                        }
+                    }
+                }
+            }
+            watch_poll_timer(hwnd, now);
             if (g_app.toast_text[0] && now >= g_app.toast_until_ms) {
                 g_app.toast_text[0] = L'\0';
                 need_paint = 1;
             }
             if (g_app.hud_visible && g_app.filmstrip_enabled &&
-                (now - g_app.strip_anim_start_ms) <= 1100.0) {
+                (now - g_app.strip_anim_start_ms) <= 2800.0) {
                 need_paint = 1;
             }
             if (g_app.hud_visible && !g_app.hud_pinned && !g_app.seek_dragging && !g_app.seek_hover &&
@@ -6435,6 +9576,126 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         int y = (short)HIWORD(lParam);
         RECT rc;
         GetClientRect(hwnd, &rc);
+
+        if (!mode_bar_is_pinned()) {
+            int want = (y < 44) ? 1 : 0;
+            if (want != g_app.mode_bar_visible_view) {
+                g_app.mode_bar_visible_view = want;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+        }
+        {
+            int mt = hit_test_mode_tabs(x, y);
+            if (mt != g_app.mode_tab_hover) {
+                g_app.mode_tab_hover = mt;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+        }
+        if (g_app.filer_active && (!g_app.tree_visible || x > g_app.tree_width + 4)) {
+            int left_x = g_app.tree_visible ? g_app.tree_width : 0;
+            if (filer_on_mousemove(&g_app.filer, hwnd, x, y, left_x, rc.right - rc.left))
+                InvalidateRect(hwnd, NULL, FALSE);
+            if (g_app.filer.dragging_split) return 0;
+        }
+
+        if (g_app.tree_visible) {
+            if (g_app.tree_resizing) {
+                int nw = x;
+                int maxw = (rc.right - rc.left) / 2;
+                if (maxw < 200) maxw = 200;
+                if (maxw > 520) maxw = 520;
+                if (nw < 160) nw = 160;
+                if (nw > maxw) nw = maxw;
+                if (nw != g_app.tree_width) {
+                    g_app.tree_width = nw;
+        if (g_app.gal_active) {
+                        g_app.gal_layout_dirty = 1;
+                        gal_rebuild_layout(rc.right - rc.left);
+                        gal_schedule_prefetch(rc.bottom - rc.top);
+                    }
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+                SetCursor(LoadCursorW(NULL, IDC_SIZEWE));
+                return 0;
+            }
+            if (g_app.tree_sb_dragging) {
+                int view_h = (rc.bottom - rc.top) - TREE_HEADER_H;
+                int total_h = folder_tree_row_count(&g_app.ftree) * TREE_ROW_H + 8;
+                int track_h = g_app.tree_sb_track.bottom - g_app.tree_sb_track.top;
+                int thumb_h = g_app.tree_sb_thumb.bottom - g_app.tree_sb_thumb.top;
+                int avail = track_h - thumb_h;
+                if (avail > 0 && total_h > view_h) {
+                    int dy = y - g_app.tree_sb_drag_y0;
+                    g_app.tree_scroll_y = g_app.tree_sb_scroll0 +
+                        (int)((double)dy * (double)(total_h - view_h) / (double)avail);
+                    tree_clamp_scroll(rc.bottom - rc.top);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+                return 0;
+            }
+            if (abs(x - g_app.tree_width) <= 4) {
+                SetCursor(LoadCursorW(NULL, IDC_SIZEWE));
+                return 0;
+            }
+            if (x < g_app.tree_width) {
+                int hr = tree_hit_row(x, y);
+                if (hr != g_app.tree_hover_row) {
+                    g_app.tree_hover_row = hr;
+                    /* PhotoWing-style Shift+hover fast folder switch (+ Ctrl to auto-expand) */
+                    if (hr >= 0 && (GetKeyState(VK_SHIFT) & 0x8000)) {
+                        if (GetKeyState(VK_CONTROL) & 0x8000)
+                            folder_tree_expand(&g_app.ftree, hr);
+                        if (hr != g_app.tree_selected_row)
+                            open_folder_from_tree(hwnd, hr);
+                    } else {
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    }
+                }
+                SetCursor(LoadCursorW(NULL, IDC_ARROW));
+                return 0;
+            }
+            if (g_app.tree_hover_row >= 0) {
+                g_app.tree_hover_row = -1;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+        }
+
+        if (g_app.edit_cmp_active && g_app.edit_tool == EDIT_TOOL_NONE) {
+            POINT ept = { x, y };
+            int i, hov = -1;
+            if (g_app.edit_cmp_loupe) {
+                g_app.edit_cmp_loupe_x = x;
+                g_app.edit_cmp_loupe_y = y;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            for (i = 0; i < 16; i++) {
+                if (PtInRect(&g_app.edit_cmp_btns[i], ept)) { hov = i; break; }
+            }
+            if (hov != g_app.edit_cmp_hover_btn) {
+                g_app.edit_cmp_hover_btn = hov;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+
+        if (g_app.multi_count > 0) {
+            if (g_app.multi_dragging && g_app.multi_zoom_100) {
+                g_app.multi_pan_x = g_app.multi_pan_x0 + (double)(x - g_app.multi_drag_start.x);
+                g_app.multi_pan_y = g_app.multi_pan_y0 + (double)(y - g_app.multi_drag_start.y);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            {
+                POINT mpt = { x, y };
+                int i, hov = -1;
+                for (i = 0; i < g_app.multi_count; i++) {
+                    if (PtInRect(&g_app.multi_rects[i], mpt)) { hov = i; break; }
+                }
+                g_app.multi_hover = hov;
+            }
+            return 0;
+        }
 
         if (g_app.gal_active) {
             if (g_app.gal_sz_dragging) {
@@ -6522,29 +9783,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 g_app.ebar_hover = eb;
                 InvalidateRect(hwnd, NULL, FALSE);
             }
-            if (g_app.gal_active && (g_app.gal_sb_dragging || g_app.gal_sz_dragging)) {
-            g_app.gal_sb_dragging = 0;
-            g_app.gal_sz_dragging = 0;
-            ReleaseCapture();
-            InvalidateRect(hwnd, NULL, FALSE);
-            return 0;
-        }
-        if (g_app.seek_dragging) {
-            int target = g_app.seek_preview_idx;
-            g_app.seek_dragging = 0;
-            ReleaseCapture();
-            wake_hud();
-            if (target >= 0 && target < g_app.dir_count && target != g_app.dir_index) {
-                if (load_image_file(g_app.dir_entries[target].path, 0)) {
-                    g_app.dir_index = target;
-                    schedule_prefetch();
-                    update_title();
-                }
-            }
-            InvalidateRect(hwnd, NULL, FALSE);
-            return 0;
-        }
-        if (g_app.edit_tool == EDIT_TOOL_STRAIGHTEN && g_app.straighten_dragging) {
+            if (g_app.edit_tool == EDIT_TOOL_STRAIGHTEN && g_app.straighten_dragging) {
                 g_app.straighten_p1.x = x;
                 g_app.straighten_p1.y = y;
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -6552,6 +9791,30 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             if (g_app.edit_tool == EDIT_TOOL_CROP && g_app.crop_drag_mode) {
                 int ix, iy, ix0, iy0, dx, dy;
+                int lock_ar = g_app.crop_lock_aspect || ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+                double ar = (g_app.crop_aspect_ratio > 0.05) ? g_app.crop_aspect_ratio : 1.0;
+
+                if (g_app.crop_drag_mode == 20) {
+                    /* Ctrl+drag rotation around crop box center */
+                    int cl, ct, cr, cb;
+                    double scx, scy, ang;
+                    img_to_screen_pt(g_app.crop_x0, g_app.crop_y0, &cl, &ct);
+                    img_to_screen_pt(g_app.crop_x1, g_app.crop_y1, &cr, &cb);
+                    scx = ((double)cl + (double)cr) * 0.5;
+                    scy = ((double)ct + (double)cb) * 0.5;
+                    ang = atan2((double)y - scy, (double)x - scx) * (180.0 / 3.14159265358979323846);
+                    {
+                        double d = ang - g_app.crop_rot_ang0;
+                        while (d > 180.0) d -= 360.0;
+                        while (d < -180.0) d += 360.0;
+                        g_app.crop_angle_deg = g_app.crop_orig_angle + d;
+                        if (g_app.crop_angle_deg > 45.0) g_app.crop_angle_deg = 45.0;
+                        if (g_app.crop_angle_deg < -45.0) g_app.crop_angle_deg = -45.0;
+                    }
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+
                 screen_to_img_clamped(x, y, &ix, &iy);
                 screen_to_img_clamped(g_app.edit_p0.x, g_app.edit_p0.y, &ix0, &iy0);
                 dx = ix - ix0;
@@ -6568,13 +9831,60 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     g_app.crop_x0 = nx0; g_app.crop_y0 = ny0;
                     g_app.crop_x1 = nx0 + w; g_app.crop_y1 = ny0 + h;
                 } else if (g_app.crop_drag_mode == 2) {
-                    g_app.crop_x1 = ix; g_app.crop_y1 = iy;
+                    int nx0 = g_app.crop_orig_x0, ny0 = g_app.crop_orig_y0;
+                    int nx1 = ix, ny1 = iy;
+                    if (lock_ar) {
+                        int dw_i = abs(nx1 - nx0);
+                        int dh_i = (int)((double)dw_i / ar + 0.5);
+                        ny1 = (ny1 >= ny0) ? (ny0 + dh_i) : (ny0 - dh_i);
+                    }
+                    if (g_app.crop_lock_center) {
+                        int hw = abs(nx1 - nx0), hh = abs(ny1 - ny0);
+                        g_app.crop_x0 = nx0 - hw; g_app.crop_x1 = nx0 + hw;
+                        g_app.crop_y0 = ny0 - hh; g_app.crop_y1 = ny0 + hh;
+                    } else {
+                        g_app.crop_x0 = nx0; g_app.crop_y0 = ny0;
+                        g_app.crop_x1 = nx1; g_app.crop_y1 = ny1;
+                    }
                 } else {
                     int m = g_app.crop_drag_mode;
-                    if (m == 10 || m == 16 || m == 17) g_app.crop_x0 = ix;
-                    if (m == 12 || m == 13 || m == 14) g_app.crop_x1 = ix;
-                    if (m == 10 || m == 11 || m == 12) g_app.crop_y0 = iy;
-                    if (m == 14 || m == 15 || m == 16) g_app.crop_y1 = iy;
+                    int nx0 = g_app.crop_orig_x0, ny0 = g_app.crop_orig_y0;
+                    int nx1 = g_app.crop_orig_x1, ny1 = g_app.crop_orig_y1;
+                    int ocx = (nx0 + nx1) / 2, ocy = (ny0 + ny1) / 2;
+                    if (m == 10 || m == 16 || m == 17) nx0 = ix;
+                    if (m == 12 || m == 13 || m == 14) nx1 = ix;
+                    if (m == 10 || m == 11 || m == 12) ny0 = iy;
+                    if (m == 14 || m == 15 || m == 16) ny1 = iy;
+
+                    if (g_app.crop_lock_center) {
+                        if (m == 10 || m == 16 || m == 17) nx1 = ocx * 2 - nx0;
+                        else if (m == 12 || m == 13 || m == 14) nx0 = ocx * 2 - nx1;
+                        if (m == 10 || m == 11 || m == 12) ny1 = ocy * 2 - ny0;
+                        else if (m == 14 || m == 15 || m == 16) ny0 = ocy * 2 - ny1;
+                    }
+                    if (lock_ar) {
+                        int nw = abs(nx1 - nx0);
+                        int nh = abs(ny1 - ny0);
+                        if (m == 11 || m == 15) {
+                            nw = (int)((double)nh * ar + 0.5);
+                            nx0 = ocx - nw / 2; nx1 = nx0 + nw;
+                        } else {
+                            nh = (int)((double)nw / ar + 0.5);
+                            if (g_app.crop_lock_center) {
+                                ny0 = ocy - nh / 2; ny1 = ny0 + nh;
+                            } else if (m == 10 || m == 12) {
+                                ny0 = ny1 - nh;
+                            } else {
+                                ny1 = ny0 + nh;
+                            }
+                        }
+                    }
+                    if (nx0 < 0) nx0 = 0;
+                    if (ny0 < 0) ny0 = 0;
+                    if (nx1 > g_app.loaded.w) nx1 = g_app.loaded.w;
+                    if (ny1 > g_app.loaded.h) ny1 = g_app.loaded.h;
+                    g_app.crop_x0 = nx0; g_app.crop_y0 = ny0;
+                    g_app.crop_x1 = nx1; g_app.crop_y1 = ny1;
                 }
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
@@ -6597,6 +9907,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         }
 
+        if (g_app.multi_dragging) {
+            g_app.multi_dragging = 0;
+            ReleaseCapture();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (g_app.gal_active && (g_app.gal_sb_dragging || g_app.gal_sz_dragging)) {
             g_app.gal_sb_dragging = 0;
             g_app.gal_sz_dragging = 0;
@@ -6649,7 +9965,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             int zone = g_app.hud_visible
                 ? (g_app.filmstrip_enabled ? 136 : 92)
                 : 56;
-            int new_top = (y <= 14) ? 1 : 0;
+            int new_top = (y >= MODE_BAR_H && y <= MODE_BAR_H + 14) ? 1 : 0;
             int wb = hit_test_win_btns(x, y);
             int need_redraw = 0;
             if (new_top != g_app.top_bar_visible) {
@@ -6702,9 +10018,144 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             PostMessageW(hwnd, WM_CLOSE, 0, 0);
             return 0;
         }
+        {
+            int mt = hit_test_mode_tabs(x, y);
+            if (mt >= 0) {
+                switch_app_mode(hwnd, mt);
+                return 0;
+            }
+        }
         if (g_app.help_overlay) {
             g_app.help_overlay = 0;
             InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (g_app.tree_visible) {
+            POINT tpt = { x, y };
+            if (abs(x - g_app.tree_width) <= 4) {
+                g_app.tree_resizing = 1;
+                SetCapture(hwnd);
+                SetCursor(LoadCursorW(NULL, IDC_SIZEWE));
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            if (x < g_app.tree_width) {
+                if (PtInRect(&g_app.tree_btn_close, tpt)) {
+                    toggle_folder_tree(hwnd);
+                    return 0;
+                }
+                if (PtInRect(&g_app.tree_btn_sync, tpt)) {
+                    tree_sync_to_current(hwnd);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+                if (!IsRectEmpty(&g_app.tree_sb_thumb) && PtInRect(&g_app.tree_sb_thumb, tpt)) {
+                    g_app.tree_sb_dragging = 1;
+                    g_app.tree_sb_drag_y0 = y;
+                    g_app.tree_sb_scroll0 = g_app.tree_scroll_y;
+                    SetCapture(hwnd);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+                if (!IsRectEmpty(&g_app.tree_sb_track) && PtInRect(&g_app.tree_sb_track, tpt)) {
+                    RECT rc_t;
+                    int view_h, total_h;
+                    GetClientRect(hwnd, &rc_t);
+                    view_h = (rc_t.bottom - rc_t.top) - TREE_HEADER_H;
+                    total_h = folder_tree_row_count(&g_app.ftree) * TREE_ROW_H + 8;
+                    if (total_h > view_h && g_app.tree_sb_track.bottom > g_app.tree_sb_track.top) {
+                        double frac = (double)(y - g_app.tree_sb_track.top) /
+                                      (double)(g_app.tree_sb_track.bottom - g_app.tree_sb_track.top);
+                        g_app.tree_scroll_y = (int)(frac * (double)(total_h - view_h));
+                        tree_clamp_scroll(rc_t.bottom - rc_t.top);
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    }
+                    return 0;
+                }
+                {
+                    int row = tree_hit_row(x, y);
+                    if (row >= 0) {
+                        const FolderTreeRow *r = folder_tree_get_row(&g_app.ftree, row);
+                        if (r) {
+                            int arrow_x0 = 6 + r->depth * 14;
+                            if (r->has_children && x >= arrow_x0 - 4 && x <= arrow_x0 + 18) {
+                                folder_tree_toggle(&g_app.ftree, row);
+                                InvalidateRect(hwnd, NULL, FALSE);
+                            } else {
+                                open_folder_from_tree(hwnd, row);
+                            }
+                        }
+                    }
+                }
+                return 0;
+            }
+        }
+        if (g_app.filer_active) {
+            RECT rc_f;
+            wchar_t open_p[MAX_PATH * 2] = L"";
+            int left_x = g_app.tree_visible ? g_app.tree_width : 0;
+            int act;
+            GetClientRect(hwnd, &rc_f);
+            act = filer_on_lbuttondown(&g_app.filer, hwnd, x, y, left_x, MODE_BAR_H,
+                                       rc_f.right - rc_f.left, rc_f.bottom - rc_f.top,
+                                       open_p, MAX_PATH * 2);
+            if (g_app.filer.status_msg[0])
+                show_toast(g_app.filer.status_msg);
+            if (act == FILER_ACT_TOGGLE_TREE) {
+                toggle_folder_tree(hwnd);
+            } else if (act == FILER_ACT_OPEN_VIEW && open_p[0]) {
+                g_app.filer_active = 0;
+                g_app.return_to_filer = 1;
+                open_path_or_list(open_p);
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else if (act == FILER_ACT_REDRAW) {
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        if (g_app.edit_cmp_active && g_app.edit_tool == EDIT_TOOL_NONE) {
+            POINT ept = { x, y };
+            int i;
+            for (i = 0; i < 16; i++) {
+                if (PtInRect(&g_app.edit_cmp_btns[i], ept)) {
+                    edit_cmp_handle_btn(hwnd, i);
+                    return 0;
+                }
+            }
+            return 0;
+        }
+        if (g_app.multi_count > 0) {
+            POINT mpt = { x, y };
+            int i;
+            for (i = 0; i < g_app.multi_count; i++) {
+                if (PtInRect(&g_app.multi_lock_rects[i], mpt)) {
+                    g_app.multi_lock[i] = !g_app.multi_lock[i];
+                    g_app.multi_focus = i;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+                if (PtInRect(&g_app.multi_rects[i], mpt)) {
+                    g_app.multi_focus = i;
+                    if (GetKeyState(VK_SHIFT) & 0x8000) {
+                        g_app.multi_zoom_100 = !g_app.multi_zoom_100;
+                        g_app.multi_zoom = 1.0;
+                        g_app.multi_pan_x = 0.0;
+                        g_app.multi_pan_y = 0.0;
+                        InvalidateRect(hwnd, NULL, FALSE);
+                        return 0;
+                    }
+                    if (g_app.multi_zoom_100) {
+                        g_app.multi_dragging = 1;
+                        g_app.multi_drag_start.x = x;
+                        g_app.multi_drag_start.y = y;
+                        g_app.multi_pan_x0 = g_app.multi_pan_x;
+                        g_app.multi_pan_y0 = g_app.multi_pan_y;
+                        SetCapture(hwnd);
+                    }
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+            }
             return 0;
         }
         if (g_app.edit_tool != EDIT_TOOL_NONE) {
@@ -6722,18 +10173,64 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return 0;
             }
             if (g_app.edit_tool == EDIT_TOOL_CROP) {
-                int m = hit_test_crop_handle(x, y);
+                POINT cpt = { x, y };
+                int si, m;
+                /* Check DIBAS32 Trimming Sub-Bar buttons first */
+                for (si = 0; si < 7; si++) {
+                    if (PtInRect(&g_app.crop_sub_rects[si], cpt)) {
+                        if (si == 0) g_app.crop_show_corners = !g_app.crop_show_corners;
+                        else if (si == 1) {
+                            g_app.crop_lock_aspect = !g_app.crop_lock_aspect;
+                            if (g_app.crop_lock_aspect && abs(g_app.crop_y1 - g_app.crop_y0) > 0)
+                                g_app.crop_aspect_ratio = (double)abs(g_app.crop_x1 - g_app.crop_x0) / (double)abs(g_app.crop_y1 - g_app.crop_y0);
+                        } else if (si == 2) {
+                            g_app.crop_lock_center = !g_app.crop_lock_center;
+                        } else if (si == 3) {
+                            POINT mp = { g_app.crop_sub_rects[si].left, g_app.crop_sub_rects[si].bottom };
+                            ClientToScreen(hwnd, &mp);
+                            crop_show_preset_menu(hwnd, mp.x, mp.y);
+                            return 0;
+                        } else if (si == 4) {
+                            crop_open_rect_dialog(hwnd);
+                            return 0;
+                        } else if (si == 5) {
+                            edit_commit_crop();
+                            return 0;
+                        } else if (si == 6) {
+                            g_app.edit_tool = EDIT_TOOL_NONE;
+                            g_app.crop_drag_mode = 0;
+                            g_app.crop_angle_deg = 0.0;
+                        }
+                        InvalidateRect(hwnd, NULL, FALSE);
+                        return 0;
+                    }
+                }
+
+                m = hit_test_crop_handle(x, y);
                 if (g_app.crop_x0 > g_app.crop_x1) { int t = g_app.crop_x0; g_app.crop_x0 = g_app.crop_x1; g_app.crop_x1 = t; }
                 if (g_app.crop_y0 > g_app.crop_y1) { int t = g_app.crop_y0; g_app.crop_y0 = g_app.crop_y1; g_app.crop_y1 = t; }
-                g_app.crop_drag_mode = m;
-                g_app.edit_p0.x = x; g_app.edit_p0.y = y;
-                g_app.crop_orig_x0 = g_app.crop_x0; g_app.crop_orig_y0 = g_app.crop_y0;
-                g_app.crop_orig_x1 = g_app.crop_x1; g_app.crop_orig_y1 = g_app.crop_y1;
-                if (m == 2) {
-                    int ix, iy;
-                    screen_to_img_clamped(x, y, &ix, &iy);
-                    g_app.crop_x0 = ix; g_app.crop_y0 = iy;
-                    g_app.crop_x1 = ix; g_app.crop_y1 = iy;
+                if ((GetKeyState(VK_CONTROL) & 0x8000) && m != 2) {
+                    int cl, ct, cr, cb;
+                    double scx, scy;
+                    img_to_screen_pt(g_app.crop_x0, g_app.crop_y0, &cl, &ct);
+                    img_to_screen_pt(g_app.crop_x1, g_app.crop_y1, &cr, &cb);
+                    scx = ((double)cl + (double)cr) * 0.5;
+                    scy = ((double)ct + (double)cb) * 0.5;
+                    g_app.crop_drag_mode = 20;
+                    g_app.crop_orig_angle = g_app.crop_angle_deg;
+                    g_app.crop_rot_ang0 = atan2((double)y - scy, (double)x - scx) * (180.0 / 3.14159265358979323846);
+                } else {
+                    g_app.crop_drag_mode = m;
+                    g_app.edit_p0.x = x; g_app.edit_p0.y = y;
+                    g_app.crop_orig_x0 = g_app.crop_x0; g_app.crop_orig_y0 = g_app.crop_y0;
+                    g_app.crop_orig_x1 = g_app.crop_x1; g_app.crop_orig_y1 = g_app.crop_y1;
+                    if (m == 2) {
+                        int ix, iy;
+                        screen_to_img_clamped(x, y, &ix, &iy);
+                        g_app.crop_orig_x0 = ix; g_app.crop_orig_y0 = iy;
+                        g_app.crop_x0 = ix; g_app.crop_y0 = iy;
+                        g_app.crop_x1 = ix; g_app.crop_y1 = iy;
+                    }
                 }
                 SetCapture(hwnd);
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -6781,6 +10278,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             RECT rc_g;
             POINT pt_g = { x, y };
             GetClientRect(hwnd, &rc_g);
+            if (!IsRectEmpty(&g_app.gal_tree_btn_rect) && PtInRect(&g_app.gal_tree_btn_rect, pt_g)) {
+                toggle_folder_tree(hwnd);
+                return 0;
+            }
             if (!IsRectEmpty(&g_app.gal_mode_btn_rect) && PtInRect(&g_app.gal_mode_btn_rect, pt_g)) {
                 g_app.gal_tile_mode = !g_app.gal_tile_mode;
                 gal_rebuild_layout(rc_g.right - rc_g.left);
@@ -6953,6 +10454,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         }
         g_app.dragging = 1;
+        g_app.drag_is_touch = is_touch_mouse_event();
         g_app.drag_moved = 0;
         g_app.drag_start.x = x;
         g_app.drag_start.y = y;
@@ -6972,6 +10474,24 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_LBUTTONUP: {
         int x = (short)LOWORD(lParam);
         int y = (short)HIWORD(lParam);
+        if (g_app.tree_resizing || g_app.tree_sb_dragging) {
+            g_app.tree_resizing = 0;
+            g_app.tree_sb_dragging = 0;
+            ReleaseCapture();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (g_app.multi_dragging) {
+            g_app.multi_dragging = 0;
+            ReleaseCapture();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (g_app.filer_active && g_app.filer.dragging_split) {
+            filer_on_lbuttonup(&g_app.filer);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (g_app.gal_active && (g_app.gal_sb_dragging || g_app.gal_sz_dragging)) {
             g_app.gal_sb_dragging = 0;
             g_app.gal_sz_dragging = 0;
@@ -7062,17 +10582,51 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (g_app.dragging && (g_app.drag_mode == 1 || g_app.drag_mode == 2)) {
             int moved = g_app.drag_moved;
             int mode = g_app.drag_mode;
+            int was_touch = g_app.drag_is_touch;
             g_app.dragging = 0;
             g_app.drag_mode = 0;
+            g_app.drag_is_touch = 0;
             ReleaseCapture();
 
             if (mode == 2 && moved) {
+                if (was_touch) {
+                    int tdx = x - g_app.drag_start.x;
+                    int tdy = y - g_app.drag_start.y;
+                    if (abs(tdx) >= 50 && abs(tdx) > abs(tdy)) {
+                        int step = (tdx > 0) ? (g_app.manga_rtl ? 1 : -1) : (g_app.manga_rtl ? -1 : 1);
+                        navigate_dir(step);
+                    }
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
                 zoom_to_screen_rect(g_app.drag_start.x, g_app.drag_start.y, x, y);
                 return 0;
             }
             InvalidateRect(hwnd, NULL, FALSE);
 
-            /* Clicking empty dark backdrop closes viewer */
+            /* Touch zone-tap navigation (left 25% / right 25% page turn, center 50% toggle HUD) */
+            if (!moved && was_touch && g_app.has_image) {
+                RECT rc_t;
+                int cw_t, ox_t, rx_t;
+                GetClientRect(hwnd, &rc_t);
+                ox_t = g_app.tree_visible ? g_app.tree_width : 0;
+                cw_t = (rc_t.right - rc_t.left) - ox_t;
+                rx_t = x - ox_t;
+                if (cw_t > 0 && rx_t >= 0) {
+                    if (rx_t < cw_t / 4) {
+                        navigate_dir(g_app.manga_rtl ? 1 : -1);
+                    } else if (rx_t > (cw_t * 3) / 4) {
+                        navigate_dir(g_app.manga_rtl ? -1 : 1);
+                    } else {
+                        g_app.hud_visible = !g_app.hud_visible;
+                        if (g_app.hud_visible) wake_hud();
+                        InvalidateRect(hwnd, NULL, FALSE);
+                    }
+                }
+                return 0;
+            }
+
+            /* Clicking empty dark backdrop closes viewer (mouse only) */
             if (!moved && !g_app.windowed_mode && g_app.has_image) {
                 POINT pt = { x, y };
                 if (!PtInRect(&g_app.last_img_rect, pt) &&
@@ -7088,6 +10642,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_RBUTTONDOWN: {
         int x = (short)LOWORD(lParam);
         int y = (short)HIWORD(lParam);
+        if (g_app.edit_cmp_active && g_app.edit_tool == EDIT_TOOL_NONE) {
+            g_app.edit_cmp_loupe = 1;
+            g_app.edit_cmp_loupe_src = 2;
+            g_app.edit_cmp_loupe_x = x;
+            g_app.edit_cmp_loupe_y = y;
+            SetCapture(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (g_app.tour_active) {
             SetCapture(hwnd);
             tour_loupe_begin(2, x, y);
@@ -7111,6 +10674,33 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         int y = (short)HIWORD(lParam);
         if (hit_test_win_btns(x, y) >= 0)
             return 0;
+        if (g_app.tree_visible && x < g_app.tree_width) {
+            int row = tree_hit_row(x, y);
+            if (row >= 0) {
+                folder_tree_toggle(&g_app.ftree, row);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        if (g_app.filer_active) {
+            RECT rc_f;
+            wchar_t open_p[MAX_PATH * 2] = L"";
+            int left_x = g_app.tree_visible ? g_app.tree_width : 0;
+            int act;
+            GetClientRect(hwnd, &rc_f);
+            act = filer_on_lbuttondblclk(&g_app.filer, hwnd, x, y, left_x, MODE_BAR_H,
+                                         rc_f.right - rc_f.left, rc_f.bottom - rc_f.top,
+                                         open_p, MAX_PATH * 2);
+            if (act == FILER_ACT_OPEN_VIEW && open_p[0]) {
+                g_app.filer_active = 0;
+                g_app.return_to_filer = 1;
+                open_path_or_list(open_p);
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else if (act == FILER_ACT_REDRAW) {
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
         if (!g_app.has_image && !g_app.tour_active) {
             open_file_dialog(hwnd);
             return 0;
@@ -7125,7 +10715,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         return 0;
     }
 
-    case WM_MBUTTONDOWN:
+    case WM_MBUTTONDOWN: {
+        int x = (short)LOWORD(lParam);
+        int y = (short)HIWORD(lParam);
+        if (g_app.gal_active) {
+            int pos = gal_hit_test(x, y);
+            if (pos >= 0 && pos < g_app.gal_tile_cnt) {
+                g_app.gal_focus = pos;
+                gal_open_pos_fitwin(pos);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
         if (g_app.tour_active) {
             tour_reset_view();
             InvalidateRect(hwnd, NULL, FALSE);
@@ -7133,10 +10734,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         toggle_fit_100();
         return 0;
+    }
 
     case WM_RBUTTONUP: {
         int x = (short)LOWORD(lParam);
         int y = (short)HIWORD(lParam);
+        if (g_app.edit_cmp_active && g_app.edit_cmp_loupe && g_app.edit_cmp_loupe_src == 2) {
+            g_app.edit_cmp_loupe = 0;
+            g_app.edit_cmp_loupe_src = 0;
+            ReleaseCapture();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (g_app.tour_active && g_app.tour_loupe_active && g_app.tour_loupe_src == 2) {
             ReleaseCapture();
             tour_loupe_end(2);
@@ -7159,6 +10768,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 handle_hud_click(hwnd, hb, 1);
                 return 0;
             }
+            if (g_app.gal_active) {
+                int pos = gal_hit_test(x, y);
+                if (pos >= 0 && pos < g_app.gal_tile_cnt) {
+                    g_app.gal_focus = pos;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+            }
             {
                 POINT pt = { x, y };
                 ClientToScreen(hwnd, &pt);
@@ -7172,6 +10788,41 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         POINT pt = { (short)LOWORD(lParam), (short)HIWORD(lParam) };
         short delta = GET_WHEEL_DELTA_WPARAM(wParam);
         ScreenToClient(hwnd, &pt);
+        if (g_app.tree_visible && pt.x >= 0 && pt.x < g_app.tree_width) {
+            RECT rc_t;
+            GetClientRect(hwnd, &rc_t);
+            g_app.tree_scroll_y += (delta > 0) ? -(TREE_ROW_H * 3) : (TREE_ROW_H * 3);
+            tree_clamp_scroll(rc_t.bottom - rc_t.top);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (g_app.edit_cmp_active && g_app.edit_tool == EDIT_TOOL_NONE && g_app.edit_cmp_loupe) {
+            g_app.tour_loupe_pct += (delta > 0) ? 25 : -25;
+            if (g_app.tour_loupe_pct < 50) g_app.tour_loupe_pct = 50;
+            if (g_app.tour_loupe_pct > 400) g_app.tour_loupe_pct = 400;
+            save_settings();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        if (g_app.multi_count > 0) {
+            if (GetKeyState(VK_CONTROL) & 0x8000) {
+                g_app.multi_zoom_100 = 1;
+                g_app.multi_zoom *= (delta > 0) ? 1.25 : (1.0 / 1.25);
+                if (g_app.multi_zoom < 0.25) g_app.multi_zoom = 0.25;
+                if (g_app.multi_zoom > 8.0) g_app.multi_zoom = 8.0;
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else {
+                multi_step(delta > 0 ? -1 : 1);
+            }
+            return 0;
+        }
+        if (g_app.filer_active) {
+            RECT rc_f;
+            GetClientRect(hwnd, &rc_f);
+            if (filer_on_mousewheel(&g_app.filer, pt.x, pt.y, delta, MODE_BAR_H, rc_f.bottom - rc_f.top))
+                InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (g_app.gal_active) {
             RECT rc_g;
             GetClientRect(hwnd, &rc_g);
@@ -7230,7 +10881,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             g_app.sort_desc = !g_app.sort_desc;
             save_settings();
             resort_dir_list();
-            if (g_app.gal_active) {
+        if (g_app.gal_active) {
                 RECT rc;
                 gal_free_buffers();
                 g_app.gal_scroll_y = 0;
@@ -7310,7 +10961,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             show_toast(g_app.page_flip_fx ? L"\u30DA\u30FC\u30B8\u3081\u304F\u308A ON" : L"\u30DA\u30FC\u30B8\u3081\u304F\u308A OFF");
             break;
         case IDM_GALLERY:
-            if (g_app.gal_active) {
+        if (g_app.gal_active) {
                 g_app.gal_active = 0;
                 InvalidateRect(hwnd, NULL, FALSE);
             } else {
@@ -7341,6 +10992,110 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case IDM_EXT_APP1:   launch_external_app(0); break;
         case IDM_EXT_APP2:   launch_external_app(1); break;
         case IDM_EXT_APP3:   launch_external_app(2); break;
+        case IDM_FOLDER_TREE:
+            toggle_folder_tree(hwnd);
+            break;
+        case IDM_MULTI_CMP:
+            multi_cycle_layout();
+            break;
+        case IDM_SLIDESHOW:
+            toggle_slideshow(hwnd);
+            break;
+        case IDM_WATCH_DIR:
+            g_app.watch_enabled = !g_app.watch_enabled;
+            save_settings();
+            watch_update_for_current();
+            show_toast(g_app.watch_enabled ? L"\u65B0\u898F\u753B\u50CF\u306E\u81EA\u52D5\u76E3\u8996 ON"
+                                           : L"\u65B0\u898F\u753B\u50CF\u306E\u81EA\u52D5\u76E3\u8996 OFF");
+            break;
+        case IDM_CROP_AR_1_1:       crop_apply_aspect_preset(1.0); break;
+        case IDM_CROP_AR_3_2:       crop_apply_aspect_preset(3.0 / 2.0); break;
+        case IDM_CROP_AR_4_3:       crop_apply_aspect_preset(4.0 / 3.0); break;
+        case IDM_CROP_AR_16_9:      crop_apply_aspect_preset(16.0 / 9.0); break;
+        case IDM_CROP_AR_2_3:       crop_apply_aspect_preset(2.0 / 3.0); break;
+        case IDM_CROP_AR_9_16:      crop_apply_aspect_preset(9.0 / 16.0); break;
+        case IDM_CROP_SZ_640x400:   crop_apply_size_preset(640, 400); break;
+        case IDM_CROP_SZ_640x480:   crop_apply_size_preset(640, 480); break;
+        case IDM_CROP_SZ_800x600:   crop_apply_size_preset(800, 600); break;
+        case IDM_CROP_SZ_1280x720:  crop_apply_size_preset(1280, 720); break;
+        case IDM_CROP_SZ_1920x1080: crop_apply_size_preset(1920, 1080); break;
+        case IDM_BATCH_AUTOLEVEL:   batch_apply_auto_levels(hwnd); break;
+        case IDM_FIND_SIMILAR:      find_similar_images(hwnd); break;
+        case IDM_VIEW_MODE:         switch_app_mode(hwnd, APP_MODE_VIEW); break;
+        case IDM_BOOK_MODE:         switch_app_mode(hwnd, APP_MODE_BOOK); break;
+        case IDM_SELECT_MODE:       switch_app_mode(hwnd, APP_MODE_SELECT); break;
+        case IDM_EDIT_MODE:         switch_app_mode(hwnd, APP_MODE_EDIT); break;
+        case IDM_FILER_MODE:        switch_app_mode(hwnd, APP_MODE_FILER); break;
+        case IDM_FILER_COPY:
+        case IDM_FILER_MOVE:
+        case IDM_FILER_DEL:
+        case IDM_FILER_REN:
+        case IDM_FILER_MKDIR:
+        case IDM_FILER_LOGDISK:
+        case IDM_FILER_ATTRIB:
+        case IDM_FILER_FILTER:
+        case IDM_FILER_SORT:
+        case IDM_FILER_REFRESH:
+        case IDM_FILER_PAIR:
+        case IDM_FILER_SWAP:
+            if (g_app.filer_active) {
+                WPARAM fvk = 0;
+                switch (LOWORD(wParam)) {
+                case IDM_FILER_COPY:    fvk = 'C'; break;
+                case IDM_FILER_MOVE:    fvk = 'M'; break;
+                case IDM_FILER_DEL:     fvk = 'D'; break;
+                case IDM_FILER_REN:     fvk = 'R'; break;
+                case IDM_FILER_MKDIR:   fvk = 'K'; break;
+                case IDM_FILER_LOGDISK: fvk = 'L'; break;
+                case IDM_FILER_ATTRIB:  fvk = 'A'; break;
+                case IDM_FILER_FILTER:  fvk = 'F'; break;
+                case IDM_FILER_SORT:    fvk = 'S'; break;
+                case IDM_FILER_REFRESH: fvk = VK_F5; break;
+                case IDM_FILER_SWAP:    fvk = VK_TAB; break;
+                case IDM_FILER_PAIR:
+                    SendMessageW(hwnd, WM_LBUTTONDOWN, 0,
+                                 MAKELPARAM((g_app.filer.rc_pair_btn.left + g_app.filer.rc_pair_btn.right) / 2,
+                                            (g_app.filer.rc_pair_btn.top + g_app.filer.rc_pair_btn.bottom) / 2));
+                    break;
+                }
+                if (fvk) {
+                    wchar_t op[MAX_PATH * 2] = L"";
+                    int act = filer_on_keydown(&g_app.filer, hwnd, fvk, op, MAX_PATH * 2);
+                    if (g_app.filer.status_msg[0]) show_toast(g_app.filer.status_msg);
+                    if (act == FILER_ACT_REDRAW) InvalidateRect(hwnd, NULL, FALSE);
+                }
+            }
+            break;
+        case IDM_GAL_OPEN_FITWIN:
+            if (g_app.gal_active)
+                gal_open_pos_fitwin(g_app.gal_focus);
+            break;
+        case IDM_TOPMOST:
+            g_app.always_on_top = !g_app.always_on_top;
+            SetWindowPos(hwnd, g_app.always_on_top ? HWND_TOPMOST : HWND_NOTOPMOST,
+                         0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            show_toast(g_app.always_on_top ? L"\u6700\u524D\u9762\u56FA\u5B9A ON" : L"\u6700\u524D\u9762\u56FA\u5B9A OFF");
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
+        case IDM_FITWIN_TOPMOST:
+            g_app.fitwin_topmost = !g_app.fitwin_topmost;
+            save_settings();
+            if (g_app.fit_window_to_image) {
+                g_app.always_on_top = g_app.fitwin_topmost;
+                SetWindowPos(hwnd, g_app.always_on_top ? HWND_TOPMOST : HWND_NOTOPMOST,
+                             0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            show_toast(g_app.fitwin_topmost
+                ? L"-fitwin \u6700\u524D\u9762\u56FA\u5B9A ON"
+                : L"-fitwin \u6700\u524D\u9762\u56FA\u5B9A OFF");
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
+        case IDM_SEEKBAR_VIEW:
+            g_app.seekbar_in_view = !g_app.seekbar_in_view;
+            save_settings();
+            wake_hud();
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
         case IDM_FILMSTRIP:
             g_app.filmstrip_enabled = !g_app.filmstrip_enabled;
             save_settings();
@@ -7352,14 +11107,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             InvalidateRect(hwnd, NULL, FALSE);
             break;
         case IDM_BACKDROP:
-            g_app.backdrop_mode = !g_app.backdrop_mode;
-            save_settings();
-            InvalidateRect(hwnd, NULL, FALSE);
+            cycle_backdrop_mode(hwnd);
             break;
         case IDM_WINDOWED:
             g_app.windowed_mode = !g_app.windowed_mode;
             save_settings();
             apply_window_mode(hwnd);
+            break;
+        case IDM_FIT_WIN_IMG:
+            g_app.fit_window_to_image = !g_app.fit_window_to_image;
+            if (g_app.fit_window_to_image) g_app.windowed_mode = 1;
+            save_settings();
+            apply_window_mode(hwnd);
+            show_toast(g_app.fit_window_to_image ? L"\u753B\u50CF\u306B\u7A93\u30B5\u30A4\u30BA\u3092\u5408\u308F\u305B\u308B ON"
+                                                 : L"\u753B\u50CF\u306B\u7A93\u30B5\u30A4\u30BA\u3092\u5408\u308F\u305B\u308B OFF");
             break;
         case IDM_ROT_LEFT:  rotate_current_image(0); break;
         case IDM_ROT_RIGHT: rotate_current_image(1); break;
@@ -7415,7 +11176,23 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         return 0;
 
+    case WM_CHAR:
+        if (g_app.filer_active && g_app.filer.isearch_active) {
+            if (filer_on_char(&g_app.filer, hwnd, (wchar_t)wParam) == FILER_ACT_REDRAW)
+                InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
+        break;
+
     case WM_KEYDOWN:
+        if ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
+            if (wParam == '1') { switch_app_mode(hwnd, APP_MODE_VIEW); return 0; }
+            if (wParam == '2') { switch_app_mode(hwnd, APP_MODE_GALLERY); return 0; }
+            if (wParam == '3') { switch_app_mode(hwnd, APP_MODE_BOOK); return 0; }
+            if (wParam == '4') { switch_app_mode(hwnd, APP_MODE_EDIT); return 0; }
+            if (wParam == '5') { switch_app_mode(hwnd, APP_MODE_SELECT); return 0; }
+            if (wParam == '6') { switch_app_mode(hwnd, APP_MODE_FILER); return 0; }
+        }
         if (wParam == VK_F1 || (wParam == VK_OEM_2 && (GetKeyState(VK_SHIFT) & 0x8000))) {
             g_app.help_overlay = !g_app.help_overlay;
             InvalidateRect(hwnd, NULL, FALSE);
@@ -7424,6 +11201,32 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (g_app.help_overlay) {
             if (wParam == VK_ESCAPE || wParam == VK_SPACE || wParam == VK_RETURN) {
                 g_app.help_overlay = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        if (g_app.filer_active) {
+            wchar_t open_p[MAX_PATH * 2] = L"";
+            int act;
+            if (wParam == VK_ESCAPE && g_app.filer.overlay == FILER_OVL_NONE && !g_app.filer.isearch_active) {
+                if (g_app.has_image) {
+                    switch_app_mode(hwnd, APP_MODE_VIEW);
+                } else {
+                    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                }
+                return 0;
+            }
+            act = filer_on_keydown(&g_app.filer, hwnd, wParam, open_p, MAX_PATH * 2);
+            if (g_app.filer.status_msg[0])
+                show_toast(g_app.filer.status_msg);
+            if (act == FILER_ACT_TOGGLE_TREE) {
+                toggle_folder_tree(hwnd);
+            } else if (act == FILER_ACT_OPEN_VIEW && open_p[0]) {
+                g_app.filer_active = 0;
+                g_app.return_to_filer = 1;
+                open_path_or_list(open_p);
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else if (act == FILER_ACT_REDRAW) {
                 InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
@@ -7443,7 +11246,164 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 edit_commit_crop();
                 return 0;
             }
+            if (g_app.edit_tool == EDIT_TOOL_CROP) {
+                int step = (GetKeyState(VK_SHIFT) & 0x8000) ? 10 : 1;
+                int ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+                if (wParam == VK_LEFT || wParam == VK_RIGHT || wParam == VK_UP || wParam == VK_DOWN) {
+                    int dx = (wParam == VK_RIGHT) ? step : (wParam == VK_LEFT ? -step : 0);
+                    int dy = (wParam == VK_DOWN)  ? step : (wParam == VK_UP   ? -step : 0);
+                    if (g_app.crop_x0 > g_app.crop_x1) { int t = g_app.crop_x0; g_app.crop_x0 = g_app.crop_x1; g_app.crop_x1 = t; }
+                    if (g_app.crop_y0 > g_app.crop_y1) { int t = g_app.crop_y0; g_app.crop_y0 = g_app.crop_y1; g_app.crop_y1 = t; }
+                    if (!ctrl) {
+                        /* Arrow keys: nudge crop rectangle position by 1px (or 10px with Shift) */
+                        int w = g_app.crop_x1 - g_app.crop_x0;
+                        int h = g_app.crop_y1 - g_app.crop_y0;
+                        int nx0 = g_app.crop_x0 + dx, ny0 = g_app.crop_y0 + dy;
+                        if (nx0 < 0) nx0 = 0;
+                        if (ny0 < 0) ny0 = 0;
+                        if (nx0 + w > g_app.loaded.w) nx0 = g_app.loaded.w - w;
+                        if (ny0 + h > g_app.loaded.h) ny0 = g_app.loaded.h - h;
+                        g_app.crop_x0 = nx0; g_app.crop_y0 = ny0;
+                        g_app.crop_x1 = nx0 + w; g_app.crop_y1 = ny0 + h;
+                    } else {
+                        /* Ctrl + Arrow keys: resize crop rectangle by 1px (respecting center & aspect locks) */
+                        int nx0 = g_app.crop_x0, ny0 = g_app.crop_y0;
+                        int nx1 = g_app.crop_x1, ny1 = g_app.crop_y1;
+                        if (g_app.crop_lock_center) {
+                            nx0 -= dx; nx1 += dx;
+                            ny0 -= dy; ny1 += dy;
+                        } else {
+                            nx1 += dx;
+                            ny1 += dy;
+                        }
+                        if (g_app.crop_lock_aspect && g_app.crop_aspect_ratio > 0.05) {
+                            if (dx != 0) {
+                                int nh = (int)((double)(nx1 - nx0) / g_app.crop_aspect_ratio + 0.5);
+                                if (g_app.crop_lock_center) {
+                                    int cy = (ny0 + ny1) / 2;
+                                    ny0 = cy - nh / 2; ny1 = ny0 + nh;
+                                } else ny1 = ny0 + nh;
+                            } else if (dy != 0) {
+                                int nw = (int)((double)(ny1 - ny0) * g_app.crop_aspect_ratio + 0.5);
+                                if (g_app.crop_lock_center) {
+                                    int cx = (nx0 + nx1) / 2;
+                                    nx0 = cx - nw / 2; nx1 = nx0 + nw;
+                                } else nx1 = nx0 + nw;
+                            }
+                        }
+                        if (nx0 < 0) nx0 = 0;
+                        if (ny0 < 0) ny0 = 0;
+                        if (nx1 > g_app.loaded.w) nx1 = g_app.loaded.w;
+                        if (ny1 > g_app.loaded.h) ny1 = g_app.loaded.h;
+                        if (nx1 - nx0 >= 2 && ny1 - ny0 >= 2) {
+                            g_app.crop_x0 = nx0; g_app.crop_y0 = ny0;
+                            g_app.crop_x1 = nx1; g_app.crop_y1 = ny1;
+                        }
+                    }
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+                if (wParam == 'Q' || wParam == 'E') {
+                    double da = (GetKeyState(VK_SHIFT) & 0x8000) ? 0.1 : 0.5;
+                    g_app.crop_angle_deg += (wParam == 'E') ? da : -da;
+                    if (g_app.crop_angle_deg > 45.0) g_app.crop_angle_deg = 45.0;
+                    if (g_app.crop_angle_deg < -45.0) g_app.crop_angle_deg = -45.0;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+                if (wParam == 'S') {
+                    crop_open_rect_dialog(hwnd);
+                    return 0;
+                }
+                if (wParam == '0') {
+                    g_app.crop_angle_deg = 0.0;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                    return 0;
+                }
+            }
         }
+        if (g_app.edit_cmp_active && g_app.edit_tool == EDIT_TOOL_NONE) {
+            if (wParam == VK_SHIFT) {
+                if (!g_app.edit_cmp_loupe) {
+                    POINT pt;
+                    GetCursorPos(&pt);
+                    ScreenToClient(hwnd, &pt);
+                    g_app.edit_cmp_loupe = 1;
+                    g_app.edit_cmp_loupe_src = 1;
+                    g_app.edit_cmp_loupe_x = pt.x;
+                    g_app.edit_cmp_loupe_y = pt.y;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+                return 0;
+            }
+            if (wParam == VK_ESCAPE) { edit_cmp_exit(0); return 0; }
+            if (wParam == VK_RETURN) { edit_cmp_exit(1); return 0; }
+            if (wParam == 'Z' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_undo(); return 0; }
+            if (wParam == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_save_as_dialog(); return 0; }
+            if (wParam == 'U' && (GetKeyState(VK_SHIFT) & 0x8000)) { edit_cmp_handle_btn(hwnd, 0); return 0; }
+            if (wParam == 'Y' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_set_tool(EDIT_TOOL_CROP); return 0; }
+            if (wParam == 'T' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_start_straighten(); return 0; }
+            if (wParam == 'R' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_resize_prompt(); return 0; }
+            if (wParam == 'D' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_set_tool(EDIT_TOOL_LINE); return 0; }
+            return 0;
+        }
+
+        if (g_app.multi_count > 0) {
+            switch (wParam) {
+            case VK_ESCAPE:
+            case VK_RETURN: {
+                int focus_idx = (g_app.multi_focus >= 0 && g_app.multi_focus < g_app.multi_count)
+                    ? g_app.multi_idx[g_app.multi_focus] : -1;
+                multi_stop();
+                if (focus_idx >= 0 && focus_idx < g_app.dir_count)
+                    load_image_file(g_app.dir_entries[focus_idx].path, 0);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            case VK_F8:  multi_cycle_layout(); return 0;
+            case '1': {
+                int focus_idx = (g_app.multi_focus >= 0 && g_app.multi_focus < g_app.multi_count)
+                    ? g_app.multi_idx[g_app.multi_focus] : -1;
+                multi_stop();
+                if (focus_idx >= 0 && focus_idx < g_app.dir_count)
+                    load_image_file(g_app.dir_entries[focus_idx].path, 0);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            case '2':    multi_start(2); return 0;
+            case '3':    multi_start(3); return 0;
+            case '4':    multi_start(4); return 0;
+            case VK_RIGHT:
+            case VK_NEXT:
+            case VK_SPACE:
+                multi_step(1); return 0;
+            case VK_LEFT:
+            case VK_PRIOR:
+            case VK_BACK:
+                multi_step(-1); return 0;
+            case 'Q': if (g_app.multi_count >= 1) { g_app.multi_lock[0] = !g_app.multi_lock[0]; InvalidateRect(hwnd, NULL, FALSE); } return 0;
+            case 'W': if (g_app.multi_count >= 2) { g_app.multi_lock[1] = !g_app.multi_lock[1]; InvalidateRect(hwnd, NULL, FALSE); } return 0;
+            case 'E': if (g_app.multi_count >= 3) { g_app.multi_lock[2] = !g_app.multi_lock[2]; InvalidateRect(hwnd, NULL, FALSE); } return 0;
+            case 'R': if (g_app.multi_count >= 4) { g_app.multi_lock[3] = !g_app.multi_lock[3]; InvalidateRect(hwnd, NULL, FALSE); } return 0;
+            case 'C':
+            case '0':
+                g_app.multi_zoom_100 = !g_app.multi_zoom_100;
+                g_app.multi_zoom = 1.0;
+                g_app.multi_pan_x = 0.0;
+                g_app.multi_pan_y = 0.0;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            case 'K':
+            case VK_F10:
+                multi_select_slot(g_app.multi_hover >= 0 ? g_app.multi_hover : g_app.multi_focus);
+                return 0;
+            case 'N':
+                toggle_folder_tree(hwnd);
+                return 0;
+            }
+            return 0;
+        }
+
         if (g_app.gal_active) {
             RECT rc_g;
             GetClientRect(hwnd, &rc_g);
@@ -7456,7 +11416,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 gal_close_and_open_pos(g_app.gal_hover >= 0 ? g_app.gal_hover : g_app.gal_focus);
                 return 0;
             case VK_RETURN:
-                gal_close_and_open_pos(g_app.gal_focus);
+                if (GetKeyState(VK_SHIFT) & 0x8000)
+                    gal_open_pos_fitwin(g_app.gal_focus);
+                else
+                    gal_close_and_open_pos(g_app.gal_focus);
                 return 0;
             case VK_BACK:
                 if (g_app.zip_arc && (GetKeyState(VK_SHIFT) & 0x8000)) {
@@ -7466,6 +11429,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return 0;
             case 'G':
                 gal_cycle_group_mode(hwnd);
+                return 0;
+            case 'N':
+                toggle_folder_tree(hwnd);
                 return 0;
             case 'T':
                 g_app.gal_tile_mode = !g_app.gal_tile_mode;
@@ -7490,7 +11456,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     InvalidateRect(hwnd, NULL, FALSE);
                 }
                 return 0;
-            case 'V':
+            case VK_F6:
+            toggle_slideshow(hwnd);
+            return 0;
+        case VK_F8:
+            multi_cycle_layout();
+            return 0;
+        case 'V':
                 gal_start_tournament_from_selection();
                 return 0;
             case 'K':
@@ -7797,7 +11769,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             InvalidateRect(hwnd, NULL, FALSE);
         }
         switch (wParam) {
+        case VK_DELETE:
+            show_toast(L"\u30D5\u30A1\u30A4\u30EB\u524A\u9664\u306F\u30D5\u30A1\u30A4\u30E9\u30E2\u30FC\u30C9 (Ctrl+5) \u3067\u884C\u3048\u307E\u3059");
+            return 0;
         case VK_ESCAPE:
+            if (g_app.slide_active) {
+                g_app.slide_active = 0;
+                show_toast(L"\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC\u3092\u505C\u6B62\u3057\u307E\u3057\u305F");
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            if (g_app.return_to_filer) {
+                switch_app_mode(hwnd, APP_MODE_FILER);
+                return 0;
+            }
             if (g_app.zip_arc) {
                 HMENU hm = CreatePopupMenu();
                 RECT rc_e;
@@ -7933,10 +11918,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (g_app.has_image && g_app.spread_mode) load_image_file(g_app.cur_path, 0);
             show_toast(g_app.manga_rtl ? L"\u53F3\u7DB4\u3058 (\u65E5\u672C\u6F2B\u753B\u9806)" : L"\u5DE6\u7DB4\u3058");
             return 0;
+        case 'N':
+            toggle_folder_tree(hwnd);
+            return 0;
         case 'A':
             g_app.page_flip_fx = !g_app.page_flip_fx;
             save_settings();
             show_toast(g_app.page_flip_fx ? L"\u30DA\u30FC\u30B8\u3081\u304F\u308A ON" : L"\u30DA\u30FC\u30B8\u3081\u304F\u308A OFF");
+            return 0;
+        case VK_F6:
+            toggle_slideshow(hwnd);
+            return 0;
+        case VK_F8:
+            multi_cycle_layout();
             return 0;
         case 'V':
             tour_start();
@@ -7945,6 +11939,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             move_current_to_select_folder();
             return 0;
         case 'U':
+            if ((GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_SHIFT) & 0x8000)) {
+                batch_apply_auto_levels(hwnd);
+                return 0;
+            }
             if (GetKeyState(VK_SHIFT) & 0x8000) {
                 if (g_app.has_image) {
                     edit_push_undo();
@@ -8025,10 +12023,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 edit_start_straighten();
                 return 0;
             }
-            g_app.backdrop_mode = !g_app.backdrop_mode;
-            save_settings();
-            wake_hud();
-            InvalidateRect(hwnd, NULL, FALSE);
+            cycle_backdrop_mode(hwnd);
             return 0;
         case 'F':
             g_app.windowed_mode = !g_app.windowed_mode;
@@ -8038,6 +12033,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case VK_SPACE:
             if (g_app.thunder_active && g_app.thunder.phase != PIC_PHASE_DONE) {
                 g_app.thunder.paused = !g_app.thunder.paused;
+                g_app.thunder_last_ms = now_ms();
+                show_toast(g_app.thunder.paused ? L"\u7A32\u59BB: \u4E00\u6642\u505C\u6B62 (Space\u3067\u518D\u958B / Enter\u3067\u5B8C\u4E86)"
+                                                : L"\u7A32\u59BB: \u518D\u958B");
+                InvalidateRect(hwnd, NULL, FALSE);
             } else {
                 navigate_dir(1);
             }
@@ -8045,6 +12044,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case VK_RETURN:
             if (g_app.thunder_active && g_app.thunder.phase != PIC_PHASE_DONE) {
                 pic_thunder_finish_now(&g_app.thunder);
+                g_app.thunder_active = 0;
+                pic_thunder_free(&g_app.thunder);
                 InvalidateRect(hwnd, NULL, FALSE);
             } else if (!g_app.zip_arc && g_app.has_image && is_zip_ext_w(g_app.cur_path)) {
                 wchar_t zpath[MAX_PATH * 2];
@@ -8117,6 +12118,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
     case WM_KEYUP:
         if (wParam == VK_SHIFT) {
+            if (g_app.edit_cmp_active && g_app.edit_cmp_loupe && g_app.edit_cmp_loupe_src == 1) {
+                g_app.edit_cmp_loupe = 0;
+                g_app.edit_cmp_loupe_src = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
             if (g_app.tour_active && g_app.tour_loupe_active && g_app.tour_loupe_src == 1) {
                 tour_loupe_end(1);
                 return 0;
@@ -8141,7 +12148,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
     case WM_SYSKEYDOWN:
         if (wParam == VK_F10) {
-            if (g_app.gal_active) {
+        if (g_app.gal_active) {
                 gal_move_selected_to_select();
             } else if (g_app.tour_active) {
                 int target_side = (g_app.tour_solo_side >= 0) ? g_app.tour_solo_side
@@ -8157,13 +12164,389 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (wParam == '3') { launch_external_app(2); return 0; }
         break;
 
+    case WM_ACTIVATE:
+        if (LOWORD(wParam) != WA_INACTIVE && g_app.filer_active) {
+            filer_query_partner_dir(&g_app.filer, hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+        break;
+
+    case WM_PIC_QUERY_DIR: {
+        HWND hReq = (HWND)wParam;
+        if (!g_app.filer_active)
+            return FALSE;
+        if (hReq && IsWindow(hReq)) {
+            wchar_t dir[MAX_PATH * 2];
+            COPYDATASTRUCT rcds;
+            get_current_dir_for_ipc(dir, MAX_PATH * 2);
+            memset(&rcds, 0, sizeof(rcds));
+            rcds.dwData = PIC_COPYDATA_DIR_RESP;
+            rcds.lpData = dir;
+            rcds.cbData = (DWORD)((wcslen(dir) + 1) * sizeof(wchar_t));
+            SendMessageTimeoutW(hReq, WM_COPYDATA, (WPARAM)hwnd, (LPARAM)&rcds,
+                                SMTO_ABORTIFHUNG | SMTO_NORMAL, 200, NULL);
+        }
+        return TRUE;
+    }
+
+    case WM_COPYDATA: {
+        const COPYDATASTRUCT *cds = (const COPYDATASTRUCT *)lParam;
+        if (cds && cds->dwData == PIC_COPYDATA_DIR_RESP && cds->lpData && cds->cbData >= sizeof(wchar_t)) {
+            filer_handle_dir_reply(&g_app.filer, (const wchar_t *)cds->lpData);
+            return TRUE;
+        }
+        if (cds && cds->dwData == PIC_COPYDATA_REFRESH) {
+            if (g_app.filer_active) {
+                filer_refresh(&g_app.filer);
+                filer_query_partner_dir(&g_app.filer, hwnd);
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return TRUE;
+        }
+        if (cds && cds->dwData == 0x50494341u) {
+            if (IsIconic(hwnd))
+                ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+            sync_dim_window_zorder(hwnd);
+            if (cds->lpData && cds->cbData >= sizeof(wchar_t)) {
+                size_t wlen = cds->cbData / sizeof(wchar_t);
+                wchar_t *buf = (wchar_t *)malloc((wlen + 1) * sizeof(wchar_t));
+                if (buf) {
+                    const wchar_t **paths = NULL;
+                    int pcnt = 0, cap = 16;
+                    wchar_t *p;
+                    memcpy(buf, cds->lpData, wlen * sizeof(wchar_t));
+                    buf[wlen] = L'\0';
+                    paths = (const wchar_t **)malloc((size_t)cap * sizeof(wchar_t *));
+                    if (paths) {
+                        p = buf;
+                        while (*p) {
+                            wchar_t *nl = wcschr(p, L'\n');
+                            if (nl) *nl = L'\0';
+                            if (*p) {
+                                if (pcnt >= cap) {
+                                    cap *= 2;
+                                    const wchar_t **np = (const wchar_t **)realloc(paths, (size_t)cap * sizeof(wchar_t *));
+                                    if (!np) break;
+                                    paths = np;
+                                }
+                                paths[pcnt++] = p;
+                            }
+                            if (!nl) break;
+                            p = nl + 1;
+                        }
+                        if (pcnt > 0) {
+                            g_app.gal_active = 0;
+                            g_app.slide_active = 0;
+                            tour_stop();
+                            multi_stop();
+                            if (pcnt == 1) {
+                                open_path_or_list(paths[0]);
+                            } else if (paths[0][0] == L'@') {
+                                open_path_or_list(paths[0]);
+                            } else {
+                                load_custom_path_list(paths, pcnt);
+                            }
+                            InvalidateRect(hwnd, NULL, FALSE);
+                        }
+                        free(paths);
+                    }
+                    free(buf);
+                }
+            }
+            return TRUE;
+        }
+        break;
+    }
+
+    case WM_WINDOWPOSCHANGED:
+        sync_dim_window_zorder(hwnd);
+        break;
+
+    case WM_SHOWWINDOW:
+        if (!wParam && g_app.hwnd_dim && IsWindow(g_app.hwnd_dim))
+            ShowWindow(g_app.hwnd_dim, SW_HIDE);
+        else
+            sync_dim_window_zorder(hwnd);
+        break;
+
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_ID_ANIM);
+        if (g_app.hwnd_dim && IsWindow(g_app.hwnd_dim)) {
+            DestroyWindow(g_app.hwnd_dim);
+            g_app.hwnd_dim = NULL;
+        }
         PostQuitMessage(0);
         return 0;
     }
 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static int parse_resize_spec(const wchar_t *spec, int src_w, int src_h, int *out_w, int *out_h)
+{
+    int len;
+    if (!spec || !spec[0] || src_w <= 0 || src_h <= 0) return 0;
+    len = (int)wcslen(spec);
+    if (len > 1 && spec[len - 1] == L'%') {
+        int pct = _wtoi(spec);
+        if (pct < 1) pct = 1;
+        if (pct > 1000) pct = 1000;
+        *out_w = (int)((int64_t)src_w * pct / 100);
+        *out_h = (int)((int64_t)src_h * pct / 100);
+    } else {
+        const wchar_t *xp = wcschr(spec, L'x');
+        if (!xp) xp = wcschr(spec, L'X');
+        if (xp) {
+            int tw = _wtoi(spec);
+            int th = _wtoi(xp + 1);
+            int exact = (spec[len - 1] == L'!');
+            if (tw <= 0 || th <= 0) return 0;
+            if (exact) {
+                *out_w = tw;
+                *out_h = th;
+            } else {
+                double sx = (double)tw / (double)src_w;
+                double sy = (double)th / (double)src_h;
+                double sc = (sx < sy) ? sx : sy;
+                if (sc >= 1.0) { *out_w = src_w; *out_h = src_h; return 1; }
+                *out_w = (int)((double)src_w * sc + 0.5);
+                *out_h = (int)((double)src_h * sc + 0.5);
+            }
+        } else {
+            int max_side = _wtoi(spec);
+            int cur_max = (src_w > src_h) ? src_w : src_h;
+            if (max_side <= 0) return 0;
+            if (cur_max <= max_side) { *out_w = src_w; *out_h = src_h; return 1; }
+            {
+                double sc = (double)max_side / (double)cur_max;
+                *out_w = (int)((double)src_w * sc + 0.5);
+                *out_h = (int)((double)src_h * sc + 0.5);
+            }
+        }
+    }
+    if (*out_w < 1) *out_w = 1;
+    if (*out_h < 1) *out_h = 1;
+    return 1;
+}
+
+static void batch_push_path(wchar_t ***list, int *cnt, int *cap, const wchar_t *path)
+{
+    if (!path || !path[0]) return;
+    if (*cnt >= *cap) {
+        int ncap = (*cap) ? (*cap) * 2 : 64;
+        wchar_t **nl = (wchar_t **)realloc(*list, (size_t)ncap * sizeof(wchar_t *));
+        if (!nl) return;
+        *list = nl;
+        *cap = ncap;
+    }
+    (*list)[*cnt] = _wcsdup(path);
+    if ((*list)[*cnt]) (*cnt)++;
+}
+
+static void batch_collect_input(const wchar_t *arg, wchar_t ***list, int *cnt, int *cap)
+{
+    DWORD attr;
+    if (!arg || !arg[0]) return;
+    if (arg[0] == L'@' && arg[1]) {
+        /* Read response file (UTF-16LE / UTF-8 / ACP) */
+        HANDLE hf = CreateFileW(arg + 1, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        LARGE_INTEGER fsz;
+        uint8_t *raw;
+        DWORD rd = 0;
+        wchar_t *wtext = NULL;
+        if (hf == INVALID_HANDLE_VALUE) return;
+        if (!GetFileSizeEx(hf, &fsz) || fsz.QuadPart <= 0 || fsz.QuadPart > 16 * 1024 * 1024) {
+            CloseHandle(hf);
+            return;
+        }
+        raw = (uint8_t *)malloc((size_t)fsz.QuadPart + 4);
+        if (!raw) { CloseHandle(hf); return; }
+        if (!ReadFile(hf, raw, (DWORD)fsz.QuadPart, &rd, NULL)) {
+            free(raw); CloseHandle(hf); return;
+        }
+        CloseHandle(hf);
+        raw[rd] = 0; raw[rd + 1] = 0;
+        if (rd >= 2 && raw[0] == 0xFF && raw[1] == 0xFE) {
+            size_t wl = (rd - 2) / 2;
+            wtext = (wchar_t *)malloc((wl + 1) * sizeof(wchar_t));
+            if (wtext) { memcpy(wtext, raw + 2, wl * sizeof(wchar_t)); wtext[wl] = L'\0'; }
+        } else {
+            const char *s = (const char *)raw;
+            UINT cp = CP_UTF8;
+            int wlen;
+            if (rd >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) s += 3;
+            wlen = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+            if (wlen <= 0) { cp = CP_ACP; wlen = MultiByteToWideChar(cp, 0, s, -1, NULL, 0); }
+            if (wlen > 0) {
+                wtext = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+                if (wtext) MultiByteToWideChar(cp, 0, s, -1, wtext, wlen);
+            }
+        }
+        free(raw);
+        if (wtext) {
+            wchar_t *p = wtext;
+            while (*p) {
+                wchar_t *nl = p;
+                wchar_t *end;
+                while (*nl && *nl != L'\r' && *nl != L'\n') nl++;
+                end = nl;
+                while (end > p && (end[-1] == L' ' || end[-1] == L'\t')) end--;
+                while (p < end && (*p == L' ' || *p == L'\t')) p++;
+                if (end - p >= 2 && *p == L'"' && end[-1] == L'"') { p++; end--; }
+                if (end > p) {
+                    wchar_t saved = *end;
+                    *end = L'\0';
+                    batch_collect_input(p, list, cnt, cap);
+                    *end = saved;
+                }
+                p = (*nl) ? (nl + 1) : nl;
+            }
+            free(wtext);
+        }
+        return;
+    }
+
+    attr = GetFileAttributesW(arg);
+    if (attr == INVALID_FILE_ATTRIBUTES) return;
+    if (attr & FILE_ATTRIBUTE_DIRECTORY) {
+        wchar_t pat[MAX_PATH * 2];
+        WIN32_FIND_DATAW fd;
+        HANDLE hf;
+        size_t al = wcslen(arg);
+        if (al >= MAX_PATH * 2 - 4) return;
+        if (arg[al - 1] == L'\\' || arg[al - 1] == L'/')
+            _snwprintf(pat, MAX_PATH * 2 - 1, L"%ls*", arg);
+        else
+            _snwprintf(pat, MAX_PATH * 2 - 1, L"%ls\\*", arg);
+        pat[MAX_PATH * 2 - 1] = L'\0';
+        hf = FindFirstFileW(pat, &fd);
+        if (hf != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                if (!is_candidate_file(fd.cFileName) || is_zip_ext_w(fd.cFileName)) continue;
+                {
+                    wchar_t full[MAX_PATH * 2];
+                    if (arg[al - 1] == L'\\' || arg[al - 1] == L'/')
+                        _snwprintf(full, MAX_PATH * 2 - 1, L"%ls%ls", arg, fd.cFileName);
+                    else
+                        _snwprintf(full, MAX_PATH * 2 - 1, L"%ls\\%ls", arg, fd.cFileName);
+                    full[MAX_PATH * 2 - 1] = L'\0';
+                    batch_push_path(list, cnt, cap, full);
+                }
+            } while (FindNextFileW(hf, &fd));
+            FindClose(hf);
+        }
+    } else if (!is_zip_ext_w(arg)) {
+        batch_push_path(list, cnt, cap, arg);
+    }
+}
+
+static int run_cli_batch_mode(int argc, LPWSTR *argv)
+{
+    wchar_t fmt[16] = L"";
+    wchar_t resize_spec[64] = L"";
+    wchar_t outdir[MAX_PATH * 2] = L"";
+    int quality = 92;
+    int do_autolevel = 0;
+    int is_batch = 0;
+    wchar_t **files = NULL;
+    int fcnt = 0, fcap = 0, i, ok_cnt = 0;
+
+    for (i = 1; i < argc; i++) {
+        const wchar_t *a = argv[i];
+        if (_wcsicmp(a, L"--batch") == 0 || _wcsicmp(a, L"--convert") == 0) {
+            is_batch = 1;
+        } else if (_wcsnicmp(a, L"--format=", 9) == 0) {
+            wcsncpy(fmt, a + 9, 15); fmt[15] = L'\0';
+            is_batch = 1;
+        } else if (_wcsnicmp(a, L"--resize=", 9) == 0) {
+            wcsncpy(resize_spec, a + 9, 63); resize_spec[63] = L'\0';
+            is_batch = 1;
+        } else if (_wcsnicmp(a, L"--quality=", 10) == 0) {
+            quality = _wtoi(a + 10);
+            if (quality < 1) quality = 1;
+            if (quality > 100) quality = 100;
+        } else if (_wcsnicmp(a, L"--outdir=", 9) == 0) {
+            wcsncpy(outdir, a + 9, MAX_PATH * 2 - 1); outdir[MAX_PATH * 2 - 1] = L'\0';
+            is_batch = 1;
+        } else if (_wcsicmp(a, L"--autolevel") == 0) {
+            do_autolevel = 1;
+            is_batch = 1;
+        }
+    }
+
+    if (!is_batch)
+        return -1; /* Not batch mode */
+
+    img_loader_init();
+
+    for (i = 1; i < argc; i++) {
+        const wchar_t *a = argv[i];
+        if (a[0] == L'-' && a[1] == L'-')
+            continue;
+        if (_wcsicmp(a, L"/opaque") == 0)
+            continue;
+        batch_collect_input(a, &files, &fcnt, &fcap);
+    }
+
+    for (i = 0; i < fcnt; i++) {
+        const wchar_t *src = files[i];
+        const wchar_t *base = basename_w(src);
+        const wchar_t *dot = wcsrchr(base, L'.');
+        wchar_t stem[MAX_PATH], dst_dir[MAX_PATH * 2], dst_path[MAX_PATH * 2];
+        const wchar_t *ext = L"jpg";
+        size_t slen = dot ? (size_t)(dot - base) : wcslen(base);
+        LoadedImage im;
+
+        if (slen >= MAX_PATH) slen = MAX_PATH - 1;
+        memcpy(stem, base, slen * sizeof(wchar_t));
+        stem[slen] = L'\0';
+
+        if (fmt[0]) {
+            if (_wcsicmp(fmt, L"png") == 0) ext = L"png";
+            else if (_wcsicmp(fmt, L"bmp") == 0) ext = L"bmp";
+            else ext = L"jpg";
+        } else if (dot && dot[1]) {
+            if (_wcsicmp(dot + 1, L"png") == 0) ext = L"png";
+            else if (_wcsicmp(dot + 1, L"bmp") == 0) ext = L"bmp";
+            else ext = L"jpg";
+        }
+
+        if (outdir[0] && ((outdir[0] && outdir[1] == L':') || (outdir[0] == L'\\' && outdir[1] == L'\\'))) {
+            wcsncpy(dst_dir, outdir, MAX_PATH * 2 - 1);
+            dst_dir[MAX_PATH * 2 - 1] = L'\0';
+        } else {
+            size_t dlen = (size_t)(base - src);
+            const wchar_t *sub = outdir[0] ? outdir : L"_converted";
+            if (dlen + wcslen(sub) + 4 >= MAX_PATH * 2) continue;
+            memcpy(dst_dir, src, dlen * sizeof(wchar_t));
+            dst_dir[dlen] = L'\0';
+            wcscat(dst_dir, sub);
+        }
+        CreateDirectoryW(dst_dir, NULL);
+
+        if (img_loader_load(src, 0, &im)) {
+            if (resize_spec[0]) {
+                int nw = im.w, nh = im.h;
+                if (parse_resize_spec(resize_spec, im.w, im.h, &nw, &nh) && (nw != im.w || nh != im.h))
+                    img_edit_resize(&im, nw, nh);
+            }
+            if (do_autolevel)
+                img_edit_auto_levels(&im);
+
+            _snwprintf(dst_path, MAX_PATH * 2 - 1, L"%ls\\%ls.%ls", dst_dir, stem, ext);
+            dst_path[MAX_PATH * 2 - 1] = L'\0';
+            if (img_edit_save_file(&im, dst_path, quality))
+                ok_cnt++;
+            img_loader_free(&im);
+        }
+    }
+
+    for (i = 0; i < fcnt; i++) free(files[i]);
+    free(files);
+    img_loader_shutdown();
+    return (ok_cnt > 0 || fcnt == 0) ? 0 : 1;
 }
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmdShow)
@@ -8180,6 +12563,73 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     memset(&g_app, 0, sizeof(g_app));
     QueryPerformanceFrequency(&g_app.qpc_freq);
     load_settings();
+
+    /* Headless CLI batch convert/resize/autolevel mode (e.g. from PPx) */
+    {
+        LPWSTR *bargv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (bargv) {
+            int brc = run_cli_batch_mode(argc, bargv);
+            LocalFree(bargv);
+            if (brc >= 0)
+                return brc;
+        }
+    }
+
+    /* Single-instance check: forward CLI paths to existing window and exit (unless --new-window) */
+    {
+        int force_new_win = 0;
+        LPWSTR *nargv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        if (nargv) {
+            int ai;
+            for (ai = 1; ai < argc; ai++) {
+                if (_wcsicmp(nargv[ai], L"--new-window") == 0 || _wcsicmp(nargv[ai], L"/new-window") == 0)
+                    force_new_win = 1;
+            }
+            LocalFree(nargv);
+        }
+        if (g_app.single_instance && !force_new_win) {
+        HWND hPrev = FindWindowW(L"PicathunderWndClass", NULL);
+        if (hPrev && IsWindow(hPrev)) {
+            LPWSTR *sargv = CommandLineToArgvW(GetCommandLineW(), &argc);
+            size_t total_chars = 1;
+            int ai;
+            wchar_t *payload = NULL;
+            COPYDATASTRUCT cds;
+
+            if (sargv) {
+                for (ai = 1; ai < argc; ai++) {
+                    if (_wcsicmp(sargv[ai], L"--opaque") == 0 || _wcsicmp(sargv[ai], L"/opaque") == 0)
+                        continue;
+                    if (sargv[ai][0])
+                        total_chars += wcslen(sargv[ai]) + 1;
+                }
+                payload = (wchar_t *)calloc(total_chars + 1, sizeof(wchar_t));
+                if (payload) {
+                    for (ai = 1; ai < argc; ai++) {
+                        if (_wcsicmp(sargv[ai], L"--opaque") == 0 || _wcsicmp(sargv[ai], L"/opaque") == 0)
+                            continue;
+                        if (sargv[ai][0]) {
+                            if (payload[0]) wcscat(payload, L"\n");
+                            wcscat(payload, sargv[ai]);
+                        }
+                    }
+                }
+                LocalFree(sargv);
+            }
+            memset(&cds, 0, sizeof(cds));
+            cds.dwData = 0x50494341u;
+            cds.lpData = payload ? payload : L"";
+            cds.cbData = (DWORD)((wcslen((const wchar_t *)cds.lpData) + 1) * sizeof(wchar_t));
+            SendMessageW(hPrev, WM_COPYDATA, 0, (LPARAM)&cds);
+            free(payload);
+            if (IsIconic(hPrev))
+                ShowWindow(hPrev, SW_RESTORE);
+            SetForegroundWindow(hPrev);
+            return 0;
+        }
+    }
+    }
+
     init_curve_lut();
 
     img_loader_init();
@@ -8199,6 +12649,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = wnd_proc;
     wc.hInstance = hInst;
+    wc.hIcon = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                 GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR);
+    wc.hIconSm = (HICON)LoadImageW(hInst, MAKEINTRESOURCEW(101), IMAGE_ICON,
+                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR);
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = L"PicathunderWndClass";
@@ -8207,11 +12661,64 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
         return 1;
     }
 
+    {
+        WNDCLASSEXW wcd;
+        memset(&wcd, 0, sizeof(wcd));
+        wcd.cbSize = sizeof(wcd);
+        wcd.lpfnWndProc = dim_wnd_proc;
+        wcd.hInstance = hInst;
+        wcd.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wcd.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+        wcd.lpszClassName = L"PicathunderDimClass";
+        RegisterClassExW(&wcd);
+    }
+
+    int start_filer = 0, tile_right = 0;
+    argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    {
+        /* Pre-scan CLI flags such as --opaque / --fitwin / --filer / --tile-right */
+        int ai;
+        if (argv) {
+            for (ai = 1; ai < argc; ai++) {
+                if (_wcsicmp(argv[ai], L"--opaque") == 0 || _wcsicmp(argv[ai], L"-opaque") == 0 || _wcsicmp(argv[ai], L"/opaque") == 0)
+                    g_app.backdrop_mode = BACKDROP_OPAQUE;
+                if (_wcsicmp(argv[ai], L"--fitwin") == 0 || _wcsicmp(argv[ai], L"-fitwin") == 0 || _wcsicmp(argv[ai], L"/fitwin") == 0) {
+                    g_app.fit_window_to_image = 1;
+                    g_app.windowed_mode = 1;
+                    g_app.cli_fitwin = 1;
+                    if (g_app.fitwin_topmost) g_app.always_on_top = 1;
+                }
+                if (_wcsicmp(argv[ai], L"--topmost") == 0 || _wcsicmp(argv[ai], L"-topmost") == 0 || _wcsicmp(argv[ai], L"/topmost") == 0) {
+                    g_app.always_on_top = 1;
+                }
+                if (_wcsicmp(argv[ai], L"--filer") == 0 || _wcsicmp(argv[ai], L"-filer") == 0 || _wcsicmp(argv[ai], L"/filer") == 0)
+                    start_filer = 1;
+                if (_wcsicmp(argv[ai], L"--tile-right") == 0 || _wcsicmp(argv[ai], L"-tile-right") == 0 || _wcsicmp(argv[ai], L"/tile-right") == 0) {
+                    tile_right = 1;
+                    g_app.windowed_mode = 1;
+                    g_app.cli_fitwin = 1;
+                }
+            }
+        }
+    }
+
     if (g_app.windowed_mode) {
+        int wx = g_app.mon_rect.left + 80;
+        int wy = g_app.mon_rect.top + 60;
+        int ww = 1024, wh = 720;
+        if (tile_right) {
+            RECT wr;
+            if (SystemParametersInfoW(SPI_GETWORKAREA, 0, &wr, 0)) {
+                ww = (wr.right - wr.left) / 2;
+                wh = wr.bottom - wr.top;
+                wx = wr.left + ww;
+                wy = wr.top;
+            }
+        }
         g_app.hwnd = CreateWindowExW(
-            0, wc.lpszClassName, L"PICathunder",
+            g_app.always_on_top ? WS_EX_TOPMOST : 0, wc.lpszClassName, L"PICathunder",
             WS_OVERLAPPEDWINDOW,
-            g_app.mon_rect.left + 80, g_app.mon_rect.top + 60, 1024, 720,
+            wx, wy, ww, wh,
             NULL, NULL, hInst, NULL);
     } else {
         g_app.hwnd = CreateWindowExW(
@@ -8224,27 +12731,60 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     }
 
     if (!g_app.hwnd) {
+        if (argv) LocalFree(argv);
         img_loader_shutdown();
         return 1;
     }
 
     img_cache_init(MAX_IMAGE_DIM, g_app.hwnd);
 
-    argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (argv && argc == 2 && argv[1][0]) {
-        open_path_or_list(argv[1]);
-    } else if (argv && argc >= 3) {
-        if (argv[1][0] == L'@')
-            open_path_or_list(argv[1]);
-        else
-            load_custom_path_list((const wchar_t *const *)(argv + 1), argc - 1);
+    if (argv && argc >= 2) {
+        const wchar_t **paths = (const wchar_t **)malloc((size_t)argc * sizeof(const wchar_t *));
+        int pcnt = 0, ai;
+        if (paths) {
+            for (ai = 1; ai < argc; ai++) {
+                if (_wcsicmp(argv[ai], L"--opaque") == 0 || _wcsicmp(argv[ai], L"-opaque") == 0 || _wcsicmp(argv[ai], L"/opaque") == 0 ||
+                    _wcsicmp(argv[ai], L"--fitwin") == 0 || _wcsicmp(argv[ai], L"-fitwin") == 0 || _wcsicmp(argv[ai], L"/fitwin") == 0 ||
+                    _wcsicmp(argv[ai], L"--topmost") == 0 || _wcsicmp(argv[ai], L"-topmost") == 0 || _wcsicmp(argv[ai], L"/topmost") == 0 ||
+                    _wcsicmp(argv[ai], L"--new-window") == 0 || _wcsicmp(argv[ai], L"-new-window") == 0 || _wcsicmp(argv[ai], L"/new-window") == 0 ||
+                    _wcsicmp(argv[ai], L"--filer") == 0 || _wcsicmp(argv[ai], L"-filer") == 0 || _wcsicmp(argv[ai], L"/filer") == 0 ||
+                    _wcsicmp(argv[ai], L"--tile-right") == 0 || _wcsicmp(argv[ai], L"-tile-right") == 0 || _wcsicmp(argv[ai], L"/tile-right") == 0)
+                    continue;
+                if (argv[ai][0])
+                    paths[pcnt++] = argv[ai];
+            }
+            if (start_filer) {
+                filer_ensure_init();
+                if (pcnt >= 1)
+                    filer_set_dir(&g_app.filer, paths[0], NULL);
+                else
+                    filer_refresh(&g_app.filer);
+                filer_query_partner_dir(&g_app.filer, g_app.hwnd);
+                g_app.filer_active = 1;
+                apply_tree_visibility_for_mode(g_app.hwnd, APP_MODE_FILER);
+                tree_sync_to_current(g_app.hwnd);
+            } else if (pcnt == 1) {
+                open_path_or_list(paths[0]);
+            } else if (pcnt >= 2) {
+                if (paths[0][0] == L'@')
+                    open_path_or_list(paths[0]);
+                else
+                    load_custom_path_list(paths, pcnt);
+            }
+            free(paths);
+        }
     }
     if (argv) LocalFree(argv);
 
+    apply_backdrop_window_state(g_app.hwnd);
     ShowWindow(g_app.hwnd, SW_SHOW);
+    if (g_app.windowed_mode && g_app.fit_window_to_image && g_app.has_image && !g_app.filer_active) {
+        fit_window_to_current_image(g_app.hwnd);
+    }
+    sync_dim_window_zorder(g_app.hwnd);
     UpdateWindow(g_app.hwnd);
 
-    if (!g_app.has_image) {
+    if (!g_app.has_image && !g_app.filer_active) {
         open_file_dialog(g_app.hwnd);
     }
 
@@ -8258,6 +12798,11 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     if (g_app.hfont_ui) DeleteObject(g_app.hfont_ui);
     if (g_app.hfont_small) DeleteObject(g_app.hfont_small);
     tour_stop();
+    multi_stop();
+    watch_close();
+    if (g_app.ftree_inited) folder_tree_free(&g_app.ftree);
+    if (g_app.filer_inited) filer_free(&g_app.filer);
+    migemo_search_shutdown();
     free_dir_list();
     close_active_zip();
     img_loader_free(&g_app.flip_prev);
@@ -8266,6 +12811,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     pic_thunder_free(&g_app.thunder);
     img_loader_free(&g_app.loaded);
     img_loader_free(&g_app.undo_img);
+    edit_cmp_clear();
     g_app.has_undo = 0;
     g_app.straighten_mode = 0;
     g_app.straighten_dragging = 0;

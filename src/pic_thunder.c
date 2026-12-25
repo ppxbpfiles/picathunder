@@ -375,9 +375,10 @@ static int advance_chain_step(PicThunder *pt)
 {
     static const int dx_order[5] = { 0, -1, 1, -2, 2 };
     int ny = pt->chain_y + 1;
+    int ymax = (pt->view_y1 > 0 && pt->view_y1 <= pt->h) ? pt->view_y1 : pt->h;
     int k;
 
-    if (ny >= pt->h)
+    if (ny >= ymax)
         return 0;
 
     for (k = 0; k < 5; k++) {
@@ -440,15 +441,42 @@ void pic_thunder_reset(PicThunder *pt)
     if (!pt || !pt->canvas_bgr) return;
     memset(pt->canvas_bgr, 0, (size_t)pt->stride * (size_t)pt->h);
     memset(pt->chain_mark, 0, (size_t)pt->w * (size_t)pt->h);
+    pt->view_y0 = 0;
+    pt->view_y1 = pt->h;
     pt->scan_x = 0;
     pt->scan_y = 0;
     pt->cur_idx = 0;
     pt->in_chain = 0;
     pt->phase = PIC_PHASE_DRAWING;
-    pt->hold_ticks = 10;  /* ~160ms pause before fade */
-    pt->fade_ticks = 0;
-    pt->fade_total = 24;  /* ~400ms smooth crossfade to full color */
+    pt->hold_rem_ms = 160.0;   /* ~160ms pause before fade */
+    pt->fade_elapsed_ms = 0.0;
+    pt->fade_total_ms = 380.0; /* ~380ms smooth crossfade to full color */
     pt->paused = 0;
+}
+
+void pic_thunder_set_view_range(PicThunder *pt, int y0, int y1)
+{
+    if (!pt || !pt->canvas_bgr || pt->h <= 0) return;
+    if (y0 < 0) y0 = 0;
+    if (y1 > pt->h) y1 = pt->h;
+    if (y1 <= y0) {
+        y0 = 0;
+        y1 = pt->h;
+    }
+    pt->view_y0 = y0;
+    pt->view_y1 = y1;
+    pt->scan_x = 0;
+    pt->scan_y = y0;
+    pt->in_chain = 0;
+    /* Pre-fill offscreen rows with quantized image so panning during effect won't show black */
+    if (y0 > 0) {
+        memcpy(pt->canvas_bgr, pt->quant_bgr, (size_t)y0 * (size_t)pt->stride);
+    }
+    if (y1 < pt->h) {
+        memcpy(pt->canvas_bgr + (size_t)y1 * (size_t)pt->stride,
+               pt->quant_bgr + (size_t)y1 * (size_t)pt->stride,
+               (size_t)(pt->h - y1) * (size_t)pt->stride);
+    }
 }
 
 void pic_thunder_finish_now(PicThunder *pt)
@@ -462,7 +490,7 @@ void pic_thunder_finish_now(PicThunder *pt)
     pt->paused = 0;
 }
 
-int pic_thunder_tick(PicThunder *pt, int speed_level)
+int pic_thunder_tick(PicThunder *pt, int speed_level, double dt_ms)
 {
     if (!pt || !pt->canvas_bgr || pt->paused)
         return 0;
@@ -470,8 +498,12 @@ int pic_thunder_tick(PicThunder *pt, int speed_level)
     if (pt->phase == PIC_PHASE_DONE)
         return 0;
 
+    if (dt_ms < 4.0) dt_ms = 4.0;
+    if (dt_ms > 200.0) dt_ms = 200.0;
+
     if (pt->phase == PIC_PHASE_HOLD) {
-        if (--pt->hold_ticks <= 0)
+        pt->hold_rem_ms -= dt_ms;
+        if (pt->hold_rem_ms <= 0.0)
             pt->phase = PIC_PHASE_FADE;
         return 0;
     }
@@ -479,13 +511,14 @@ int pic_thunder_tick(PicThunder *pt, int speed_level)
     if (pt->phase == PIC_PHASE_FADE) {
         int y, x;
         uint32_t alpha, inv;
-        pt->fade_ticks++;
-        if (pt->fade_ticks >= pt->fade_total) {
+        pt->fade_elapsed_ms += dt_ms;
+        if (pt->fade_elapsed_ms >= pt->fade_total_ms) {
             memcpy(pt->canvas_bgr, pt->orig_bgr, (size_t)pt->stride * (size_t)pt->h);
             pt->phase = PIC_PHASE_DONE;
             return 1;
         }
-        alpha = (uint32_t)(pt->fade_ticks * 256 / pt->fade_total);
+        alpha = (uint32_t)((pt->fade_elapsed_ms * 256.0) / pt->fade_total_ms);
+        if (alpha > 256u) alpha = 256u;
         inv = 256u - alpha;
         for (y = 0; y < pt->h; y++) {
             const uint8_t *qrow = pt->quant_bgr + (size_t)y * (size_t)pt->stride;
@@ -499,26 +532,27 @@ int pic_thunder_tick(PicThunder *pt, int speed_level)
         return 1;
     }
 
-    /* PIC_PHASE_DRAWING: scale pixel budget by image size and speed_level (1..5) */
+    /* PIC_PHASE_DRAWING: scale pixel budget by visible height, dt_ms, and speed_level (1..5) */
     {
-        static const int mult[5] = { 1, 2, 4, 8, 16 };
+        static const double mult[5] = { 0.35, 0.65, 1.0, 2.0, 4.0 };
         int sidx = speed_level - 1;
-        int total_px = pt->w * pt->h;
+        int y0 = (pt->view_y0 >= 0 && pt->view_y0 < pt->h) ? pt->view_y0 : 0;
+        int y1 = (pt->view_y1 > y0 && pt->view_y1 <= pt->h) ? pt->view_y1 : pt->h;
+        double vis_px = (double)pt->w * (double)(y1 - y0);
         int budget;
         int cost = 0;
 
         if (sidx < 0) sidx = 0;
         if (sidx > 4) sidx = 4;
 
-        /* Base budget targets ~2.5s at speed 3 regardless of resolution */
-        budget = (total_px / 600) * mult[sidx];
-        if (budget < 120 * mult[sidx])
-            budget = 120 * mult[sidx];
+        /* Target ~1.8s at speed 3 regardless of resolution, zoom, or frame time */
+        budget = (int)((vis_px * 2.5 * (dt_ms / 1800.0)) * mult[sidx]);
+        if (budget < 400)
+            budget = 400;
 
-        while (cost < budget && (pt->scan_y < pt->h || pt->in_chain)) {
+        while (cost < budget && (pt->scan_y < y1 || pt->in_chain)) {
             if (pt->in_chain) {
                 if (advance_chain_step(pt)) {
-                    /* Give chain pixels higher visual weight so lightning visibly streaks down */
                     cost += 6;
                 } else {
                     pt->in_chain = 0;
@@ -533,11 +567,9 @@ int pic_thunder_tick(PicThunder *pt, int speed_level)
                 uint8_t c = pt->idx_map[pos];
 
                 if (pt->chain_mark[pos]) {
-                    /* Already drawn by an earlier lightning chain */
                     pt->cur_idx = c;
                     cost += 1;
                 } else if (x == 0 || c != pt->cur_idx) {
-                    /* New color change point: draw and launch downward chain! */
                     pt->cur_idx = c;
                     put_pixel_idx(pt, x, y, c);
                     pt->chain_mark[pos] = 1;
@@ -547,7 +579,6 @@ int pic_thunder_tick(PicThunder *pt, int speed_level)
                     pt->chain_color = c;
                     cost += 4;
                 } else {
-                    /* Horizontal fill run */
                     put_pixel_idx(pt, x, y, pt->cur_idx);
                     cost += 1;
                 }
@@ -560,7 +591,7 @@ int pic_thunder_tick(PicThunder *pt, int speed_level)
             }
         }
 
-        if (pt->scan_y >= pt->h && !pt->in_chain) {
+        if (pt->scan_y >= y1 && !pt->in_chain) {
             pt->phase = PIC_PHASE_HOLD;
         }
         return 1;
