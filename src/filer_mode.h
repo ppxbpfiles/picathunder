@@ -26,7 +26,8 @@ enum {
 enum {
     FILER_OVL_NONE    = 0,
     FILER_OVL_LOGDISK = 1,
-    FILER_OVL_ATTRIB  = 2
+    FILER_OVL_ATTRIB  = 2,
+    FILER_OVL_DEST    = 3  /* HF-style Copy/Move destination picker */
 };
 
 typedef struct FilerEntry {
@@ -134,6 +135,21 @@ typedef struct FilerState {
     int            attrib_target_cnt;
     RECT           attrib_rects[6]; /* 0..3=R,H,S,A, 4=OK, 5=Cancel */
 
+    /* HF-style Copy/Move destination subwindow */
+    int            dest_is_move;
+    int            dest_src_cnt;
+    wchar_t        dest_dir[MAX_PATH * 2];
+    wchar_t        dest_names[256][MAX_PATH];
+    wchar_t        dest_paths[256][MAX_PATH * 2];
+    int            dest_kinds[256]; /* 0=exec here, 1=parent, 2=partner, 3=subfolder */
+    int            dest_cnt;
+    int            dest_sel;
+    int            dest_scroll;
+    int            dest_cols;
+    int            dest_vis_rows;
+    RECT           dest_list_rc;
+    RECT           dest_btns[4]; /* 0=Exec, 1=Open, 2=Mkdir, 3=Cancel */
+
     /* Last toast/status message produced by filer */
     wchar_t        status_msg[256];
 } FilerState;
@@ -150,6 +166,11 @@ HWND filer_find_partner_window(HWND my_hwnd);
 int  filer_query_partner_dir(FilerState *fs, HWND my_hwnd);
 void filer_notify_partner_refresh(HWND partner_hwnd);
 void filer_handle_dir_reply(FilerState *fs, const wchar_t *dir);
+
+/* Direct copy/move of marked/cursor items to dst_dir (used by HF picker & tree drag-drop) */
+int  filer_copy_or_move_to_dir(FilerState *fs, HWND hwnd, const wchar_t *dst_dir, int is_move);
+int  filer_is_item_at(const FilerState *fs, int x, int y);
+int  filer_target_count(const FilerState *fs);
 
 /* Non-blocking preview poll (call from animation timer / WM_APP_THUMB_READY). Returns 1 if redraw needed. */
 int  filer_poll_preview(FilerState *fs);

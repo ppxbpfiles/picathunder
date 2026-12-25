@@ -184,6 +184,8 @@ static INT_PTR CALLBACK prompt_dlg_proc(HWND hdlg, UINT msg, WPARAM wp, LPARAM l
             SetDlgItemTextW(hdlg, 4100, ctx->label ? ctx->label : L"");
             SetDlgItemTextW(hdlg, IDC_PROMPT_EDIT, ctx->buf ? ctx->buf : L"");
             SendDlgItemMessageW(hdlg, IDC_PROMPT_EDIT, EM_SETSEL, 0, -1);
+            SetWindowPos(hdlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            SetForegroundWindow(hdlg);
             SetFocus(GetDlgItem(hdlg, IDC_PROMPT_EDIT));
         }
         return FALSE;
@@ -831,59 +833,161 @@ static wchar_t *filer_build_double_null_list(const FilerState *fs, int *out_cnt)
     return buf;
 }
 
-static void filer_do_copy_or_move(FilerState *fs, HWND hwnd, int is_move)
+int filer_copy_or_move_to_dir(FilerState *fs, HWND hwnd, const wchar_t *dst_dir, int is_move)
 {
     int cnt = 0;
     wchar_t *src_list = filer_build_double_null_list(fs, &cnt);
     wchar_t dst[MAX_PATH * 2 + 2];
-    wchar_t label[256];
     SHFILEOPSTRUCTW op;
 
-    if (!src_list || cnt <= 0) {
+    if (!src_list || cnt <= 0 || !dst_dir || !dst_dir[0]) {
         free(src_list);
-        wcsncpy(fs->status_msg, L"\u5BFE\u8C61\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308A\u307E\u305B\u3093", 255);
-        return;
+        wcsncpy(fs->status_msg, L_(L"\u5BFE\u8C61\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308A\u307E\u305B\u3093", L"No target files"), 255);
+        return 0;
     }
 
-    filer_query_partner_dir(fs, hwnd);
     memset(dst, 0, sizeof(dst));
-    if (fs->partner_valid && fs->partner_dir[0]) {
-        wcsncpy(dst, fs->partner_dir, MAX_PATH * 2 - 1);
-    } else {
-        wcsncpy(dst, fs->cur_dir, MAX_PATH * 2 - 1);
-    }
-
-    _snwprintf(label, 255, L"%d \u4EF6\u3092%ls\u3059\u308B\u5B9B\u5148\u30D5\u30A9\u30EB\u30C0%ls:",
-               cnt, is_move ? L"\u79FB\u52D5" : L"\u30B3\u30D4\u30FC",
-               fs->partner_valid ? L" (\u76F8\u624B\u7A93)" : L"");
-    label[255] = L'\0';
-
-    if (!filer_prompt_text(hwnd, is_move ? L"\u79FB\u52D5 (Move)" : L"\u30B3\u30D4\u30FC (Copy)",
-                           label, dst, MAX_PATH * 2 - 1)) {
-        free(src_list);
-        return;
-    }
-
+    wcsncpy(dst, dst_dir, MAX_PATH * 2 - 1);
     normalize_dir_path(dst);
     dst[wcslen(dst) + 1] = L'\0'; /* double-null terminate */
 
     memset(&op, 0, sizeof(op));
-    op.hwnd = hwnd;
+    op.hwnd = NULL;
     op.wFunc = is_move ? FO_MOVE : FO_COPY;
     op.pFrom = src_list;
     op.pTo = dst;
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR;
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMMKDIR | FOF_SILENT | FOF_NOERRORUI | FOF_RENAMEONCOLLISION;
 
     if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted) {
-        _snwprintf(fs->status_msg, 255, L"%d \u4EF6\u3092%ls\u3057\u307E\u3057\u305F",
-                   cnt, is_move ? L"\u79FB\u52D5" : L"\u30B3\u30D4\u30FC");
+        _snwprintf(fs->status_msg, 255,
+                   L_(L"%d \u4EF6\u3092%ls\u3057\u307E\u3057\u305F", L"%d item(s) %ls"),
+                   cnt, is_move ? L_(L"\u79FB\u52D5", L"moved") : L_(L"\u30B3\u30D4\u30FC", L"copied"));
+        fs->status_msg[255] = L'\0';
         filer_refresh(fs);
         if (fs->partner_hwnd)
             filer_notify_partner_refresh(fs->partner_hwnd);
-    } else {
-        wcsncpy(fs->status_msg, L"\u64CD\u4F5C\u304C\u30AD\u30E3\u30F3\u30BB\u30EB\u307E\u305F\u306F\u5931\u6557\u3057\u307E\u3057\u305F", 255);
+        if (hwnd && IsWindow(hwnd)) {
+            EnableWindow(hwnd, TRUE);
+            SetForegroundWindow(hwnd);
+        }
+        free(src_list);
+        return 1;
+    }
+    if (hwnd && IsWindow(hwnd)) {
+        EnableWindow(hwnd, TRUE);
+        SetForegroundWindow(hwnd);
+    }
+    wcsncpy(fs->status_msg, L_(L"\u64CD\u4F5C\u304C\u30AD\u30E3\u30F3\u30BB\u30EB\u307E\u305F\u306F\u5931\u6557\u3057\u307E\u3057\u305F", L"Operation cancelled or failed"), 255);
+    free(src_list);
+    return 0;
+}
+
+static void filer_dest_populate(FilerState *fs, const wchar_t *dir)
+{
+    wchar_t norm[MAX_PATH * 2];
+    wchar_t pat[MAX_PATH * 2 + 8];
+    WIN32_FIND_DATAW fd;
+    HANDLE hf;
+
+    wcsncpy(norm, dir, MAX_PATH * 2 - 1);
+    norm[MAX_PATH * 2 - 1] = L'\0';
+    normalize_dir_path(norm);
+    wcsncpy(fs->dest_dir, norm, MAX_PATH * 2 - 1);
+    fs->dest_dir[MAX_PATH * 2 - 1] = L'\0';
+
+    fs->dest_cnt = 0;
+    fs->dest_sel = 0;
+    fs->dest_scroll = 0;
+
+    /* Item 0: Execute directly into dest_dir */
+    _snwprintf(fs->dest_names[fs->dest_cnt], MAX_PATH - 1,
+               L_(L"[\u25CF \u3053\u306E\u30D5\u30A9\u30EB\u30C0\u3078%ls]  %ls", L"[\u25CF %ls here]  %ls"),
+               fs->dest_is_move ? L_(L"\u79FB\u52D5", L"Move") : L_(L"\u30B3\u30D4\u30FC", L"Copy"),
+               fs->dest_dir);
+    wcsncpy(fs->dest_paths[fs->dest_cnt], fs->dest_dir, MAX_PATH * 2 - 1);
+    fs->dest_kinds[fs->dest_cnt] = 0;
+    fs->dest_cnt++;
+
+    /* Parent folder (..) */
+    {
+        wchar_t par[MAX_PATH * 2];
+        wcsncpy(par, fs->dest_dir, MAX_PATH * 2 - 1);
+        par[MAX_PATH * 2 - 1] = L'\0';
+        size_t len = wcslen(par);
+        if (len > 3) {
+            if (par[len - 1] == L'\\' || par[len - 1] == L'/') par[--len] = L'\0';
+            wchar_t *sl = wcsrchr(par, L'\\');
+            if (sl) {
+                if (sl == par + 2 && par[1] == L':') sl[1] = L'\0';
+                else *sl = L'\0';
+                wcsncpy(fs->dest_names[fs->dest_cnt], L_(L"[..]  \u4E0A\u306E\u30D5\u30A9\u30EB\u30C0\u3078", L"[..]  Parent Folder"), MAX_PATH - 1);
+                wcsncpy(fs->dest_paths[fs->dest_cnt], par, MAX_PATH * 2 - 1);
+                fs->dest_kinds[fs->dest_cnt] = 1;
+                fs->dest_cnt++;
+            }
+        }
+    }
+
+    /* Partner window shortcut if open and different */
+    if (fs->partner_valid && fs->partner_dir[0] && _wcsicmp(fs->partner_dir, fs->dest_dir) != 0 && fs->dest_cnt < 256) {
+        _snwprintf(fs->dest_names[fs->dest_cnt], MAX_PATH - 1,
+                   L_(L"[\u76F8\u624B\u7A93]  %ls", L"[Partner]  %ls"), fs->partner_dir);
+        wcsncpy(fs->dest_paths[fs->dest_cnt], fs->partner_dir, MAX_PATH * 2 - 1);
+        fs->dest_kinds[fs->dest_cnt] = 2;
+        fs->dest_cnt++;
+    }
+
+    /* Subfolders inside dest_dir */
+    {
+        size_t len = wcslen(fs->dest_dir);
+        _snwprintf(pat, MAX_PATH * 2 + 7, L"%ls%ls*",
+                   fs->dest_dir, (len > 0 && fs->dest_dir[len - 1] == L'\\') ? L"" : L"\\");
+        pat[MAX_PATH * 2 + 7] = L'\0';
+        hf = FindFirstFileW(pat, &fd);
+        if (hf != INVALID_HANDLE_VALUE) {
+            do {
+                if (fs->dest_cnt >= 256) break;
+                if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0) continue;
+                _snwprintf(fs->dest_names[fs->dest_cnt], MAX_PATH - 1, L"[DIR]  %ls", fd.cFileName);
+                _snwprintf(fs->dest_paths[fs->dest_cnt], MAX_PATH * 2 - 1, L"%ls%ls%ls",
+                           fs->dest_dir, (len > 0 && fs->dest_dir[len - 1] == L'\\') ? L"" : L"\\", fd.cFileName);
+                fs->dest_kinds[fs->dest_cnt] = 3;
+                fs->dest_cnt++;
+            } while (FindNextFileW(hf, &fd));
+            FindClose(hf);
+        }
+    }
+}
+
+static void filer_do_copy_or_move(FilerState *fs, HWND hwnd, int is_move)
+{
+    int cnt = 0;
+    wchar_t *src_list = filer_build_double_null_list(fs, &cnt);
+    if (!src_list || cnt <= 0) {
+        free(src_list);
+        wcsncpy(fs->status_msg, L_(L"\u5BFE\u8C61\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308A\u307E\u305B\u3093", L"No target files"), 255);
+        return;
     }
     free(src_list);
+
+    filer_query_partner_dir(fs, hwnd);
+    fs->dest_is_move = is_move;
+    fs->dest_src_cnt = cnt;
+    filer_dest_populate(fs, (fs->partner_valid && fs->partner_dir[0]) ? fs->partner_dir : fs->cur_dir);
+    fs->overlay = FILER_OVL_DEST;
+}
+
+int filer_target_count(const FilerState *fs)
+{
+    int cnt = 0;
+    if (!fs) return 0;
+    for (int i = 0; i < fs->count; i++)
+        if (fs->entries[i].marked && !fs->entries[i].is_parent) cnt++;
+    if (cnt > 0) return cnt;
+    if (fs->cursor >= 0 && fs->cursor < fs->count && !fs->entries[fs->cursor].is_parent)
+        return 1;
+    return 0;
 }
 
 static void filer_do_delete(FilerState *fs, HWND hwnd)
@@ -900,16 +1004,18 @@ static void filer_do_delete(FilerState *fs, HWND hwnd)
 
     _snwprintf(msg, 255, L"%d \u4EF6\u3092\u3054\u307F\u7BB1\u306B\u79FB\u52D5\u3057\u307E\u3059\u304B\uFF1F", cnt);
     msg[255] = L'\0';
-    if (MessageBoxW(hwnd, msg, L"\u524A\u9664\u78BA\u8A8D (Delete)", MB_YESNO | MB_ICONWARNING) != IDYES) {
+    if (MessageBoxW(hwnd, msg, L_(L"\u524A\u9664\u78BA\u8A8D (Delete)", L"Confirm Delete"),
+                    MB_YESNO | MB_ICONWARNING | MB_TOPMOST | MB_SETFOREGROUND) != IDYES) {
         free(src_list);
         return;
     }
 
     memset(&op, 0, sizeof(op));
     op.hwnd = hwnd;
+    op.hwnd = NULL;
     op.wFunc = FO_DELETE;
     op.pFrom = src_list;
-    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION;
+    op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
 
     if (SHFileOperationW(&op) == 0 && !op.fAnyOperationsAborted) {
         _snwprintf(fs->status_msg, 255, L"%d \u4EF6\u3092\u524A\u9664\u3057\u307E\u3057\u305F", cnt);
@@ -1320,15 +1426,15 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
     draw_box_border(hdc, &fs->rc_pair_btn, RGB(80, 115, 165));
     DrawTextW(hdc, L_(L"\u76F8\u624B\u7A93\u8D77\u52D5(S+N)", L"Pair Win(S+N)"), -1, &fs->rc_pair_btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    SetRect(&fs->rc_right_mode_btn, cw - 236, top_y + 5, cw - 132, top_y + FILER_TOOLBAR_H - 5);
+    SetRect(&fs->rc_right_mode_btn, cw - 252, top_y + 5, cw - 132, top_y + FILER_TOOLBAR_H - 5);
     fill_solid(hdc, &fs->rc_right_mode_btn, (fs->right_pane_mode == 0) ? RGB(42, 92, 152) : RGB(46, 54, 74));
     draw_box_border(hdc, &fs->rc_right_mode_btn, RGB(80, 115, 165));
     DrawTextW(hdc, (fs->right_pane_mode == 0)
-                   ? L_(L"\u4E0B:\u30B5\u30E0\u30CD(V)", L"Pane:Thumbs(V)")
+                   ? L_(L"\u4E0B:\u30B5\u30E0\u30CD\u30A4\u30EB(V)", L"Pane:Thumbnails(V)")
                    : L_(L"\u4E0B:1\u679A\u62E1\u5927(V)", L"Pane:Preview(V)"),
               -1, &fs->rc_right_mode_btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
-    SetRect(&fs->rc_thumb_style_btn, cw - 356, top_y + 5, cw - 242, top_y + FILER_TOOLBAR_H - 5);
+    SetRect(&fs->rc_thumb_style_btn, cw - 372, top_y + 5, cw - 258, top_y + FILER_TOOLBAR_H - 5);
     fill_solid(hdc, &fs->rc_thumb_style_btn,
                (fs->right_pane_mode == 0)
                    ? (fs->thumb_layout_mode ? RGB(45, 115, 165) : RGB(42, 78, 128))
@@ -1696,12 +1802,24 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
                     }
 
                     if (i == fs->cursor) {
-                        RECT b2 = tile_r, b3 = tile_r;
-                        draw_box_border(hdc, &tile_r, RGB(115, 205, 255));
-                        InflateRect(&b2, -1, -1);
-                        draw_box_border(hdc, &b2, RGB(255, 225, 95));
-                        InflateRect(&b3, -2, -2);
-                        draw_box_border(hdc, &b3, RGB(255, 225, 95));
+                        /* Thick, high-contrast cursor frame: 1px black + 4px bright yellow + 1px dark inner */
+                        RECT b = tile_r;
+                        draw_box_border(hdc, &b, RGB(10, 12, 16));
+                        for (int k = 0; k < 4; k++) {
+                            InflateRect(&b, -1, -1);
+                            draw_box_border(hdc, &b, RGB(255, 228, 45));
+                        }
+                        InflateRect(&b, -1, -1);
+                        draw_box_border(hdc, &b, RGB(18, 22, 30));
+                        /* Bottom filename strip on active thumbnail */
+                        if (th_h >= 48) {
+                            RECT cap_r;
+                            SetRect(&cap_r, tx + 5, ty + th_h - 22, tx + tw - 5, ty + th_h - 5);
+                            fill_solid(hdc, &cap_r, RGB(16, 20, 30));
+                            SelectObject(hdc, hfont_small);
+                            SetTextColor(hdc, RGB(255, 236, 110));
+                            DrawTextW(hdc, e->name, -1, &cap_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                        }
                     } else if (e->marked) {
                         RECT b2 = tile_r;
                         draw_box_border(hdc, &tile_r, RGB(255, 210, 80));
@@ -1980,6 +2098,116 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
         SetTextColor(hdc, RGB(255, 255, 255));
         DrawTextW(hdc, L"\u9069\u7528(Enter)", -1, &fs->attrib_rects[4], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         DrawTextW(hdc, L"\u4E2D\u6B62(Esc)", -1, &fs->attrib_rects[5], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    } else if (fs->overlay == FILER_OVL_DEST) {
+        int avail_w = cw - left_x - 32;
+        int avail_h = ch - top_y - 36;
+        int ow = (avail_w > 940) ? 940 : avail_w;
+        int oh = (avail_h > 580) ? 580 : avail_h;
+        if (ow < 420) ow = 420;
+        if (oh < 280) oh = 280;
+        int ox = left_x + (cw - left_x - ow) / 2;
+        int oy = top_y + (ch - top_y - oh) / 2;
+        RECT ov = { ox, oy, ox + ow, oy + oh };
+        RECT hdr = { ox + 12, oy + 8, ox + ow - 12, oy + 32 };
+        RECT pth = { ox + 12, oy + 34, ox + ow - 12, oy + 54 };
+        RECT guide = { ox + 12, oy + oh - 58, ox + ow - 12, oy + oh - 40 };
+        wchar_t title[128];
+        int row_h = 22;
+        int cols = (ow >= 740) ? 3 : ((ow >= 500) ? 2 : 1);
+        int vis_rows, col_w, page_cap;
+
+        fill_solid(hdc, &ov, RGB(22, 26, 36));
+        draw_box_border(hdc, &ov, fs->dest_is_move ? RGB(235, 175, 70) : RGB(95, 165, 250));
+
+        _snwprintf(title, 127,
+                   L_(L"%ls\u5148\u30D5\u30A9\u30EB\u30C0\u3092\u9078\u629E  (%d \u4EF6 / \u5019\u88DC %d)", L"Select %ls Destination  (%d item(s) / %d folders)"),
+                   fs->dest_is_move ? L_(L"\u79FB\u52D5", L"Move") : L_(L"\u30B3\u30D4\u30FC", L"Copy"),
+                   fs->dest_src_cnt, fs->dest_cnt);
+        title[127] = L'\0';
+        SelectObject(hdc, hfont_ui);
+        SetTextColor(hdc, fs->dest_is_move ? RGB(255, 215, 120) : RGB(150, 210, 255));
+        DrawTextW(hdc, title, -1, &hdr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+        fill_solid(hdc, &pth, RGB(14, 17, 24));
+        draw_box_border(hdc, &pth, RGB(52, 62, 82));
+        SelectObject(hdc, hfont_small);
+        SetTextColor(hdc, RGB(220, 232, 248));
+        pth.left += 6;
+        DrawTextW(hdc, fs->dest_dir, -1, &pth, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+
+        SetRect(&fs->dest_list_rc, ox + 12, oy + 60, ox + ow - 12, oy + oh - 62);
+        fill_solid(hdc, &fs->dest_list_rc, RGB(16, 19, 26));
+        draw_box_border(hdc, &fs->dest_list_rc, RGB(52, 62, 82));
+
+        vis_rows = (fs->dest_list_rc.bottom - fs->dest_list_rc.top - 4) / row_h;
+        if (vis_rows < 1) vis_rows = 1;
+        fs->dest_cols = cols;
+        fs->dest_vis_rows = vis_rows;
+        col_w = (fs->dest_list_rc.right - fs->dest_list_rc.left - 4) / cols;
+        page_cap = vis_rows * cols;
+
+        if (fs->dest_sel < fs->dest_scroll) fs->dest_scroll = (fs->dest_sel / vis_rows) * vis_rows;
+        if (fs->dest_sel >= fs->dest_scroll + page_cap)
+            fs->dest_scroll = ((fs->dest_sel - page_cap + vis_rows) / vis_rows) * vis_rows;
+        if (fs->dest_scroll < 0) fs->dest_scroll = 0;
+
+        /* Subtle vertical column dividers */
+        if (cols > 1) {
+            HPEN dpen = CreatePen(PS_SOLID, 1, RGB(34, 40, 54));
+            HGDIOBJ op = SelectObject(hdc, dpen);
+            for (int c = 1; c < cols; c++) {
+                int lx = fs->dest_list_rc.left + 2 + c * col_w;
+                MoveToEx(hdc, lx, fs->dest_list_rc.top + 2, NULL);
+                LineTo(hdc, lx, fs->dest_list_rc.bottom - 2);
+            }
+            SelectObject(hdc, op);
+            DeleteObject(dpen);
+        }
+
+        for (int slot = 0; slot < page_cap; slot++) {
+            int idx = fs->dest_scroll + slot;
+            if (idx >= fs->dest_cnt) break;
+            int c = slot / vis_rows;
+            int r = slot % vis_rows;
+            RECT rr = {
+                fs->dest_list_rc.left + 3 + c * col_w,
+                fs->dest_list_rc.top + 2 + r * row_h,
+                fs->dest_list_rc.left + 2 + (c + 1) * col_w - 2,
+                fs->dest_list_rc.top + 2 + (r + 1) * row_h - 1
+            };
+            int is_sel = (idx == fs->dest_sel);
+            if (is_sel)
+                fill_solid(hdc, &rr, (fs->dest_kinds[idx] == 0) ? RGB(38, 108, 72) : RGB(45, 92, 165));
+            SetTextColor(hdc, is_sel ? RGB(255, 255, 255)
+                             : (fs->dest_kinds[idx] == 0 ? RGB(140, 235, 175)
+                                : (fs->dest_kinds[idx] == 2 ? RGB(255, 215, 120) : RGB(215, 224, 240))));
+            rr.left += 6;
+            DrawTextW(hdc, fs->dest_names[idx], -1, &rr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        }
+
+        SetTextColor(hdc, RGB(150, 162, 185));
+        DrawTextW(hdc, L_(L"[Enter]\u5B9F\u884C  [\u2192/W\u30AF\u30EA\u30C3\u30AF]\u4E2D\u3078  [\u2190/BS]\u4E0A\u3078  [L]\u30C9\u30E9\u30A4\u30D6  [K]\u65B0\u898F\u30D5\u30A9\u30EB\u30C0  [Tab]\u30D1\u30B9\u5165\u529B",
+                          L"[Enter]Run  [Right/DblClk]Open  [Left/BS]Up  [L]Drives  [K]NewDir  [Tab]Type Path"),
+                  -1, &guide, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        {
+            int by = oy + oh - 34, bh = 24;
+            SetRect(&fs->dest_btns[0], ox + 12,       by, ox + 148, by + bh);
+            SetRect(&fs->dest_btns[1], ox + 156,      by, ox + 264, by + bh);
+            SetRect(&fs->dest_btns[2], ox + 272,      by, ox + 372, by + bh);
+            SetRect(&fs->dest_btns[3], ox + ow - 102, by, ox + ow - 12, by + bh);
+            fill_solid(hdc, &fs->dest_btns[0], fs->dest_is_move ? RGB(175, 110, 32) : RGB(40, 120, 76));
+            fill_solid(hdc, &fs->dest_btns[1], RGB(44, 72, 118));
+            fill_solid(hdc, &fs->dest_btns[2], RGB(52, 62, 82));
+            fill_solid(hdc, &fs->dest_btns[3], RGB(78, 54, 60));
+            SetTextColor(hdc, RGB(255, 255, 255));
+            DrawTextW(hdc, fs->dest_is_move ? L_(L"\u3053\u3053\u3078\u79FB\u52D5(Enter)", L"Move Here(Enter)")
+                                            : L_(L"\u3053\u3053\u3078\u30B3\u30D4\u30FC(Enter)", L"Copy Here(Enter)"),
+                      -1, &fs->dest_btns[0], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, L_(L"\u4E2D\u306B\u5165\u308B(\u2192)", L"Open(\u2192)"), -1, &fs->dest_btns[1], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, L_(L"\u65B0\u898F\u30D5\u30A9\u30EB\u30C0(K)", L"NewDir(K)"), -1, &fs->dest_btns[2], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            DrawTextW(hdc, L_(L"\u4E2D\u6B62(Esc)", L"Cancel(Esc)"), -1, &fs->dest_btns[3], DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
     }
 }
 
@@ -2025,6 +2253,104 @@ int filer_on_keydown(FilerState *fs, HWND hwnd, WPARAM vk, wchar_t *out_path, si
                     return FILER_ACT_REDRAW;
                 }
             }
+        }
+        return FILER_ACT_NONE;
+    }
+
+    if (fs->overlay == FILER_OVL_DEST) {
+        if (vk == VK_ESCAPE) {
+            fs->overlay = FILER_OVL_NONE;
+            return FILER_ACT_REDRAW;
+        }
+        if (vk == VK_UP && fs->dest_cnt > 0) {
+            fs->dest_sel = (fs->dest_sel + fs->dest_cnt - 1) % fs->dest_cnt;
+            return FILER_ACT_REDRAW;
+        }
+        if (vk == VK_DOWN && fs->dest_cnt > 0) {
+            fs->dest_sel = (fs->dest_sel + 1) % fs->dest_cnt;
+            return FILER_ACT_REDRAW;
+        }
+        if (vk == VK_LEFT || vk == VK_BACK) {
+            for (int i = 0; i < fs->dest_cnt; i++) {
+                if (fs->dest_kinds[i] == 1) {
+                    wchar_t par[MAX_PATH * 2];
+                    wcsncpy(par, fs->dest_paths[i], MAX_PATH * 2 - 1);
+                    par[MAX_PATH * 2 - 1] = L'\0';
+                    filer_dest_populate(fs, par);
+                    return FILER_ACT_REDRAW;
+                }
+            }
+            return FILER_ACT_NONE;
+        }
+        if (vk == VK_RIGHT && fs->dest_sel >= 0 && fs->dest_sel < fs->dest_cnt) {
+            if (fs->dest_kinds[fs->dest_sel] != 0) {
+                wchar_t nxt[MAX_PATH * 2];
+                wcsncpy(nxt, fs->dest_paths[fs->dest_sel], MAX_PATH * 2 - 1);
+                nxt[MAX_PATH * 2 - 1] = L'\0';
+                filer_dest_populate(fs, nxt);
+                return FILER_ACT_REDRAW;
+            }
+            return FILER_ACT_NONE;
+        }
+        if (vk == 'L') {
+            DWORD drv = GetLogicalDrives();
+            fs->dest_cnt = 0;
+            fs->dest_sel = 0;
+            fs->dest_scroll = 0;
+            for (int d = 0; d < 26 && fs->dest_cnt < 256; d++) {
+                if (drv & (1u << d)) {
+                    wchar_t rt[4] = { (wchar_t)(L'A' + d), L':', L'\\', L'\0' };
+                    wchar_t vol[64] = L"";
+                    GetVolumeInformationW(rt, vol, 63, NULL, NULL, NULL, NULL, 0);
+                    _snwprintf(fs->dest_names[fs->dest_cnt], MAX_PATH - 1, L"[%lc:\\]  %ls",
+                               (wchar_t)(L'A' + d), vol[0] ? vol : L"Drive");
+                    wcscpy(fs->dest_paths[fs->dest_cnt], rt);
+                    fs->dest_kinds[fs->dest_cnt] = 1; /* Enter opens drive */
+                    fs->dest_cnt++;
+                }
+            }
+            return FILER_ACT_REDRAW;
+        }
+        if (vk == 'K') {
+            wchar_t name[MAX_PATH] = L"";
+            if (filer_prompt_text(hwnd, L_(L"\u65B0\u898F\u30D5\u30A9\u30EB\u30C0\u4F5C\u6210", L"New Folder"),
+                                  L_(L"\u4F5C\u6210\u3059\u308B\u30D5\u30A9\u30EB\u30C0\u540D:", L"Folder name:"),
+                                  name, MAX_PATH - 1) && name[0]) {
+                wchar_t full[MAX_PATH * 2];
+                size_t len = wcslen(fs->dest_dir);
+                _snwprintf(full, MAX_PATH * 2 - 1, L"%ls%ls%ls",
+                           fs->dest_dir, (len > 0 && fs->dest_dir[len - 1] == L'\\') ? L"" : L"\\", name);
+                full[MAX_PATH * 2 - 1] = L'\0';
+                if (CreateDirectoryW(full, NULL))
+                    filer_dest_populate(fs, full);
+            }
+            return FILER_ACT_REDRAW;
+        }
+        if (vk == VK_TAB) {
+            wchar_t typed[MAX_PATH * 2];
+            wcsncpy(typed, fs->dest_dir, MAX_PATH * 2 - 1);
+            typed[MAX_PATH * 2 - 1] = L'\0';
+            if (filer_prompt_text(hwnd, fs->dest_is_move ? L_(L"\u79FB\u52D5\u5148\u30D1\u30B9\u5165\u529B", L"Move Destination")
+                                                         : L_(L"\u30B3\u30D4\u30FC\u5148\u30D1\u30B9\u5165\u529B", L"Copy Destination"),
+                                  L_(L"\u5B9B\u5148\u30D5\u30A9\u30EB\u30C0\u30D1\u30B9:", L"Destination folder path:"),
+                                  typed, MAX_PATH * 2 - 1) && typed[0]) {
+                fs->overlay = FILER_OVL_NONE;
+                filer_copy_or_move_to_dir(fs, hwnd, typed, fs->dest_is_move);
+            }
+            return FILER_ACT_REDRAW;
+        }
+        if (vk == VK_RETURN && fs->dest_sel >= 0 && fs->dest_sel < fs->dest_cnt) {
+            int kind = fs->dest_kinds[fs->dest_sel];
+            wchar_t target[MAX_PATH * 2];
+            wcsncpy(target, fs->dest_paths[fs->dest_sel], MAX_PATH * 2 - 1);
+            target[MAX_PATH * 2 - 1] = L'\0';
+            if (kind == 1) {
+                filer_dest_populate(fs, target);
+                return FILER_ACT_REDRAW;
+            }
+            fs->overlay = FILER_OVL_NONE;
+            filer_copy_or_move_to_dir(fs, hwnd, target, fs->dest_is_move);
+            return FILER_ACT_REDRAW;
         }
         return FILER_ACT_NONE;
     }
@@ -2335,6 +2661,53 @@ int filer_on_lbuttondown(FilerState *fs, HWND hwnd, int x, int y, int left_x, in
         return FILER_ACT_REDRAW;
     }
 
+    if (fs->overlay == FILER_OVL_DEST) {
+        if (PtInRect(&fs->dest_btns[0], pt)) {
+            wchar_t target[MAX_PATH * 2];
+            int sel = (fs->dest_sel >= 0 && fs->dest_sel < fs->dest_cnt && fs->dest_kinds[fs->dest_sel] != 1)
+                    ? fs->dest_sel : 0;
+            wcsncpy(target, fs->dest_paths[sel], MAX_PATH * 2 - 1);
+            target[MAX_PATH * 2 - 1] = L'\0';
+            fs->overlay = FILER_OVL_NONE;
+            filer_copy_or_move_to_dir(fs, hwnd, target, fs->dest_is_move);
+            return FILER_ACT_REDRAW;
+        }
+        if (PtInRect(&fs->dest_btns[1], pt)) {
+            if (fs->dest_sel >= 0 && fs->dest_sel < fs->dest_cnt && fs->dest_kinds[fs->dest_sel] != 0) {
+                wchar_t nxt[MAX_PATH * 2];
+                wcsncpy(nxt, fs->dest_paths[fs->dest_sel], MAX_PATH * 2 - 1);
+                nxt[MAX_PATH * 2 - 1] = L'\0';
+                filer_dest_populate(fs, nxt);
+                return FILER_ACT_REDRAW;
+            }
+            return FILER_ACT_NONE;
+        }
+        if (PtInRect(&fs->dest_btns[2], pt))
+            return filer_on_keydown(fs, hwnd, 'K', out_path, out_cap);
+        if (PtInRect(&fs->dest_btns[3], pt)) {
+            fs->overlay = FILER_OVL_NONE;
+            return FILER_ACT_REDRAW;
+        }
+        if (PtInRect(&fs->dest_list_rc, pt)) {
+            int cols = (fs->dest_cols > 0) ? fs->dest_cols : 1;
+            int vrows = (fs->dest_vis_rows > 0) ? fs->dest_vis_rows : 1;
+            int col_w = (fs->dest_list_rc.right - fs->dest_list_rc.left - 4) / cols;
+            int c = (col_w > 0) ? ((x - fs->dest_list_rc.left - 2) / col_w) : 0;
+            int r = (y - fs->dest_list_rc.top - 2) / 22;
+            int idx;
+            if (c < 0) c = 0;
+            if (c >= cols) c = cols - 1;
+            if (r < 0) r = 0;
+            if (r >= vrows) r = vrows - 1;
+            idx = fs->dest_scroll + c * vrows + r;
+            if (idx >= 0 && idx < fs->dest_cnt) {
+                fs->dest_sel = idx;
+                return FILER_ACT_REDRAW;
+            }
+        }
+        return FILER_ACT_NONE;
+    }
+
     if (fs->overlay == FILER_OVL_ATTRIB) {
         static const DWORD bits[4] = {
             FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_HIDDEN,
@@ -2428,11 +2801,55 @@ int filer_on_lbuttondown(FilerState *fs, HWND hwnd, int x, int y, int left_x, in
     return FILER_ACT_NONE;
 }
 
+int filer_is_item_at(const FilerState *fs, int x, int y)
+{
+    POINT pt = { x, y };
+    if (!fs || fs->overlay != FILER_OVL_NONE) return 0;
+    if (PtInRect(&fs->rc_list, pt)) {
+        int row = fs->scroll + (y - fs->rc_list.top) / FILER_ROW_H;
+        if (row >= 0 && row < fs->count && !fs->entries[row].is_parent) return 1;
+    }
+    if (filer_thumb_hit_test(fs, x, y) >= 0) return 1;
+    return 0;
+}
+
 int filer_on_lbuttondblclk(FilerState *fs, HWND hwnd, int x, int y, int left_x, int top_y, int cw, int ch,
                            wchar_t *out_path, size_t out_cap)
 {
     POINT pt = { x, y };
     (void)left_x; (void)top_y; (void)cw; (void)ch;
+    if (fs->overlay == FILER_OVL_DEST) {
+        if (PtInRect(&fs->dest_list_rc, pt)) {
+            int cols = (fs->dest_cols > 0) ? fs->dest_cols : 1;
+            int vrows = (fs->dest_vis_rows > 0) ? fs->dest_vis_rows : 1;
+            int col_w = (fs->dest_list_rc.right - fs->dest_list_rc.left - 4) / cols;
+            int c = (col_w > 0) ? ((x - fs->dest_list_rc.left - 2) / col_w) : 0;
+            int r = (y - fs->dest_list_rc.top - 2) / 22;
+            int idx;
+            if (c < 0) c = 0;
+            if (c >= cols) c = cols - 1;
+            if (r < 0) r = 0;
+            if (r >= vrows) r = vrows - 1;
+            idx = fs->dest_scroll + c * vrows + r;
+            if (idx >= 0 && idx < fs->dest_cnt) {
+                fs->dest_sel = idx;
+                if (fs->dest_kinds[idx] == 0) {
+                    wchar_t target[MAX_PATH * 2];
+                    wcsncpy(target, fs->dest_paths[0], MAX_PATH * 2 - 1);
+                    target[MAX_PATH * 2 - 1] = L'\0';
+                    fs->overlay = FILER_OVL_NONE;
+                    filer_copy_or_move_to_dir(fs, hwnd, target, fs->dest_is_move);
+                } else {
+                    wchar_t nxt[MAX_PATH * 2];
+                    wcsncpy(nxt, fs->dest_paths[idx], MAX_PATH * 2 - 1);
+                    nxt[MAX_PATH * 2 - 1] = L'\0';
+                    filer_dest_populate(fs, nxt);
+                }
+                return FILER_ACT_REDRAW;
+            }
+        }
+        return FILER_ACT_NONE;
+    }
     if (fs->overlay != FILER_OVL_NONE) return FILER_ACT_NONE;
     if (PtInRect(&fs->rc_list, pt)) {
         int row = fs->scroll + (y - fs->rc_list.top) / FILER_ROW_H;
@@ -2485,6 +2902,15 @@ void filer_on_lbuttonup(FilerState *fs)
 int filer_on_mousewheel(FilerState *fs, int x, int y, int delta, int top_y, int ch)
 {
     POINT pt = { x, y };
+    if (fs->overlay == FILER_OVL_DEST) {
+        int vrows = (fs->dest_vis_rows > 0) ? fs->dest_vis_rows : 1;
+        int cols = (fs->dest_cols > 0) ? fs->dest_cols : 1;
+        int page = vrows * cols;
+        fs->dest_scroll += (delta > 0) ? -vrows : vrows;
+        if (fs->dest_scroll > fs->dest_cnt - page) fs->dest_scroll = fs->dest_cnt - page;
+        if (fs->dest_scroll < 0) fs->dest_scroll = 0;
+        return 1;
+    }
     if (fs->right_pane_mode == 0 && PtInRect(&fs->rc_preview, pt)) {
         if (GetKeyState(VK_CONTROL) & 0x8000) {
             fs->thumb_tile_w += (delta > 0) ? 20 : -20;

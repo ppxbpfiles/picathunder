@@ -45,6 +45,9 @@ static volatile LONG    g_stop = 0;
 static wchar_t         *g_queue[PREFETCH_MAX_Q];
 static int              g_q_count = 0;
 static uint64_t         g_q_gen = 0;
+static uint64_t         g_clear_gen = 0;
+static volatile LONG    g_ui_loading = 0;
+static int              g_zip_worker_busy = 0;
 
 static wchar_t         *g_tqueue[THUMB_MAX_Q];
 static int              g_tq_count = 0;
@@ -628,10 +631,20 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
     while (!InterlockedCompareExchange(&g_stop, 0, 0)) {
         wchar_t *job_path = NULL;
         uint64_t job_gen = 0;
+        uint64_t clear_gen = 0;
         int is_thumb_job = 0;
+        int is_zip_job = 0;
 
         if (WaitForSingleObject(g_sem_work, 250) != WAIT_OBJECT_0)
             continue;
+        if (InterlockedCompareExchange(&g_stop, 0, 0))
+            break;
+
+        /* Yield briefly if UI thread is actively decoding on a cache miss */
+        while (InterlockedCompareExchange(&g_ui_loading, 0, 0) > 0 &&
+               !InterlockedCompareExchange(&g_stop, 0, 0)) {
+            Sleep(12);
+        }
         if (InterlockedCompareExchange(&g_stop, 0, 0))
             break;
 
@@ -639,6 +652,11 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
         /* Prioritize full-image prefetch first, then thumbnail prefetch */
         while (g_q_count > 0) {
             wchar_t *cand = g_queue[0];
+            int cand_zip = (wcsncmp(cand, L"zip://", 6) == 0);
+            if (cand_zip && g_zip_worker_busy) {
+                /* Only 1 worker decodes from archive at a time to avoid z->cs lock pile-up */
+                break;
+            }
             memmove(&g_queue[0], &g_queue[1], (size_t)(g_q_count - 1) * sizeof(wchar_t *));
             g_queue[g_q_count - 1] = NULL;
             g_q_count--;
@@ -648,13 +666,19 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
             }
             job_path = cand;
             job_gen = g_q_gen;
+            clear_gen = g_clear_gen;
             is_thumb_job = 0;
+            is_zip_job = cand_zip;
+            if (is_zip_job) g_zip_worker_busy = 1;
             g_inflight[worker_id] = job_path;
             break;
         }
         if (!job_path) {
             while (g_tq_count > 0) {
                 wchar_t *cand = g_tqueue[0];
+                int cand_zip = (wcsncmp(cand, L"zip://", 6) == 0);
+                if (cand_zip && g_zip_worker_busy)
+                    break;
                 memmove(&g_tqueue[0], &g_tqueue[1], (size_t)(g_tq_count - 1) * sizeof(wchar_t *));
                 g_tqueue[g_tq_count - 1] = NULL;
                 g_tq_count--;
@@ -664,7 +688,10 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
                 }
                 job_path = cand;
                 job_gen = g_tq_gen;
+                clear_gen = g_clear_gen;
                 is_thumb_job = 1;
+                is_zip_job = cand_zip;
+                if (is_zip_job) g_zip_worker_busy = 1;
                 g_inflight[worker_id] = job_path;
                 g_tactive_cnt++;
                 {
@@ -713,17 +740,13 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
                         if (is_thumb_job && !from_disk)
                             disk_cache_save(job_path, fsize, mtime, &img);
                         EnterCriticalSection(&g_cs);
-                        if (!InterlockedCompareExchange(&g_stop, 0, 0)) {
+                        if (!InterlockedCompareExchange(&g_stop, 0, 0) && g_clear_gen == clear_gen) {
                             if (is_thumb_job) {
-                                if (g_tq_gen == job_gen) {
-                                    store_thumb_locked(job_path, fsize, mtime, &img);
-                                    stored_thumb = 1;
-                                }
+                                store_thumb_locked(job_path, fsize, mtime, &img);
+                                stored_thumb = 1;
                             } else {
-                                if (g_q_gen == job_gen) {
-                                    store_locked(job_path, fsize, mtime, &img);
-                                    stored_thumb = 1;
-                                }
+                                store_locked(job_path, fsize, mtime, &img);
+                                stored_thumb = 1;
                             }
                         }
                         LeaveCriticalSection(&g_cs);
@@ -737,6 +760,11 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
 
         EnterCriticalSection(&g_cs);
         g_inflight[worker_id] = NULL;
+        if (is_zip_job) {
+            g_zip_worker_busy = 0;
+            if (g_sem_work && (g_q_count > 0 || g_tq_count > 0))
+                ReleaseSemaphore(g_sem_work, 1, NULL);
+        }
         if (is_thumb_job) {
             if (g_tactive_cnt > 0) g_tactive_cnt--;
             if (g_tq_gen == job_gen) g_tbatch_done++;
@@ -771,8 +799,11 @@ void img_cache_init(int max_dim, HWND notify_hwnd)
         g_sem_work = CreateSemaphoreW(NULL, 0, 128, NULL);
     for (i = 0; i < PREFETCH_WORKERS; i++) {
         g_inflight[i] = NULL;
-        if (!g_workers[i])
+        if (!g_workers[i]) {
             g_workers[i] = CreateThread(NULL, 0, prefetch_worker_proc, (LPVOID)(intptr_t)i, 0, NULL);
+            if (g_workers[i])
+                SetThreadPriority(g_workers[i], THREAD_PRIORITY_BELOW_NORMAL);
+        }
     }
 }
 
@@ -827,24 +858,22 @@ void img_cache_shutdown(void)
 
 int img_cache_get(const wchar_t *path, LoadedImage *out)
 {
-    uint64_t fsize = 0;
-    FILETIME mtime = {0, 0};
-    int hit = 0;
+    int i, hit = 0;
 
     memset(out, 0, sizeof(*out));
     if (!g_cs_init || !path || !path[0])
         return 0;
-    if (!get_stat(path, &fsize, &mtime))
-        return 0;
 
+    /* Pure in-memory lookup: avoids per-frame filesystem stat (NAS / Wine overhead).
+       Staleness is validated asynchronously by background prefetch workers. */
     EnterCriticalSection(&g_cs);
-    {
-        int idx = find_slot_locked(path, fsize, mtime);
-        if (idx >= 0) {
-            if (clone_image(&g_slots[idx].img, out)) {
-                g_slots[idx].stamp = ++g_clock;
+    for (i = 0; i < CACHE_MAX_SLOTS; i++) {
+        if (g_slots[i].path && _wcsicmp(g_slots[i].path, path) == 0) {
+            if (clone_image(&g_slots[i].img, out)) {
+                g_slots[i].stamp = ++g_clock;
                 hit = 1;
             }
+            break;
         }
     }
     LeaveCriticalSection(&g_cs);
@@ -859,8 +888,12 @@ int img_cache_load(const wchar_t *path, LoadedImage *out)
     if (img_cache_get(path, out))
         return 1;
 
-    if (!img_loader_load(path, g_max_dim, out))
+    InterlockedIncrement(&g_ui_loading);
+    if (!img_loader_load(path, g_max_dim, out)) {
+        InterlockedDecrement(&g_ui_loading);
         return 0;
+    }
+    InterlockedDecrement(&g_ui_loading);
 
     if (g_cs_init && get_stat(path, &fsize, &mtime)) {
         EnterCriticalSection(&g_cs);
@@ -883,6 +916,7 @@ void img_cache_set_prefetch(const wchar_t *const *paths, int count)
     }
     g_q_count = 0;
     g_q_gen++;
+    g_clear_gen++;
 
     if (paths && count > 0) {
         for (i = 0; i < count && g_q_count < PREFETCH_MAX_Q; i++) {
@@ -993,6 +1027,7 @@ void img_cache_clear(void)
     }
     g_q_count = 0;
     g_q_gen++;
+    g_clear_gen++;
     for (i = 0; i < g_tq_count; i++) {
         free(g_tqueue[i]);
         g_tqueue[i] = NULL;

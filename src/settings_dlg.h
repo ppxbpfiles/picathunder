@@ -14,15 +14,19 @@ typedef struct PicaSettings {
     int     backdrop_alpha; /* 26..245 (default 192 = ~75% opacity) */
     int     filmstrip_enabled;
     int     seekbar_in_view;
+    int     mode_bar_always;
+    int     top_bar_always;
     int     hud_pinned;
     int     info_overlay;
     int     color_mgmt;
+    int     use_d2d;
     int     single_instance;
     int     disk_thumb_cache;
     int     ram_cache_mb;
     int     disk_cache_mb;
     int     spread_mode;
     int     auto_spread_archive;
+    int     cover_single_page;
     int     manga_rtl;
     int     page_flip_fx;
     int     page_flip_spread_only;

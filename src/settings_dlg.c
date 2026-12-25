@@ -23,6 +23,9 @@ enum {
     IDC_CHK_SINGLE_INST = 1108,
     IDC_CHK_SEEK_VIEW   = 1116,
     IDC_CMB_LANG        = 1117,
+    IDC_CHK_MODE_BAR    = 1118,
+    IDC_CHK_TOP_BAR     = 1119,
+    IDC_CHK_D2D         = 1124,
 
     IDC_CHK_SPREAD     = 1110,
     IDC_CHK_RTL        = 1111,
@@ -30,6 +33,7 @@ enum {
     IDC_EDIT_FLIP_MS   = 1113,
     IDC_CHK_FLIP_SPRD  = 1114,
     IDC_CHK_AUTO_SPRD  = 1115,
+    IDC_CHK_COVER_SNGL = 1125,
 
     IDC_CHK_THUNDER    = 1120,
     IDC_CMB_COLORS     = 1121,
@@ -261,6 +265,8 @@ static INT_PTR CALLBACK susie_mgr_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, L
 
         st->sel = (st->count > 0) ? 0 : -1;
         sm_populate_list(hDlg, st);
+        SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetForegroundWindow(hDlg);
         return TRUE;
     }
 
@@ -569,8 +575,11 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         CheckDlgButton(hDlg, IDC_CHK_HUD_PIN,    s->hud_pinned        ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_INFO,       s->info_overlay      ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_COLOR_MGMT, s->color_mgmt        ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, IDC_CHK_D2D,        s->use_d2d           ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_SINGLE_INST, s->single_instance  ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_SEEK_VIEW,   s->seekbar_in_view  ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, IDC_CHK_MODE_BAR,    s->mode_bar_always  ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, IDC_CHK_TOP_BAR,     s->top_bar_always   ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_DISK_CACHE, s->disk_thumb_cache  ? BST_CHECKED : BST_UNCHECKED);
         _snwprintf(num, 31, L"%d", s->ram_cache_mb > 0 ? s->ram_cache_mb : 192);
         num[31] = L'\0';
@@ -581,6 +590,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
 
         CheckDlgButton(hDlg, IDC_CHK_SPREAD,     s->spread_mode           ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_AUTO_SPRD,  s->auto_spread_archive   ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, IDC_CHK_COVER_SNGL, s->cover_single_page     ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_RTL,        s->manga_rtl             ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_FLIP_FX,    s->page_flip_fx          ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_FLIP_SPRD,  s->page_flip_spread_only ? BST_CHECKED : BST_UNCHECKED);
@@ -619,6 +629,8 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         if (dec_sel < 0 || dec_sel >= 7) dec_sel = 0;
         SendMessageW(hDec, CB_SETCURSEL, (WPARAM)dec_sel, 0);
         update_susie_status_label(hDlg, s);
+        SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        SetForegroundWindow(hDlg);
         return TRUE;
     }
 
@@ -626,24 +638,30 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         switch (LOWORD(wParam)) {
         case IDC_BTN_SELECT: {
             wchar_t dir[MAX_PATH];
+            SetWindowPos(hDlg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             if (browse_folder_dialog(hDlg, L"\u9078\u5B9A\u79FB\u52D5\u5148\u30D5\u30A9\u30EB\u30C0\u3092\u9078\u629E", dir, MAX_PATH))
                 SetDlgItemTextW(hDlg, IDC_EDIT_SELECT, dir);
+            SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             return TRUE;
         }
         case IDC_BTN_SUSIE: {
             wchar_t dir[MAX_PATH];
+            SetWindowPos(hDlg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             if (browse_folder_dialog(hDlg, L"Susie \u30D7\u30E9\u30B0\u30A4\u30F3\u30D5\u30A9\u30EB\u30C0\u3092\u9078\u629E", dir, MAX_PATH)) {
                 SetDlgItemTextW(hDlg, IDC_EDIT_SUSIE, dir);
                 if (s) update_susie_status_label(hDlg, s);
             }
+            SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             return TRUE;
         }
         case IDC_BTN_SUSIE_MGR:
             if (s) {
                 wchar_t cur_dir[MAX_PATH];
                 GetDlgItemTextW(hDlg, IDC_EDIT_SUSIE, cur_dir, MAX_PATH);
+                SetWindowPos(hDlg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                 if (susie_mgr_dlg_show(hDlg, s, cur_dir))
                     update_susie_status_label(hDlg, s);
+                SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             }
             return TRUE;
         case IDC_BTN_EXT1:
@@ -652,8 +670,10 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
             int edit_id = (LOWORD(wParam) == IDC_BTN_EXT1) ? IDC_EDIT_EXT1
                         : (LOWORD(wParam) == IDC_BTN_EXT2) ? IDC_EDIT_EXT2 : IDC_EDIT_EXT3;
             wchar_t exe[MAX_PATH];
+            SetWindowPos(hDlg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             if (browse_exe_dialog(hDlg, exe, MAX_PATH))
                 SetDlgItemTextW(hDlg, edit_id, exe);
+            SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             return TRUE;
         }
         case IDC_BTN_CLR_CACHE: {
@@ -686,8 +706,11 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 s->hud_pinned        = (IsDlgButtonChecked(hDlg, IDC_CHK_HUD_PIN)    == BST_CHECKED) ? 1 : 0;
                 s->info_overlay      = (IsDlgButtonChecked(hDlg, IDC_CHK_INFO)       == BST_CHECKED) ? 1 : 0;
                 s->color_mgmt        = (IsDlgButtonChecked(hDlg, IDC_CHK_COLOR_MGMT) == BST_CHECKED) ? 1 : 0;
+                s->use_d2d           = (IsDlgButtonChecked(hDlg, IDC_CHK_D2D)        == BST_CHECKED) ? 1 : 0;
                 s->single_instance   = (IsDlgButtonChecked(hDlg, IDC_CHK_SINGLE_INST) == BST_CHECKED) ? 1 : 0;
                 s->seekbar_in_view   = (IsDlgButtonChecked(hDlg, IDC_CHK_SEEK_VIEW)   == BST_CHECKED) ? 1 : 0;
+                s->mode_bar_always   = (IsDlgButtonChecked(hDlg, IDC_CHK_MODE_BAR)    == BST_CHECKED) ? 1 : 0;
+                s->top_bar_always    = (IsDlgButtonChecked(hDlg, IDC_CHK_TOP_BAR)     == BST_CHECKED) ? 1 : 0;
                 s->disk_thumb_cache  = (IsDlgButtonChecked(hDlg, IDC_CHK_DISK_CACHE) == BST_CHECKED) ? 1 : 0;
                 GetDlgItemTextW(hDlg, IDC_EDIT_RAM_MB, num, 31);
                 d = _wtoi(num);
@@ -700,8 +723,9 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 if (d > 4096) d = 4096;
                 s->disk_cache_mb = d;
 
-                s->spread_mode           = (IsDlgButtonChecked(hDlg, IDC_CHK_SPREAD)    == BST_CHECKED) ? 1 : 0;
-                s->auto_spread_archive   = (IsDlgButtonChecked(hDlg, IDC_CHK_AUTO_SPRD) == BST_CHECKED) ? 1 : 0;
+                s->spread_mode           = (IsDlgButtonChecked(hDlg, IDC_CHK_SPREAD)     == BST_CHECKED) ? 1 : 0;
+                s->auto_spread_archive   = (IsDlgButtonChecked(hDlg, IDC_CHK_AUTO_SPRD)  == BST_CHECKED) ? 1 : 0;
+                s->cover_single_page     = (IsDlgButtonChecked(hDlg, IDC_CHK_COVER_SNGL) == BST_CHECKED) ? 1 : 0;
                 s->manga_rtl             = (IsDlgButtonChecked(hDlg, IDC_CHK_RTL)       == BST_CHECKED) ? 1 : 0;
                 s->page_flip_fx          = (IsDlgButtonChecked(hDlg, IDC_CHK_FLIP_FX)   == BST_CHECKED) ? 1 : 0;
                 s->page_flip_spread_only = (IsDlgButtonChecked(hDlg, IDC_CHK_FLIP_SPRD) == BST_CHECKED) ? 1 : 0;
@@ -759,7 +783,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     dt.style = DS_MODALFRAME | DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU;
     dt.cdit = 0;
     dt.cx = 524;
-    dt.cy = 256;
+    dt.cy = 270;
 
     db_write(&b, &dt, sizeof(dt));
     db_word(&b, 0); /* menu */
@@ -770,7 +794,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
 
     /* Left Column (x=8, w=250): Display, Manga/Flip, Effects */
     y = 8;
-    db_add_item(&b, BS_GROUPBOX, 8, y, 250, 86, 0xFFFF, ATOM_BUTTON, L_(L"\u8868\u793A\u30FBUI", L"Display & UI")); item_count++;
+    db_add_item(&b, BS_GROUPBOX, 8, y, 250, 100, 0xFFFF, ATOM_BUTTON, L_(L"\u8868\u793A\u30FBUI", L"Display & UI")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_WINDOWED,   ATOM_BUTTON, L_(L"\u901A\u5E38\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0 (F)", L"Windowed Mode (F)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_FIT_WIN,    ATOM_BUTTON, L_(L"\u753B\u50CF\u306B\u7A93\u30B5\u30A4\u30BA\u3092\u5408\u308F\u305B\u308B", L"Fit Window to Image")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 26, 116, 12, IDC_CHK_FILMSTRIP,  ATOM_BUTTON, L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7 (B)", L"Filmstrip (B)")); item_count++;
@@ -779,22 +803,25 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 40, 116, 12, IDC_CHK_COLOR_MGMT, ATOM_BUTTON, L_(L"\u30AB\u30E9\u30FC\u7BA1\u7406 (ICC)", L"Color Mgmt (ICC)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 54, 116, 12, IDC_CHK_SINGLE_INST, ATOM_BUTTON, L_(L"\u4E8C\u91CD\u8D77\u52D5\u3092\u9632\u6B62", L"Single Instance")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 54, 118, 12, IDC_CHK_SEEK_VIEW,   ATOM_BUTTON, L_(L"\u8868\u793A\u3067\u3082\u30B7\u30FC\u30AF\u30D0\u30FC", L"Seek Bar in View")); item_count++;
-    db_add_item(&b, SS_LEFT, 16, y + 70, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u80CC\u666F (T):", L"BG (T):")); item_count++;
-    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 52, y + 68, 104, 72, IDC_CMB_BACKDROP, ATOM_COMBO, L""); item_count++;
-    db_add_item(&b, SS_LEFT, 162, y + 70, 52, 10, 0xFFFF, ATOM_STATIC, L_(L"\u4E0D\u900F\u660E\u5EA6(%):", L"Opacity(%):")); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 216, y + 68, 34, 13, IDC_EDIT_BG_ALPHA, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 68, 116, 12, IDC_CHK_MODE_BAR,    ATOM_BUTTON, L_(L"\u30E2\u30FC\u30C9\u30D0\u30FC\u5E38\u6642\u8868\u793A", L"Always Show Mode Bar")); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 68, 118, 12, IDC_CHK_TOP_BAR,     ATOM_BUTTON, L_(L"\u30D5\u30A1\u30A4\u30EB\u540D\u30D0\u30FC\u5E38\u6642\u8868\u793A", L"Always Show Title Bar")); item_count++;
+    db_add_item(&b, SS_LEFT, 16, y + 84, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u80CC\u666F (T):", L"BG (T):")); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 52, y + 82, 104, 72, IDC_CMB_BACKDROP, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 162, y + 84, 52, 10, 0xFFFF, ATOM_STATIC, L_(L"\u4E0D\u900F\u660E\u5EA6(%):", L"Opacity(%):")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 216, y + 82, 34, 13, IDC_EDIT_BG_ALPHA, ATOM_EDIT, L""); item_count++;
 
-    y = 98;
+    y = 112;
     db_add_item(&b, BS_GROUPBOX, 8, y, 250, 70, 0xFFFF, ATOM_BUTTON, L_(L"\u6F2B\u753B\u30FB\u30DA\u30FC\u30B8\u3081\u304F\u308A", L"Manga & Page Flip")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_SPREAD,    ATOM_BUTTON, L_(L"\u898B\u958B\u304D2\u30DA\u30FC\u30B8 (W)", L"2-Page Spread (W)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_RTL,       ATOM_BUTTON, L_(L"\u53F3\u7DB4\u3058 (\u6F2B\u753B\u9806) (M)", L"Right-to-Left (M)")); item_count++;
-    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 26, 232, 12, IDC_CHK_AUTO_SPRD, ATOM_BUTTON, L_(L"\u66F8\u5EAB\u306F\u81EA\u52D5\u3067\u898B\u958B\u304D2\u30DA\u30FC\u30B8", L"Auto 2-Page Spread in Archives")); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 26, 116, 12, IDC_CHK_AUTO_SPRD,  ATOM_BUTTON, L_(L"\u66F8\u5EAB\u306F\u81EA\u52D5\u3067\u898B\u958B\u304D", L"Auto Spread Archive")); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 26, 116, 12, IDC_CHK_COVER_SNGL, ATOM_BUTTON, L_(L"\u8868\u7D19(1\u679A\u76EE)\u3092\u5358\u72EC\u8868\u793A", L"Single-Page Cover")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 40, 116, 12, IDC_CHK_FLIP_FX,   ATOM_BUTTON, L_(L"\u3081\u304F\u308A\u6F14\u51FA (A)", L"Page Flip FX (A)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 40, 116, 12, IDC_CHK_FLIP_SPRD, ATOM_BUTTON, L_(L"2\u753B\u9762\u6642\u306E\u307F\u6F14\u51FA", L"Spread Mode Only")); item_count++;
     db_add_item(&b, SS_LEFT, 16, y + 55, 76, 10, 0xFFFF, ATOM_STATIC, L_(L"\u3081\u304F\u308A\u6642\u9593 (ms):", L"Flip Duration (ms):")); item_count++;
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 94, y + 53, 44, 13, IDC_EDIT_FLIP_MS, ATOM_EDIT, L""); item_count++;
 
-    y = 172;
+    y = 186;
     db_add_item(&b, BS_GROUPBOX, 8, y, 250, 44, 0xFFFF, ATOM_BUTTON, L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8", L"Effects")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_THUNDER, ATOM_BUTTON, L_(L"\u7A32\u59BB\u5E38\u6642ON (E)", L"Thunder Always ON (E)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_PSEUDO4, ATOM_BUTTON, L_(L"\u7591\u4F3C4\u8272\u5857\u308A (G)", L"Pseudo 4-Color (G)")); item_count++;
@@ -804,8 +831,8 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 180, y + 26, 44, 80, IDC_CMB_SPEED, ATOM_COMBO, L""); item_count++;
 
     /* Language selector (bottom-left) */
-    db_add_item(&b, SS_LEFT, 12, 236, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
-    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 234, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 12, 248, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 246, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
 
     /* Right Column (x=266, w=250): Decoder & Cache, Folders & External Apps */
     y = 8;
@@ -848,9 +875,11 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 76, 138, 13, IDC_EDIT_EXT3, ATOM_EDIT, L""); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 76, 32, 13, IDC_BTN_EXT3, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 214, 240, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B (\u65E2\u5B9AOFF\u30FBWin\u5B9F\u6A5F\u5411\u3051)", L"Direct2D GPU Render (Default OFF, Windows)")); item_count++;
+
     /* OK / Cancel */
-    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 234, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 234, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
+    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 246, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 246, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
 
     ((DLGTEMPLATE *)b.data)->cdit = item_count;
     ret = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, parent, settings_dlg_proc, (LPARAM)s);

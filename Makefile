@@ -8,7 +8,7 @@ SQLITE_CFLAGS := -O2 -w -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQL
 LDFLAGS := -mwindows -static-libgcc
 LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lcomctl32 -lshell32 -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32 -lmscms
 
-SRCS := src/main.c src/lang.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c src/zip_reader.c src/pdf_reader.c src/folder_tree.c src/filer_mode.c src/migemo_search.c src/color_mgmt.c src/img_edit.c src/settings_dlg.c
+SRCS := src/main.c src/lang.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c src/zip_reader.c src/pdf_reader.c src/folder_tree.c src/filer_mode.c src/migemo_search.c src/color_mgmt.c src/d2d_renderer.c src/img_edit.c src/settings_dlg.c
 SQLITE_OBJ := build/sqlite3.o
 RES_OBJ := build/picathunder_res.o
 TARGET := build/picathunder.exe
