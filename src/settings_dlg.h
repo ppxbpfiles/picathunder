@@ -10,7 +10,7 @@ typedef struct PicaSettings {
     int     lang_mode;      /* 0=auto, 1=ja, 2=en */
     int     windowed_mode;
     int     fit_window_to_image;
-    int     backdrop_mode;  /* 0=opaque black, 1=capture dim, 2=real translucent (Picasa-style) */
+    int     backdrop_mode;  /* 0=opaque black, 1=capture dim, 2=real translucent (Picasa-style), 3=checker blue, 4=checker pink */
     int     backdrop_alpha; /* 26..245 (default 192 = ~75% opacity) */
     int     filmstrip_enabled;
     int     seekbar_in_view;

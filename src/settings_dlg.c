@@ -531,10 +531,12 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
             L_(L"Susie \u306E\u307F", L"Susie only"),
             L_(L"\u5185\u8535JPEG \u2192 Susie \u2192 WIC", L"Built-in JPEG -> Susie -> WIC")
         };
-        const wchar_t *bg_lbls[3] = {
+        const wchar_t *bg_lbls[5] = {
             L_(L"\u4E0D\u900F\u660E (\u9ED2)", L"Opaque (Black)"),
             L_(L"\u900F\u904E\u98A8 (\u30AD\u30E3\u30D7\u30C1\u30E3)", L"Capture Dim"),
-            L_(L"\u534A\u900F\u660E (Picasa\u98A8)", L"Translucent (Picasa)")
+            L_(L"\u534A\u900F\u660E (Picasa\u98A8)", L"Translucent (Picasa)"),
+            L_(L"\u30C1\u30A7\u30C3\u30AF\u67C4 (\u30D6\u30EB\u30FC)", L"Checkerboard (Blue)"),
+            L_(L"\u30C1\u30A7\u30C3\u30AF\u67C4 (\u30D4\u30F3\u30AF)", L"Checkerboard (Pink)")
         };
         static const wchar_t *const lang_lbls[3] = {
             L"Auto (OS)",
@@ -558,10 +560,10 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         CheckDlgButton(hDlg, IDC_CHK_WINDOWED,   s->windowed_mode     ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_FIT_WIN,    s->fit_window_to_image ? BST_CHECKED : BST_UNCHECKED);
         hBg = GetDlgItem(hDlg, IDC_CMB_BACKDROP);
-        for (i = 0; i < 3; i++)
+        for (i = 0; i < 5; i++)
             SendMessageW(hBg, CB_ADDSTRING, 0, (LPARAM)bg_lbls[i]);
         bg_sel = s->backdrop_mode;
-        if (bg_sel < 0 || bg_sel > 2) bg_sel = 2;
+        if (bg_sel < 0 || bg_sel > 4) bg_sel = 2;
         SendMessageW(hBg, CB_SETCURSEL, (WPARAM)bg_sel, 0);
         {
             int pct = (s->backdrop_alpha * 100 + 127) / 255;
@@ -696,7 +698,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 s->fit_window_to_image = (IsDlgButtonChecked(hDlg, IDC_CHK_FIT_WIN)  == BST_CHECKED) ? 1 : 0;
                 if (s->fit_window_to_image) s->windowed_mode = 1;
                 sel = (int)SendDlgItemMessageW(hDlg, IDC_CMB_BACKDROP, CB_GETCURSEL, 0, 0);
-                if (sel >= 0 && sel <= 2) s->backdrop_mode = sel;
+                if (sel >= 0 && sel <= 4) s->backdrop_mode = sel;
                 GetDlgItemTextW(hDlg, IDC_EDIT_BG_ALPHA, num, 31);
                 d = _wtoi(num);
                 if (d < 10) d = 10;
@@ -806,7 +808,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 68, 116, 12, IDC_CHK_MODE_BAR,    ATOM_BUTTON, L_(L"\u30E2\u30FC\u30C9\u30D0\u30FC\u5E38\u6642\u8868\u793A", L"Always Show Mode Bar")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 68, 118, 12, IDC_CHK_TOP_BAR,     ATOM_BUTTON, L_(L"\u30D5\u30A1\u30A4\u30EB\u540D\u30D0\u30FC\u5E38\u6642\u8868\u793A", L"Always Show Title Bar")); item_count++;
     db_add_item(&b, SS_LEFT, 16, y + 84, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u80CC\u666F (T):", L"BG (T):")); item_count++;
-    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 52, y + 82, 104, 72, IDC_CMB_BACKDROP, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 52, y + 82, 104, 88, IDC_CMB_BACKDROP, ATOM_COMBO, L""); item_count++;
     db_add_item(&b, SS_LEFT, 162, y + 84, 52, 10, 0xFFFF, ATOM_STATIC, L_(L"\u4E0D\u900F\u660E\u5EA6(%):", L"Opacity(%):")); item_count++;
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 216, y + 82, 34, 13, IDC_EDIT_BG_ALPHA, ATOM_EDIT, L""); item_count++;
 

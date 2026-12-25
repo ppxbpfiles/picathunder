@@ -234,9 +234,11 @@ enum {
 #define BACKDROP_COLORKEY RGB(1, 0, 1)
 
 enum {
-    BACKDROP_OPAQUE  = 0, /* Solid dark opaque */
-    BACKDROP_CAPTURE = 1, /* Pseudo-translucent desktop capture */
-    BACKDROP_ALPHA   = 2  /* Real translucent fullscreen (Picasa-style) */
+    BACKDROP_OPAQUE       = 0, /* Solid dark opaque */
+    BACKDROP_CAPTURE      = 1, /* Pseudo-translucent desktop capture */
+    BACKDROP_ALPHA        = 2, /* Real translucent fullscreen (Picasa-style) */
+    BACKDROP_CHECKER      = 3, /* Tiled checkerboard pattern (pastel blue) */
+    BACKDROP_CHECKER_PINK = 4  /* Tiled checkerboard pattern (pastel pink) */
 };
 
 typedef struct AppState {
@@ -259,7 +261,7 @@ typedef struct AppState {
     int         thunder_enabled;  /* 0=instant, 1=PIC lightning */
     int         num_colors;       /* 16, 32, 64 */
     int         speed_level;      /* 1..5 */
-    int         backdrop_mode;    /* 0=opaque black, 1=capture dim, 2=real translucent (Picasa-style) */
+    int         backdrop_mode;    /* 0=opaque black, 1=capture dim, 2=real translucent (Picasa-style), 3=checker blue, 4=checker pink */
     int         backdrop_alpha;   /* 26..245 (default 192 = ~75% dim) */
     int         windowed_mode;    /* 0=borderless overlay, 1=normal window */
     int         fit_window_to_image; /* 1=Susie/ViX-style auto-size window to image (capped below screen) */
@@ -513,6 +515,8 @@ typedef struct AppState {
     HBITMAP     hbm_backdrop;
     int         backdrop_w;
     int         backdrop_h;
+    HBRUSH      hbr_checker;
+    HBRUSH      hbr_checker_pink;
     RECT        mon_rect;
 
     /* GDI double buffer */
@@ -733,7 +737,7 @@ static void load_settings(void)
     g_app.speed_level     = (int)GetPrivateProfileIntW(L"picathunder", L"ThunderSpeed", 3, ini);
     if (g_app.speed_level < 1 || g_app.speed_level > 5) g_app.speed_level = 3;
     g_app.backdrop_mode   = (int)GetPrivateProfileIntW(L"picathunder", L"BackdropMode", BACKDROP_ALPHA, ini);
-    if (g_app.backdrop_mode < 0 || g_app.backdrop_mode > BACKDROP_ALPHA) g_app.backdrop_mode = BACKDROP_ALPHA;
+    if (g_app.backdrop_mode < 0 || g_app.backdrop_mode > BACKDROP_CHECKER_PINK) g_app.backdrop_mode = BACKDROP_ALPHA;
     g_app.backdrop_alpha  = (int)GetPrivateProfileIntW(L"picathunder", L"BackdropAlpha", 192, ini);
     if (g_app.backdrop_alpha < 26) g_app.backdrop_alpha = 26;
     if (g_app.backdrop_alpha > 245) g_app.backdrop_alpha = 245;
@@ -3183,11 +3187,63 @@ static void apply_backdrop_window_state(HWND hwnd)
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
+static HBRUSH create_gingham_brush(HDC hdc, COLORREF c_base, COLORREF c_mid, COLORREF c_cross)
+{
+    HBRUSH hbr = NULL;
+    if (hdc) {
+        const int cell = 20;
+        const int sz = cell * 2;
+        HDC hTileDC = CreateCompatibleDC(hdc);
+        if (hTileDC) {
+            HBITMAP hbm = CreateCompatibleBitmap(hdc, sz, sz);
+            if (hbm) {
+                HGDIOBJ old = SelectObject(hTileDC, hbm);
+                HBRUSH br_base  = CreateSolidBrush(c_base);
+                HBRUSH br_mid   = CreateSolidBrush(c_mid);
+                HBRUSH br_cross = CreateSolidBrush(c_cross);
+                RECT r;
+                SetRect(&r, 0, 0, cell, cell);         FillRect(hTileDC, &r, br_base);
+                SetRect(&r, cell, 0, sz, cell);        FillRect(hTileDC, &r, br_mid);
+                SetRect(&r, 0, cell, cell, sz);        FillRect(hTileDC, &r, br_mid);
+                SetRect(&r, cell, cell, sz, sz);       FillRect(hTileDC, &r, br_cross);
+                DeleteObject(br_base);
+                DeleteObject(br_mid);
+                DeleteObject(br_cross);
+                SelectObject(hTileDC, old);
+                hbr = CreatePatternBrush(hbm);
+                DeleteObject(hbm);
+            }
+            DeleteDC(hTileDC);
+        }
+    }
+    return hbr;
+}
+
+static HBRUSH ensure_checker_brush(HDC hdc, int mode)
+{
+    if (mode == BACKDROP_CHECKER_PINK) {
+        if (!g_app.hbr_checker_pink) {
+            g_app.hbr_checker_pink = create_gingham_brush(
+                hdc, RGB(254, 249, 250), RGB(252, 212, 224), RGB(244, 178, 200));
+        }
+        return g_app.hbr_checker_pink;
+    }
+    if (!g_app.hbr_checker) {
+        g_app.hbr_checker = create_gingham_brush(
+            hdc, RGB(252, 250, 242), RGB(206, 234, 252), RGB(168, 214, 246));
+    }
+    return g_app.hbr_checker;
+}
+
 static void cycle_backdrop_mode(HWND hwnd)
 {
     if (g_app.backdrop_mode == BACKDROP_ALPHA)
         g_app.backdrop_mode = BACKDROP_CAPTURE;
     else if (g_app.backdrop_mode == BACKDROP_CAPTURE)
+        g_app.backdrop_mode = BACKDROP_CHECKER;
+    else if (g_app.backdrop_mode == BACKDROP_CHECKER)
+        g_app.backdrop_mode = BACKDROP_CHECKER_PINK;
+    else if (g_app.backdrop_mode == BACKDROP_CHECKER_PINK)
         g_app.backdrop_mode = BACKDROP_OPAQUE;
     else
         g_app.backdrop_mode = BACKDROP_ALPHA;
@@ -3195,11 +3251,15 @@ static void cycle_backdrop_mode(HWND hwnd)
     save_settings();
     apply_backdrop_window_state(hwnd);
     if (g_app.backdrop_mode == BACKDROP_ALPHA)
-        show_toast(L"\u80CC\u666F: \u534A\u900F\u660E (Picasa\u98A8)");
+        show_toast(L_(L"\u80CC\u666F: \u534A\u900F\u660E (Picasa\u98A8)", L"Backdrop: Translucent (Picasa)"));
     else if (g_app.backdrop_mode == BACKDROP_CAPTURE)
-        show_toast(L"\u80CC\u666F: \u900F\u904E\u98A8 (\u30AD\u30E3\u30D7\u30C1\u30E3)");
+        show_toast(L_(L"\u80CC\u666F: \u900F\u904E\u98A8 (\u30AD\u30E3\u30D7\u30C1\u30E3)", L"Backdrop: Capture Dim"));
+    else if (g_app.backdrop_mode == BACKDROP_CHECKER)
+        show_toast(L_(L"\u80CC\u666F: \u30C1\u30A7\u30C3\u30AF\u67C4 (\u30D6\u30EB\u30FC)", L"Backdrop: Checkerboard (Blue)"));
+    else if (g_app.backdrop_mode == BACKDROP_CHECKER_PINK)
+        show_toast(L_(L"\u80CC\u666F: \u30C1\u30A7\u30C3\u30AF\u67C4 (\u30D4\u30F3\u30AF)", L"Backdrop: Checkerboard (Pink)"));
     else
-        show_toast(L"\u80CC\u666F: \u4E0D\u900F\u660E (\u9ED2)");
+        show_toast(L_(L"\u80CC\u666F: \u4E0D\u900F\u660E (\u9ED2)", L"Backdrop: Opaque (Black)"));
     wake_hud();
     InvalidateRect(hwnd, NULL, FALSE);
 }
@@ -4402,9 +4462,11 @@ static void draw_hud(HDC hdc, int cw, int ch)
     labels[HUD_FX]       = (g_app.thunder_enabled || g_app.pseudo4_enabled || g_app.focus_peaking)
                            ? L_(L"\u52B9\u679C\u25CF", L"FX\u25CF") : L_(L"\u52B9\u679C\u25BE", L"FX\u25BE");
     labels[HUD_SORT]     = sort_label_w();
-    labels[HUD_BACKDROP] = (g_app.backdrop_mode == BACKDROP_ALPHA)   ? L_(L"\u534A\u900F\u660E", L"Alpha")
-                         : (g_app.backdrop_mode == BACKDROP_CAPTURE) ? L_(L"\u900F\u904E\u98A8", L"Dim")
-                                                                     : L_(L"\u9ED2", L"Black");
+    labels[HUD_BACKDROP] = (g_app.backdrop_mode == BACKDROP_ALPHA)        ? L_(L"\u534A\u900F\u660E", L"Alpha")
+                         : (g_app.backdrop_mode == BACKDROP_CAPTURE)      ? L_(L"\u900F\u904E\u98A8", L"Dim")
+                         : (g_app.backdrop_mode == BACKDROP_CHECKER)      ? L_(L"\u6C34\u8272", L"Blue")
+                         : (g_app.backdrop_mode == BACKDROP_CHECKER_PINK) ? L_(L"\u30D4\u30F3\u30AF", L"Pink")
+                                                                          : L_(L"\u9ED2", L"Black");
     labels[HUD_CLOSE]    = L"\u2715";
 
     for (i = 0; i < HUD_COUNT; i++)
@@ -8282,11 +8344,22 @@ static void paint_scene(HWND hwnd)
     hMem = CreateCompatibleDC(hdc);
     HGDIOBJ old_bb = SelectObject(hMem, g_app.hbm_backbuf);
 
-    /* 1. Draw background (real translucent colorkey, desktop capture dim, or solid dark) */
+    /* 1. Draw background (real translucent colorkey, checkerboard tile, desktop capture dim, or solid dark) */
     if (g_app.alpha_layer_active && !g_app.windowed_mode) {
         HBRUSH br = CreateSolidBrush(BACKDROP_COLORKEY);
         FillRect(hMem, &rc, br);
         DeleteObject(br);
+    } else if (g_app.backdrop_mode == BACKDROP_CHECKER || g_app.backdrop_mode == BACKDROP_CHECKER_PINK) {
+        HBRUSH br = ensure_checker_brush(hdc, g_app.backdrop_mode);
+        if (br) {
+            SetBrushOrgEx(hMem, 0, 0, NULL);
+            FillRect(hMem, &rc, br);
+        } else {
+            HBRUSH fallback = CreateSolidBrush(
+                g_app.backdrop_mode == BACKDROP_CHECKER_PINK ? RGB(252, 224, 232) : RGB(216, 218, 224));
+            FillRect(hMem, &rc, fallback);
+            DeleteObject(fallback);
+        }
     } else if (g_app.backdrop_mode == BACKDROP_CAPTURE && !g_app.windowed_mode && g_app.hbm_backdrop) {
         HDC hBg = CreateCompatibleDC(hdc);
         HGDIOBJ old_bg = SelectObject(hBg, g_app.hbm_backdrop);
@@ -8520,7 +8593,8 @@ static void paint_scene(HWND hwnd)
             g_app.edit_tool == EDIT_TOOL_NONE &&
             !(g_app.toast_text[0] && now_ms() < g_app.toast_until_ms) &&
             !g_app.short_fit_active &&
-            !(g_app.backdrop_mode == BACKDROP_CAPTURE && !g_app.windowed_mode && g_app.hbm_backdrop)) {
+            !(g_app.backdrop_mode == BACKDROP_CAPTURE && !g_app.windowed_mode && g_app.hbm_backdrop) &&
+            g_app.backdrop_mode != BACKDROP_CHECKER && g_app.backdrop_mode != BACKDROP_CHECKER_PINK) {
             if (d2d_renderer_draw(hwnd, cw, ch, pixels, iw, ih, g_app.loaded.stride,
                                   g_app.img_ver, dx, dy, dw, dh, RGB(12, 12, 16))) {
                 SelectObject(hMem, old_bb);
@@ -9587,9 +9661,11 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
         AppendMenuW(hDisp, MF_STRING | (g_app.fitwin_topmost ? MF_CHECKED : 0),    IDM_FITWIN_TOPMOST, L_(L"-fitwin \u8D77\u52D5\u6642\u306F\u6700\u524D\u9762\u56FA\u5B9A", L"Always on Top in -fitwin"));
         AppendMenuW(hDisp, MF_SEPARATOR, 0, NULL);
         AppendMenuW(hDisp, MF_STRING | (g_app.backdrop_mode != BACKDROP_OPAQUE ? MF_CHECKED : 0), IDM_BACKDROP,
-            (g_app.backdrop_mode == BACKDROP_ALPHA)   ? L_(L"\u80CC\u666F: \u534A\u900F\u660E (Picasa\u98A8) (T)", L"Backdrop: Translucent (T)") :
-            (g_app.backdrop_mode == BACKDROP_CAPTURE) ? L_(L"\u80CC\u666F: \u900F\u904E\u98A8 (T)", L"Backdrop: Capture Dim (T)") :
-                                                        L_(L"\u80CC\u666F: \u4E0D\u900F\u660E (\u9ED2) (T)", L"Backdrop: Opaque Black (T)"));
+            (g_app.backdrop_mode == BACKDROP_ALPHA)        ? L_(L"\u80CC\u666F: \u534A\u900F\u660E (Picasa\u98A8) (T)", L"Backdrop: Translucent (T)") :
+            (g_app.backdrop_mode == BACKDROP_CAPTURE)      ? L_(L"\u80CC\u666F: \u900F\u904E\u98A8 (T)", L"Backdrop: Capture Dim (T)") :
+            (g_app.backdrop_mode == BACKDROP_CHECKER)      ? L_(L"\u80CC\u666F: \u30C1\u30A7\u30C3\u30AF\u67C4 (\u30D6\u30EB\u30FC) (T)", L"Backdrop: Checkerboard Blue (T)") :
+            (g_app.backdrop_mode == BACKDROP_CHECKER_PINK) ? L_(L"\u80CC\u666F: \u30C1\u30A7\u30C3\u30AF\u67C4 (\u30D4\u30F3\u30AF) (T)", L"Backdrop: Checkerboard Pink (T)") :
+                                                             L_(L"\u80CC\u666F: \u4E0D\u900F\u660E (\u9ED2) (T)", L"Backdrop: Opaque Black (T)"));
         AppendMenuW(hDisp, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),       IDM_WINDOWED,    L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
         AppendMenuW(hDisp, MF_STRING | (g_app.fit_window_to_image ? MF_CHECKED : 0), IDM_FIT_WIN_IMG, L_(L"\u753B\u50CF\u306B\u7A93\u30B5\u30A4\u30BA\u3092\u5408\u308F\u305B\u308B", L"Fit Window to Image"));
 
@@ -13430,6 +13506,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     }
 
     if (g_app.hbm_backdrop) DeleteObject(g_app.hbm_backdrop);
+    if (g_app.hbr_checker) DeleteObject(g_app.hbr_checker);
+    if (g_app.hbr_checker_pink) DeleteObject(g_app.hbr_checker_pink);
     if (g_app.hbm_backbuf) DeleteObject(g_app.hbm_backbuf);
     if (g_app.hfont_ui) DeleteObject(g_app.hfont_ui);
     if (g_app.hfont_small) DeleteObject(g_app.hfont_small);
