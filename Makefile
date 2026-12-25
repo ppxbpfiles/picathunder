@@ -12,7 +12,7 @@ SRCS := src/main.c src/lang.c src/img_loader.c src/img_cache.c src/pic_thunder.c
 SQLITE_OBJ := build/sqlite3.o
 RES_OBJ := build/picathunder_res.o
 TARGET := build/picathunder.exe
-VERSION ?= v0.1.4
+VERSION ?= v0.1.5
 
 .PHONY: all clean deps dist
 

@@ -462,6 +462,8 @@ typedef struct AppState {
     double      pan_x;            /* offset from center in screen px */
     double      pan_y;
     int         short_fit_active; /* 1=Shift-hold fit-to-short-side preview */
+    int         short_fit_pending;/* 1=Shift pressed, waiting hold threshold before activating short_fit */
+    double      short_fit_down_ms;
     int         short_fit_mx;
     int         short_fit_my;
     int         short_fit_kb_lock; /* 1=ignore tiny WM_MOUSEMOVE jitter during Shift+arrow */
@@ -9974,6 +9976,34 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     need_paint = 1;
                 }
             }
+            if (g_app.short_fit_pending && !g_app.short_fit_active) {
+                if (!(GetKeyState(VK_SHIFT) & 0x8000) || g_app.gal_active || g_app.filer_active ||
+                    g_app.tour_active || g_app.edit_cmp_active || g_app.multi_count > 0) {
+                    g_app.short_fit_pending = 0;
+                } else if ((now - g_app.short_fit_down_ms) >= 220.0 && g_app.has_image && g_app.edit_tool == EDIT_TOOL_NONE) {
+                    RECT rc_s;
+                    POINT pt;
+                    int cw_s, ch_s;
+                    GetClientRect(hwnd, &rc_s);
+                    cw_s = rc_s.right - rc_s.left;
+                    ch_s = rc_s.bottom - rc_s.top;
+                    GetCursorPos(&pt);
+                    ScreenToClient(hwnd, &pt);
+                    if (pt.x < 0 || pt.x > cw_s || pt.y < 0 || pt.y > ch_s) {
+                        g_app.short_fit_mx = cw_s / 2;
+                        g_app.short_fit_my = ch_s / 2;
+                    } else {
+                        g_app.short_fit_mx = pt.x;
+                        g_app.short_fit_my = pt.y;
+                    }
+                    g_app.short_fit_last_mx = pt.x;
+                    g_app.short_fit_last_my = pt.y;
+                    g_app.short_fit_kb_lock = 0;
+                    g_app.short_fit_pending = 0;
+                    g_app.short_fit_active = 1;
+                    need_paint = 1;
+                }
+            }
             if (g_app.loaded_is_preview && g_app.pending_full_path[0] &&
                 _wcsicmp(g_app.cur_path, g_app.pending_full_path) == 0) {
                 LoadedImage full_img;
@@ -12314,31 +12344,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         }
         if (wParam == VK_SHIFT) {
-            if (!g_app.short_fit_active && g_app.has_image && g_app.edit_tool == EDIT_TOOL_NONE) {
-                RECT rc_s;
-                POINT pt;
-                int cw_s, ch_s;
-                GetClientRect(hwnd, &rc_s);
-                cw_s = rc_s.right - rc_s.left;
-                ch_s = rc_s.bottom - rc_s.top;
-                GetCursorPos(&pt);
-                ScreenToClient(hwnd, &pt);
-                if (pt.x < 0 || pt.x > cw_s || pt.y < 0 || pt.y > ch_s) {
-                    g_app.short_fit_mx = cw_s / 2;
-                    g_app.short_fit_my = ch_s / 2;
-                } else {
-                    g_app.short_fit_mx = pt.x;
-                    g_app.short_fit_my = pt.y;
-                }
-                g_app.short_fit_last_mx = pt.x;
-                g_app.short_fit_last_my = pt.y;
-                g_app.short_fit_kb_lock = 0;
-                g_app.short_fit_active = 1;
-                InvalidateRect(hwnd, NULL, FALSE);
+            if (!(lParam & 0x40000000) && !g_app.short_fit_active && g_app.has_image && g_app.edit_tool == EDIT_TOOL_NONE) {
+                g_app.short_fit_pending = 1;
+                g_app.short_fit_down_ms = now_ms();
             }
             return 0;
         }
+        /* Any non-Shift key cancels pending Shift-hold short-fit so Shift+<key> shortcuts work cleanly */
+        g_app.short_fit_pending = 0;
         if ((wParam == VK_UP || wParam == VK_DOWN || wParam == VK_LEFT || wParam == VK_RIGHT) &&
+            g_app.short_fit_active &&
             (GetKeyState(VK_SHIFT) & 0x8000) && !(GetKeyState(VK_CONTROL) & 0x8000) &&
             g_app.has_image && g_app.edit_tool == EDIT_TOOL_NONE) {
             RECT rc_s;
@@ -12735,6 +12750,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 tour_loupe_end(1);
                 return 0;
             }
+            g_app.short_fit_pending = 0;
             if (g_app.short_fit_active) {
                 g_app.short_fit_active = 0;
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -12744,6 +12760,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         break;
 
     case WM_KILLFOCUS:
+        g_app.short_fit_pending = 0;
         if (g_app.short_fit_active) {
             g_app.short_fit_active = 0;
             InvalidateRect(hwnd, NULL, FALSE);
