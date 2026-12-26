@@ -1781,3 +1781,332 @@ int img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out)
         return 1;
     return 0;
 }
+
+/* -------------------------------------------------------------------------
+ * Animated GIF / multi-frame WebP decoding via WIC
+ * ------------------------------------------------------------------------- */
+
+void img_loader_free_anim(AnimImage *anim)
+{
+    int i;
+    if (!anim) return;
+    if (anim->frames) {
+        for (i = 0; i < anim->frame_count; i++)
+            free(anim->frames[i].bgr);
+        free(anim->frames);
+    }
+    memset(anim, 0, sizeof(*anim));
+}
+
+static int is_anim_candidate_ext(const wchar_t *name)
+{
+    const wchar_t *dot;
+    if (!name) return 0;
+    dot = wcsrchr(name, L'.');
+    if (!dot) return 0;
+    return (_wcsicmp(dot, L".gif") == 0 || _wcsicmp(dot, L".webp") == 0) ? 1 : 0;
+}
+
+static int wic_query_meta_uint(IWICMetadataQueryReader *qr, const wchar_t *key, unsigned int *out_val)
+{
+    PROPVARIANT pv;
+    int ok = 0;
+    if (!qr || !key || !out_val) return 0;
+    PropVariantInit(&pv);
+    if (SUCCEEDED(qr->lpVtbl->GetMetadataByName(qr, key, &pv))) {
+        switch (pv.vt) {
+        case VT_UI1: *out_val = pv.bVal; ok = 1; break;
+        case VT_UI2: *out_val = pv.uiVal; ok = 1; break;
+        case VT_UI4: *out_val = pv.ulVal; ok = 1; break;
+        case VT_I2:  if (pv.iVal >= 0) { *out_val = (unsigned int)pv.iVal; ok = 1; } break;
+        case VT_I4:  if (pv.lVal >= 0) { *out_val = (unsigned int)pv.lVal; ok = 1; } break;
+        default: break;
+        }
+    }
+    PropVariantClear(&pv);
+    return ok;
+}
+
+static int wic_decode_anim_from_decoder(IWICImagingFactory *factory, IWICBitmapDecoder *decoder,
+                                        int max_dim, AnimImage *out)
+{
+    UINT fc = 0, fi;
+    UINT cw = 0, ch = 0;
+    int ow, oh, stride;
+    uint8_t *canvas = NULL;
+    uint8_t *prev_canvas = NULL;
+    IWICMetadataQueryReader *cqr = NULL;
+    int ok = 0;
+
+    if (!factory || !decoder || !out) return 0;
+    memset(out, 0, sizeof(*out));
+
+    if (FAILED(decoder->lpVtbl->GetFrameCount(decoder, &fc)) || fc < 2)
+        return 0;
+    if (fc > 600) fc = 600;
+
+    if (SUCCEEDED(decoder->lpVtbl->GetMetadataQueryReader(decoder, &cqr)) && cqr) {
+        unsigned int lw = 0, lh = 0;
+        if (wic_query_meta_uint(cqr, L"/logscrdesc/Width", &lw) &&
+            wic_query_meta_uint(cqr, L"/logscrdesc/Height", &lh) &&
+            lw > 0 && lh > 0 && lw <= 8192 && lh <= 8192) {
+            cw = lw;
+            ch = lh;
+        }
+        cqr->lpVtbl->Release(cqr);
+        cqr = NULL;
+    }
+
+    if (cw == 0 || ch == 0) {
+        IWICBitmapFrameDecode *f0 = NULL;
+        if (SUCCEEDED(decoder->lpVtbl->GetFrame(decoder, 0, &f0)) && f0) {
+            f0->lpVtbl->GetSize(f0, &cw, &ch);
+            f0->lpVtbl->Release(f0);
+        }
+    }
+    if (cw == 0 || ch == 0 || cw > 8192 || ch > 8192)
+        return 0;
+
+    /* Cap output dimensions so multi-frame RAM stays bounded */
+    ow = (int)cw;
+    oh = (int)ch;
+    {
+        int cap_dim = (max_dim > 0 && max_dim < 1920) ? max_dim : 1920;
+        if (fc > 120 && cap_dim > 1280) cap_dim = 1280;
+        if (ow > cap_dim || oh > cap_dim) {
+            if (ow >= oh) {
+                oh = (int)((double)oh * (double)cap_dim / (double)ow + 0.5);
+                ow = cap_dim;
+            } else {
+                ow = (int)((double)ow * (double)cap_dim / (double)oh + 0.5);
+                oh = cap_dim;
+            }
+            if (ow < 1) ow = 1;
+            if (oh < 1) oh = 1;
+        }
+    }
+
+    stride = (ow * 3 + 3) & ~3;
+    canvas = (uint8_t *)malloc((size_t)cw * (size_t)ch * 4u);
+    prev_canvas = (uint8_t *)malloc((size_t)cw * (size_t)ch * 4u);
+    out->frames = (AnimFrame *)calloc(fc, sizeof(AnimFrame));
+    if (!canvas || !prev_canvas || !out->frames)
+        goto done;
+
+    /* Clear canvas to neutral dark background */
+    {
+        size_t i, n = (size_t)cw * (size_t)ch;
+        for (i = 0; i < n; i++) {
+            canvas[i * 4 + 0] = 22;
+            canvas[i * 4 + 1] = 18;
+            canvas[i * 4 + 2] = 18;
+            canvas[i * 4 + 3] = 255;
+        }
+    }
+
+    out->w = ow;
+    out->h = oh;
+    out->stride = stride;
+    out->frame_count = 0;
+
+    for (fi = 0; fi < fc; fi++) {
+        IWICBitmapFrameDecode *frame = NULL;
+        IWICFormatConverter *conv = NULL;
+        IWICMetadataQueryReader *fqr = NULL;
+        UINT fw = 0, fh = 0;
+        unsigned int fx = 0, fy = 0, delay_cs = 0, disposal = 0;
+        int delay_ms = 100;
+        uint8_t *fbuf = NULL;
+        uint8_t *dst_bgr = NULL;
+
+        if (FAILED(decoder->lpVtbl->GetFrame(decoder, fi, &frame)) || !frame)
+            break;
+        if (FAILED(frame->lpVtbl->GetSize(frame, &fw, &fh)) || fw == 0 || fh == 0) {
+            frame->lpVtbl->Release(frame);
+            break;
+        }
+
+        if (SUCCEEDED(frame->lpVtbl->GetMetadataQueryReader(frame, &fqr)) && fqr) {
+            wic_query_meta_uint(fqr, L"/imgdesc/Left", &fx);
+            wic_query_meta_uint(fqr, L"/imgdesc/Top", &fy);
+            if (wic_query_meta_uint(fqr, L"/grctlext/Delay", &delay_cs) && delay_cs > 0)
+                delay_ms = (int)(delay_cs * 10u);
+            wic_query_meta_uint(fqr, L"/grctlext/Disposal", &disposal);
+            fqr->lpVtbl->Release(fqr);
+            fqr = NULL;
+        }
+        if (delay_ms < 20) delay_ms = 20;
+
+        if (disposal == 3)
+            memcpy(prev_canvas, canvas, (size_t)cw * (size_t)ch * 4u);
+
+        if (SUCCEEDED(factory->lpVtbl->CreateFormatConverter(factory, &conv)) && conv) {
+            if (SUCCEEDED(conv->lpVtbl->Initialize(conv, (IWICBitmapSource *)frame,
+                    &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
+                    NULL, 0.0, WICBitmapPaletteTypeCustom))) {
+                fbuf = (uint8_t *)malloc((size_t)fw * (size_t)fh * 4u);
+                if (fbuf && SUCCEEDED(conv->lpVtbl->CopyPixels(conv, NULL, fw * 4u, fw * fh * 4u, fbuf))) {
+                    UINT y, x;
+                    for (y = 0; y < fh; y++) {
+                        UINT dy = fy + y;
+                        const uint8_t *sr;
+                        uint8_t *dr;
+                        if (dy >= ch) break;
+                        sr = fbuf + (size_t)y * (size_t)fw * 4u;
+                        dr = canvas + (size_t)dy * (size_t)cw * 4u;
+                        for (x = 0; x < fw; x++) {
+                            UINT dx = fx + x;
+                            uint8_t a;
+                            if (dx >= cw) break;
+                            a = sr[x * 4 + 3];
+                            if (a == 255) {
+                                dr[dx * 4 + 0] = sr[x * 4 + 0];
+                                dr[dx * 4 + 1] = sr[x * 4 + 1];
+                                dr[dx * 4 + 2] = sr[x * 4 + 2];
+                                dr[dx * 4 + 3] = 255;
+                            } else if (a > 0) {
+                                uint32_t ia = 255u - a;
+                                dr[dx * 4 + 0] = (uint8_t)((sr[x * 4 + 0] * a + dr[dx * 4 + 0] * ia) / 255u);
+                                dr[dx * 4 + 1] = (uint8_t)((sr[x * 4 + 1] * a + dr[dx * 4 + 1] * ia) / 255u);
+                                dr[dx * 4 + 2] = (uint8_t)((sr[x * 4 + 2] * a + dr[dx * 4 + 2] * ia) / 255u);
+                                dr[dx * 4 + 3] = 255;
+                            }
+                        }
+                    }
+                }
+                free(fbuf);
+            }
+            conv->lpVtbl->Release(conv);
+        }
+        frame->lpVtbl->Release(frame);
+
+        dst_bgr = (uint8_t *)malloc((size_t)stride * (size_t)oh);
+        if (!dst_bgr) break;
+
+        if (ow == (int)cw && oh == (int)ch) {
+            int y, x;
+            for (y = 0; y < oh; y++) {
+                const uint8_t *sr = canvas + (size_t)y * (size_t)cw * 4u;
+                uint8_t *dr = dst_bgr + (size_t)y * (size_t)stride;
+                for (x = 0; x < ow; x++) {
+                    dr[x * 3 + 0] = sr[x * 4 + 0];
+                    dr[x * 3 + 1] = sr[x * 4 + 1];
+                    dr[x * 3 + 2] = sr[x * 4 + 2];
+                }
+            }
+        } else {
+            int y, x;
+            for (y = 0; y < oh; y++) {
+                UINT sy = (UINT)((uint64_t)y * ch / (uint64_t)oh);
+                const uint8_t *sr = canvas + (size_t)sy * (size_t)cw * 4u;
+                uint8_t *dr = dst_bgr + (size_t)y * (size_t)stride;
+                for (x = 0; x < ow; x++) {
+                    UINT sx = (UINT)((uint64_t)x * cw / (uint64_t)ow);
+                    dr[x * 3 + 0] = sr[sx * 4 + 0];
+                    dr[x * 3 + 1] = sr[sx * 4 + 1];
+                    dr[x * 3 + 2] = sr[sx * 4 + 2];
+                }
+            }
+        }
+
+        out->frames[out->frame_count].bgr = dst_bgr;
+        out->frames[out->frame_count].delay_ms = delay_ms;
+        out->frame_count++;
+
+        if (disposal == 2) {
+            UINT y, x;
+            for (y = 0; y < fh; y++) {
+                UINT dy = fy + y;
+                uint8_t *dr;
+                if (dy >= ch) break;
+                dr = canvas + (size_t)dy * (size_t)cw * 4u;
+                for (x = 0; x < fw; x++) {
+                    UINT dx = fx + x;
+                    if (dx >= cw) break;
+                    dr[dx * 4 + 0] = 22;
+                    dr[dx * 4 + 1] = 18;
+                    dr[dx * 4 + 2] = 18;
+                    dr[dx * 4 + 3] = 255;
+                }
+            }
+        } else if (disposal == 3) {
+            memcpy(canvas, prev_canvas, (size_t)cw * (size_t)ch * 4u);
+        }
+    }
+
+    if (out->frame_count >= 2)
+        ok = 1;
+
+done:
+    free(canvas);
+    free(prev_canvas);
+    if (!ok)
+        img_loader_free_anim(out);
+    return ok;
+}
+
+int img_loader_load_anim(const wchar_t *path, int max_dim, AnimImage *out)
+{
+    IWICImagingFactory *factory = NULL;
+    IWICBitmapDecoder *decoder = NULL;
+    IWICStream *stream = NULL;
+    uint8_t *zbuf = NULL;
+    int ok = 0;
+
+    if (!path || !path[0] || !out) return 0;
+    memset(out, 0, sizeof(*out));
+
+    if (wcsncmp(path, L"zip://", 6) == 0) {
+        const wchar_t *p = path + 6;
+        const wchar_t *sl = wcschr(p, L'/');
+        unsigned int req_gen = sl ? (unsigned int)_wtoi(p) : 0u;
+        size_t idx = sl ? (size_t)_wtoi(sl + 1) : (size_t)_wtoi(p);
+        size_t sz = 0;
+        wchar_t hint[MAX_PATH] = L"";
+        int extracted = 0;
+        if (g_susie_cs_init) EnterCriticalSection(&g_susie_cs);
+        if (g_active_zip && (!sl || req_gen == g_active_zip_gen)) {
+            const ZipEntry *e = zip_reader_get(g_active_zip, idx);
+            if (e && e->path) {
+                wcsncpy(hint, e->path, MAX_PATH - 1);
+                hint[MAX_PATH - 1] = L'\0';
+            }
+            if (is_anim_candidate_ext(hint)) {
+                extracted = zip_reader_extract(g_active_zip, idx, 64ULL * 1024ULL * 1024ULL, &zbuf, &sz);
+            }
+        }
+        if (g_susie_cs_init) LeaveCriticalSection(&g_susie_cs);
+        if (!extracted || !zbuf || sz == 0) {
+            free(zbuf);
+            return 0;
+        }
+        if (SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                       &IID_IWICImagingFactory, (void **)&factory)) && factory) {
+            if (SUCCEEDED(factory->lpVtbl->CreateStream(factory, &stream)) && stream &&
+                SUCCEEDED(stream->lpVtbl->InitializeFromMemory(stream, (BYTE *)zbuf, (DWORD)sz)) &&
+                SUCCEEDED(factory->lpVtbl->CreateDecoderFromStream(
+                    factory, (IStream *)stream, NULL, WICDecodeMetadataCacheOnDemand, &decoder)) && decoder) {
+                ok = wic_decode_anim_from_decoder(factory, decoder, max_dim, out);
+                decoder->lpVtbl->Release(decoder);
+            }
+            if (stream) stream->lpVtbl->Release(stream);
+            factory->lpVtbl->Release(factory);
+        }
+        free(zbuf);
+        return ok;
+    }
+
+    if (!is_anim_candidate_ext(path))
+        return 0;
+
+    if (SUCCEEDED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+                                   &IID_IWICImagingFactory, (void **)&factory)) && factory) {
+        if (SUCCEEDED(factory->lpVtbl->CreateDecoderFromFilename(
+                factory, path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) && decoder) {
+            ok = wic_decode_anim_from_decoder(factory, decoder, max_dim, out);
+            decoder->lpVtbl->Release(decoder);
+        }
+        factory->lpVtbl->Release(factory);
+    }
+    return ok;
+}

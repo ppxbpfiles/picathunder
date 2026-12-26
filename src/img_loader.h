@@ -18,6 +18,19 @@ typedef struct LoadedImage {
     wchar_t   source_info[128];
 } LoadedImage;
 
+typedef struct AnimFrame {
+    uint8_t  *bgr;      /* malloc'd top-down BGR24, size = stride * h */
+    int       delay_ms; /* frame duration in ms (>= 20) */
+} AnimFrame;
+
+typedef struct AnimImage {
+    int        w;
+    int        h;
+    int        stride;
+    int        frame_count;
+    AnimFrame *frames;
+} AnimImage;
+
 /* Decoder priority order */
 enum {
     DECODER_ORDER_DEFAULT     = 0, /* Built-in JPEG -> WIC -> Susie */
@@ -59,6 +72,11 @@ int  img_loader_load_mem(const uint8_t *data, size_t size, int max_dim, const wc
 
 /* Loads an image file (or "zip://<index>" virtual path) into top-down BGR24. */
 int  img_loader_load(const wchar_t *path, int max_dim, LoadedImage *out);
+
+/* Loads animated GIF/WebP frames (from file path or zip:// virtual path).
+   Returns 1 if the image has >= 2 frames, 0 otherwise. */
+int  img_loader_load_anim(const wchar_t *path, int max_dim, AnimImage *out);
+void img_loader_free_anim(AnimImage *anim);
 
 void img_loader_free(LoadedImage *img);
 

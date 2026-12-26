@@ -246,6 +246,10 @@ typedef struct AppState {
     HWND        hwnd_dim;         /* Behind-window dim layer for real translucent fullscreen */
     int         alpha_layer_active;
     LoadedImage loaded;
+    AnimImage   anim;
+    int         anim_frame;
+    double      anim_next_ms;
+    int         anim_paused;
     PicThunder  thunder;
     int         has_image;
     int         thunder_active;   /* 1 if currently animating / using thunder buffer */
@@ -2167,6 +2171,10 @@ loaded_image_ok:
     }
 
     pic_thunder_free(&g_app.thunder);
+    img_loader_free_anim(&g_app.anim);
+    g_app.anim_frame = 0;
+    g_app.anim_next_ms = 0.0;
+    g_app.anim_paused = 0;
     img_loader_free(&g_app.loaded);
     img_loader_free(&g_app.undo_img);
     edit_cmp_clear();
@@ -2186,6 +2194,31 @@ loaded_image_ok:
         g_app.pending_full_path[MAX_PATH * 2 - 1] = L'\0';
     } else {
         g_app.pending_full_path[0] = L'\0';
+    }
+
+    /* Native animated GIF / multi-frame WebP playback via WIC */
+    if (!g_app.spread_showing_two && img_loader_load_anim(load_path, MAX_IMAGE_DIM, &g_app.anim) &&
+        g_app.anim.frame_count >= 2 && g_app.anim.w > 0 && g_app.anim.h > 0) {
+        size_t fbytes = (size_t)g_app.anim.stride * (size_t)g_app.anim.h;
+        uint8_t *copy = (uint8_t *)malloc(fbytes);
+        if (copy) {
+            memcpy(copy, g_app.anim.frames[0].bgr, fbytes);
+            img_loader_free(&g_app.loaded);
+            g_app.loaded.w = g_app.anim.w;
+            g_app.loaded.h = g_app.anim.h;
+            g_app.loaded.stride = g_app.anim.stride;
+            g_app.loaded.bgr = copy;
+            _snwprintf(g_app.loaded.source_info, 127, L"WIC Anim (%df)", g_app.anim.frame_count);
+            g_app.loaded.source_info[127] = L'\0';
+            g_app.loaded_is_preview = 0;
+            g_app.pending_full_path[0] = L'\0';
+            g_app.anim_frame = 0;
+            g_app.anim_paused = 0;
+            g_app.anim_next_ms = now_ms() + (double)g_app.anim.frames[0].delay_ms;
+            g_app.img_ver++;
+        } else {
+            img_loader_free_anim(&g_app.anim);
+        }
     }
 
     {
@@ -10211,6 +10244,23 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     need_paint = 1;
                 }
             }
+            if (g_app.anim.frame_count >= 2 && !g_app.anim_paused && g_app.has_image &&
+                g_app.loaded.bgr && !g_app.thunder_active && !g_app.flip_active &&
+                !g_app.gal_active && !g_app.filer_active && !g_app.tour_active &&
+                !g_app.edit_cmp_active && g_app.edit_tool == EDIT_TOOL_NONE &&
+                now >= g_app.anim_next_ms) {
+                g_app.anim_frame = (g_app.anim_frame + 1) % g_app.anim.frame_count;
+                if (g_app.loaded.w == g_app.anim.w && g_app.loaded.h == g_app.anim.h &&
+                    g_app.loaded.stride == g_app.anim.stride && g_app.anim.frames[g_app.anim_frame].bgr) {
+                    memcpy(g_app.loaded.bgr, g_app.anim.frames[g_app.anim_frame].bgr,
+                           (size_t)g_app.loaded.stride * (size_t)g_app.loaded.h);
+                    g_app.img_ver++;
+                    if (g_app.pseudo4_enabled || g_app.focus_peaking)
+                        rebuild_fx_buffer();
+                    need_paint = 1;
+                }
+                g_app.anim_next_ms = now + (double)g_app.anim.frames[g_app.anim_frame].delay_ms;
+            }
             if (g_app.short_fit_pending && !g_app.short_fit_active) {
                 if (!(GetKeyState(VK_SHIFT) & 0x8000) || g_app.gal_active || g_app.filer_active ||
                     g_app.tour_active || g_app.edit_cmp_active || g_app.multi_count > 0) {
@@ -13832,6 +13882,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     img_loader_free(&g_app.undo_img);
     free(g_app.fx_bgr);
     pic_thunder_free(&g_app.thunder);
+    img_loader_free_anim(&g_app.anim);
     img_loader_free(&g_app.loaded);
     img_loader_free(&g_app.undo_img);
     edit_cmp_clear();
