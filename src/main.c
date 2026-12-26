@@ -4721,7 +4721,8 @@ static void draw_info_overlay(HDC hdc, int cw, int ch)
 
 static void draw_top_right_controls(HDC hdc, int cw)
 {
-    int btn_w = 34, btn_h = 22;
+    int close_w = 34, btn_h = 22;
+    int mode_w = g_app.windowed_mode ? 54 : 44;
     int y0 = 3;
     int count, i;
 
@@ -4732,16 +4733,15 @@ static void draw_top_right_controls(HDC hdc, int cw)
     }
 
     if (g_app.windowed_mode) {
-        /* Subtle top-right button to return to borderless fullscreen (F) */
-        int x_mode = cw - btn_w - 6;
-        SetRect(&g_app.win_btn_rects[0], x_mode, y0, x_mode + btn_w, y0 + btn_h);
+        int x_mode = cw - mode_w - 6;
+        SetRect(&g_app.win_btn_rects[0], x_mode, y0, x_mode + mode_w, y0 + btn_h);
         SetRectEmpty(&g_app.win_btn_rects[1]);
         count = 1;
     } else {
-        int x_close = cw - btn_w - 6;
-        int x_mode  = x_close - btn_w - 3;
-        SetRect(&g_app.win_btn_rects[0], x_mode,  y0, x_mode  + btn_w, y0 + btn_h);
-        SetRect(&g_app.win_btn_rects[1], x_close, y0, x_close + btn_w, y0 + btn_h);
+        int x_close = cw - close_w - 6;
+        int x_mode  = x_close - mode_w - 3;
+        SetRect(&g_app.win_btn_rects[0], x_mode,  y0, x_mode  + mode_w,  y0 + btn_h);
+        SetRect(&g_app.win_btn_rects[1], x_close, y0, x_close + close_w, y0 + btn_h);
         count = 2;
     }
 
@@ -4753,12 +4753,12 @@ static void draw_top_right_controls(HDC hdc, int cw)
         int hov = (g_app.win_btn_hover == i);
         COLORREF bg = (i == 1 && hov) ? RGB(200, 48, 56)
                     : (hov ? RGB(68, 82, 108) : RGB(18, 22, 30));
-        BYTE alpha = hov ? 225 : (g_app.windowed_mode ? 120 : 145);
-        COLORREF fg = hov ? RGB(255, 255, 255) : RGB(205, 212, 224);
+        BYTE alpha = hov ? 232 : (g_app.windowed_mode ? 165 : 175);
+        COLORREF fg = hov ? RGB(255, 255, 255) : RGB(220, 226, 236);
         fill_alpha_rect(hdc, &r, bg, alpha);
 
         {
-            HPEN pen = CreatePen(PS_SOLID, 1, hov ? RGB(145, 160, 188) : RGB(62, 68, 84));
+            HPEN pen = CreatePen(PS_SOLID, 1, hov ? RGB(145, 160, 188) : RGB(68, 76, 94));
             HGDIOBJ old_p = SelectObject(hdc, pen);
             HGDIOBJ old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
             Rectangle(hdc, r.left, r.top, r.right, r.bottom);
@@ -4768,28 +4768,11 @@ static void draw_top_right_controls(HDC hdc, int cw)
         }
 
         if (i == 0) {
-            /* Draw crisp vector icon: fullscreen corners (in windowed) or restore/window box (in fullscreen) */
-            int cx = (r.left + r.right) / 2;
-            int cy = (r.top + r.bottom) / 2;
-            HPEN pen = CreatePen(PS_SOLID, 1, fg);
-            HGDIOBJ old_p = SelectObject(hdc, pen);
-            HGDIOBJ old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            if (g_app.windowed_mode) {
-                /* 4-corner fullscreen brackets */
-                int x1 = cx - 6, y1 = cy - 4, x2 = cx + 6, y2 = cy + 4;
-                MoveToEx(hdc, x1, y1 + 3, NULL); LineTo(hdc, x1, y1); LineTo(hdc, x1 + 4, y1);
-                MoveToEx(hdc, x2 - 3, y1, NULL); LineTo(hdc, x2, y1); LineTo(hdc, x2, y1 + 4);
-                MoveToEx(hdc, x1, y2 - 3, NULL); LineTo(hdc, x1, y2); LineTo(hdc, x1 + 4, y2);
-                MoveToEx(hdc, x2 - 3, y2, NULL); LineTo(hdc, x2, y2); LineTo(hdc, x2, y2 - 4);
-            } else {
-                /* Window frame icon (top title bar + box) */
-                Rectangle(hdc, cx - 6, cy - 4, cx + 6, cy + 5);
-                MoveToEx(hdc, cx - 5, cy - 2, NULL);
-                LineTo(hdc, cx + 5, cy - 2);
-            }
-            SelectObject(hdc, old_p);
-            SelectObject(hdc, old_b);
-            DeleteObject(pen);
+            const wchar_t *lbl = g_app.windowed_mode
+                ? L_(L"\u5168\u753B\u9762", L"Full")
+                : L_(L"\u7A93", L"Win");
+            SetTextColor(hdc, fg);
+            DrawTextW(hdc, lbl, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         } else {
             /* Crisp X close icon */
             int cx = (r.left + r.right) / 2;
@@ -4800,6 +4783,41 @@ static void draw_top_right_controls(HDC hdc, int cw)
             MoveToEx(hdc, cx + 4, cy - 4, NULL); LineTo(hdc, cx - 5, cy + 5);
             SelectObject(hdc, old_p);
             DeleteObject(pen);
+        }
+    }
+
+    /* Hover tooltip pill below the hovered top-right button */
+    if (g_app.win_btn_hover >= 0 && g_app.win_btn_hover < count) {
+        const wchar_t *tip = NULL;
+        SIZE ts = { 0, 0 };
+        RECT tr;
+        int tw, th = 22, tx, ty = y0 + btn_h + 4;
+        if (g_app.win_btn_hover == 0) {
+            tip = g_app.windowed_mode
+                ? L_(L"\u5168\u753B\u9762\u8868\u793A\u306B\u5207\u66FF (F)", L"Switch to Fullscreen (F)")
+                : L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u8868\u793A\u306B\u5207\u66FF (F)", L"Switch to Windowed (F)");
+        } else if (g_app.win_btn_hover == 1) {
+            tip = L_(L"\u9589\u3058\u308B (Esc)", L"Close (Esc)");
+        }
+        if (tip) {
+            GetTextExtentPoint32W(hdc, tip, (int)wcslen(tip), &ts);
+            tw = ts.cx + 16;
+            tx = g_app.win_btn_rects[g_app.win_btn_hover].right - tw;
+            if (tx < 6) tx = 6;
+            if (tx + tw > cw - 6) tx = cw - 6 - tw;
+            SetRect(&tr, tx, ty, tx + tw, ty + th);
+            fill_alpha_rect(hdc, &tr, RGB(14, 18, 26), 235);
+            {
+                HPEN pen = CreatePen(PS_SOLID, 1, RGB(105, 130, 170));
+                HGDIOBJ old_p = SelectObject(hdc, pen);
+                HGDIOBJ old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                Rectangle(hdc, tr.left, tr.top, tr.right, tr.bottom);
+                SelectObject(hdc, old_p);
+                SelectObject(hdc, old_b);
+                DeleteObject(pen);
+            }
+            SetTextColor(hdc, RGB(238, 244, 255));
+            DrawTextW(hdc, tip, -1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         }
     }
 }
