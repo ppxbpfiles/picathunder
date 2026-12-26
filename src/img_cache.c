@@ -13,7 +13,7 @@
 #define THUMB_MAX_DIM     384
 #define PREFETCH_MAX_Q    8
 #define THUMB_MAX_Q       128
-#define PREFETCH_WORKERS  3
+#define PREFETCH_WORKERS  16
 
 typedef struct CacheEntry {
     wchar_t     *path;
@@ -42,7 +42,8 @@ static int              g_thumb_max_dim = THUMB_MAX_DIM;
 
 /* Prefetch worker pool */
 static HANDLE           g_workers[PREFETCH_WORKERS];
-static int              g_worker_count = PREFETCH_WORKERS;
+static int              g_worker_count = 3;
+static int              g_worker_override = 0;
 static HANDLE           g_sem_work = NULL;
 static volatile LONG    g_stop = 0;
 static wchar_t         *g_queue[PREFETCH_MAX_Q];
@@ -903,7 +904,7 @@ void img_cache_init(int max_dim, HWND notify_hwnd)
     g_notify_hwnd = notify_hwnd;
     g_stop = 0;
     if (!g_sem_work)
-        g_sem_work = CreateSemaphoreW(NULL, 0, 128, NULL);
+        g_sem_work = CreateSemaphoreW(NULL, 0, 256, NULL);
     if (!g_ev_urgent)
         g_ev_urgent = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!g_urgent_worker) {
@@ -911,12 +912,19 @@ void img_cache_init(int max_dim, HWND notify_hwnd)
         if (g_urgent_worker)
             SetThreadPriority(g_urgent_worker, THREAD_PRIORITY_NORMAL);
     }
-    {
+    if (g_worker_override >= 1 && g_worker_override <= PREFETCH_WORKERS) {
+        g_worker_count = g_worker_override;
+    } else {
         SYSTEM_INFO si;
         GetSystemInfo(&si);
         if (si.dwNumberOfProcessors <= 2) g_worker_count = 1;
         else if (si.dwNumberOfProcessors <= 4) g_worker_count = 2;
-        else g_worker_count = PREFETCH_WORKERS;
+        else {
+            int auto_n = (int)si.dwNumberOfProcessors - 2;
+            if (auto_n < 3) auto_n = 3;
+            if (auto_n > 12) auto_n = 12;
+            g_worker_count = auto_n;
+        }
     }
     for (i = 0; i < g_worker_count; i++) {
         g_inflight[i] = NULL;
@@ -926,6 +934,13 @@ void img_cache_init(int max_dim, HWND notify_hwnd)
                 SetThreadPriority(g_workers[i], THREAD_PRIORITY_BELOW_NORMAL);
         }
     }
+}
+
+void img_cache_set_worker_threads(int count)
+{
+    if (count < 0) count = 0;
+    if (count > PREFETCH_WORKERS) count = PREFETCH_WORKERS;
+    g_worker_override = count;
 }
 
 void img_cache_set_thumb_dim(int max_dim)

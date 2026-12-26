@@ -154,6 +154,7 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `RamCacheMB` | `192` | Main image RAM cache cap in MB (`32`–`2048`) |
 | `DiskCacheMB` | `256` | SQLite thumbnail cache DB cap in MB (`32`–`4096`) |
 | `ThumbMaxDim` | `384` | Max thumbnail dimension in pixels (`128`–`768`; clear disk cache in Settings to regenerate) |
+| `WorkerThreads` | `0` | Background decode/thumbnail worker threads (`0`: auto 1–12 by CPU cores, `1`–`16`: fixed count) |
 | `CurveFile` | *(empty)* | Tone curve file for Pseudo 4-Color (`G`). Supports **GIMP / GiCoCu text format (`.cur`)** and **Photoshop binary format (`.amp`, 768/1024/1280 bytes)** (configurable in Settings -> Effects; auto-detects `4color4.cur` if empty) |
 | `SelectFolder` | `_selected` | Destination folder for `K` / `F10` pick move (relative or absolute) |
 | `OnExitCommand` | *(empty)* | Command to execute on exit for filer integration. `%s` (or `%1`) is replaced with the full path of the last viewed file (or archive). Also configurable via CLI `--on-exit "<command>"` |

@@ -38,5 +38,6 @@ int  img_cache_clear_disk_cache(void);
 /* Configure runtime cache size limits in MB (RAM: 32..2048, Disk DB: 32..4096) */
 void img_cache_set_limits(int ram_mb, int disk_mb);
 void img_cache_set_thumb_dim(int max_dim);
+void img_cache_set_worker_threads(int count); /* 0=auto (1..12), 1..16=fixed */
 
 #endif /* PICTHUNDER_IMG_CACHE_H */

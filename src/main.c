@@ -307,6 +307,7 @@ typedef struct AppState {
     int         ram_cache_mb;     /* Full-image RAM cache budget in MB (32..2048, default 192) */
     int         disk_cache_mb;    /* SQLite thumbnail DB budget in MB (32..4096, default 256) */
     int         thumb_max_dim;    /* Thumbnail max dimension in px (128..768, default 384) */
+    int         worker_threads;   /* Background decode threads (0=auto, 1..16=fixed) */
     wchar_t     curve_file[MAX_PATH];
     wchar_t     select_folder[MAX_PATH]; /* Destination folder for Keep/Move (default "_selected") */
     wchar_t     susie_dir[MAX_PATH];     /* Optional extra Susie plugin / 7z.dll folder */
@@ -719,9 +720,11 @@ static void load_settings(void)
     g_app.ram_cache_mb = 192;
     g_app.disk_cache_mb = 256;
     g_app.thumb_max_dim = 384;
+    g_app.worker_threads = 0;
     img_cache_set_disk_cache(1);
     img_cache_set_limits(g_app.ram_cache_mb, g_app.disk_cache_mb);
     img_cache_set_thumb_dim(g_app.thumb_max_dim);
+    img_cache_set_worker_threads(g_app.worker_threads);
     g_app.curve_file[0]   = L'\0';
     wcscpy(g_app.select_folder, L"_selected");
     memset(g_app.ext_app, 0, sizeof(g_app.ext_app));
@@ -844,6 +847,13 @@ static void load_settings(void)
         if (tdim > 768) tdim = 768;
         g_app.thumb_max_dim = tdim;
         img_cache_set_thumb_dim(g_app.thumb_max_dim);
+    }
+    {
+        int wt = (int)GetPrivateProfileIntW(L"picathunder", L"WorkerThreads", 0, ini);
+        if (wt < 0) wt = 0;
+        if (wt > 16) wt = 16;
+        g_app.worker_threads = wt;
+        img_cache_set_worker_threads(g_app.worker_threads);
     }
     GetPrivateProfileStringW(L"picathunder", L"CurveFile", L"", g_app.curve_file, MAX_PATH, ini);
     GetPrivateProfileStringW(L"picathunder", L"SelectFolder", L"_selected", g_app.select_folder, MAX_PATH, ini);
@@ -1007,6 +1017,8 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"DiskCacheMB", num, ini);
     _snwprintf(num, 15, L"%d", g_app.thumb_max_dim > 0 ? g_app.thumb_max_dim : 384);
     WritePrivateProfileStringW(L"picathunder", L"ThumbMaxDim", num, ini);
+    _snwprintf(num, 15, L"%d", g_app.worker_threads);
+    WritePrivateProfileStringW(L"picathunder", L"WorkerThreads", num, ini);
     WritePrivateProfileStringW(L"picathunder", L"CurveFile", g_app.curve_file, ini);
     WritePrivateProfileStringW(L"picathunder", L"SelectFolder", g_app.select_folder, ini);
     WritePrivateProfileStringW(L"picathunder", L"SusiePluginDir", g_app.susie_dir, ini);
