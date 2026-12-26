@@ -128,6 +128,7 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `BackdropAlpha` | `192` | Translucent backdrop opacity (`26`–`245`, default `192` ≈ 75%) |
 | `WindowedMode` | `0` | `0`: Borderless fullscreen, `1`: Normal window |
 | `FitWindowToImage` | `0` | `1`: Fit window size to image (`-fitwin` / `--fitwin`) |
+| `StartMonitor` | `0` | Launch monitor (`0`: monitor with cursor, `-1`: primary, `1..N`: fixed monitor number). Can be overridden per launch with `--monitor <N\|cursor\|primary>`. Press `Shift+M` (or right-click menu) to move to the next monitor while running |
 | `FitWinTopmost` | `1` | `1`: Keep `-fitwin` window always-on-top, `0`: Normal |
 | `Filmstrip` | `1` | `1`: Show filmstrip, `0`: Hide |
 | `FilmstripSize` | `0` | Filmstrip thumbnail size (`0`: Small 42px, `1`: Medium 64px, `2`: Large 96px) |
@@ -152,6 +153,7 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `DiskThumbCache` | `1` | `1`: SQLite disk thumbnail cache (`thumbcache.db`) enabled, `0`: Off |
 | `RamCacheMB` | `192` | Main image RAM cache cap in MB (`32`–`2048`) |
 | `DiskCacheMB` | `256` | SQLite thumbnail cache DB cap in MB (`32`–`4096`) |
+| `ThumbMaxDim` | `384` | Max thumbnail dimension in pixels (`128`–`768`; clear disk cache in Settings to regenerate) |
 | `CurveFile` | *(empty)* | Tone curve file for Pseudo 4-Color (`G`). Supports **GIMP / GiCoCu text format (`.cur`)** and **Photoshop binary format (`.amp`, 768/1024/1280 bytes)** (configurable in Settings -> Effects; auto-detects `4color4.cur` if empty) |
 | `SelectFolder` | `_selected` | Destination folder for `K` / `F10` pick move (relative or absolute) |
 | `OnExitCommand` | *(empty)* | Command to execute on exit for filer integration. `%s` (or `%1`) is replaced with the full path of the last viewed file (or archive). Also configurable via CLI `--on-exit "<command>"` |
@@ -186,11 +188,11 @@ CLI `--on-exit` takes priority over `OnExitCommand` in `picathunder.ini` for tha
 - **Paper Plane xUI (PPx)** (jump PPc cursor to the last viewed file on exit):
   - In Settings (`On Exit Cmd`) or `picathunder.ini`:
     ```ini
-    OnExitCommand=ppcw.exe -r -k *jumppath "%s"
+    OnExitCommand=ppcw.exe -r -k *jumppath "%s" -entry
     ```
   - Via command line:
     ```text
-    picathunder.exe --on-exit "ppcw.exe -r -k *jumppath \"%s\"" "%FCD"
+    picathunder.exe --on-exit "ppcw.exe -r -k *jumppath \"%s\" -entry" "%FCD"
     ```
 - **Total Commander**:
   ```ini

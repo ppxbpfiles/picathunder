@@ -8,6 +8,7 @@
 
 typedef struct PicaSettings {
     int     lang_mode;      /* 0=auto, 1=ja, 2=en */
+    int     start_monitor;  /* 0=cursor monitor, -1=primary, 1..N=fixed monitor index */
     int     windowed_mode;
     int     fit_window_to_image;
     int     backdrop_mode;  /* 0=opaque black, 1=capture dim, 2=real translucent (Picasa-style), 3=checker blue, 4=checker pink */
@@ -54,5 +55,15 @@ int settings_dlg_show(HWND parent, PicaSettings *s);
    HKCU so it appears in Windows "Default apps" and "Open with" without admin rights.
    Returns 1 on success, 0 on failure. */
 int settings_register_default_app(int do_register);
+
+typedef struct MonitorEntry {
+    HMONITOR hmon;
+    RECT     rc_mon;
+    RECT     rc_work;
+    int      is_primary;
+} MonitorEntry;
+
+/* Enumerates active monitors sorted left-to-right, then top-to-bottom. Returns count. */
+int settings_enum_monitors(MonitorEntry *out, int max_count);
 
 #endif /* PICATHUNDER_SETTINGS_DLG_H */

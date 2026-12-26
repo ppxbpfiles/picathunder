@@ -174,6 +174,7 @@ ExternalApp1Name=外部ソフト1
 | `BackdropAlpha` | `192` | 半透明背景の不透明度（`26`〜`245`、既定 `192` = 約 75%） |
 | `WindowedMode` | `0` | `0`: 枠なし全画面、`1`: 通常ウィンドウ |
 | `FitWindowToImage` | `0` | `1`: 画像サイズに合わせてウィンドウの大きさを自動調整（画面より大きい画像は約 85% 以内に縮小して開く）。`-fitwin` / `--fitwin` でも起動可 |
+| `StartMonitor` | `0` | 起動モニター（`0`: カーソル位置のモニター、` -1`: プライマリ、`1`〜: 固定モニター番号）。コマンドライン `--monitor <番号\|cursor\|primary>` で一時上書き可。表示中は `Shift+M`（または右クリックメニュー）で次のモニターへ移動 |
 | `FitWinTopmost` | `1` | `1`: `-fitwin` 起動時にウィンドウを最前面に固定、`0`: 通常 |
 | `SeekbarInView` | `0` | `1`: 通常表示モードでもシークバーを表示、`0`: 読書・書庫閲覧時のみ表示 |
 | `ModeBarAlways` | `0` | `1`: 表示・読書モードでも上部モードバーを常時表示、`0`: 上端ホバー時のみ表示 |
@@ -198,6 +199,7 @@ ExternalApp1Name=外部ソフト1
 | `DiskThumbCache` | `1` | `1`: SQLite 自前サムネイルキャッシュ DB（`thumbcache.db`）有効、`0`: 無効 |
 | `RamCacheMB` | `192` | メイン画像 RAM キャッシュ上限（MB、`32`〜`2048`） |
 | `DiskCacheMB` | `256` | SQLite サムネイルキャッシュ DB 上限（MB、`32`〜`4096`） |
+| `ThumbMaxDim` | `384` | サムネイル生成時の長辺上限（px、`128`〜`768`。変更後は設定画面の「キャッシュ削除」で再生成） |
 | `CurveFile` | 空欄 | 疑似 4 色塗り（`G`）用トーンカーブファイル。**GIMP / GiCoCu 形式（`.cur`）** および **Photoshop 形式（`.amp`、768/1024/1280 バイト）** に対応（設定画面の「エフェクト → カーブ」から指定可。空欄時は同フォルダの `4color4.cur` を自動検出し、無ければ内蔵カーブを使用） |
 | `SelectFolder` | `_selected` | `K` / `F10` キーや `[選定(F10)]` ボタンでの移動先フォルダ名（相対パス指定時は元画像と同じフォルダ配下に作成、絶対パス指定も可） |
 | `SusiePluginDir` | 空欄 | 追加の Susie プラグイン（`*.sph`）および `7z.dll` 読み込みフォルダ（空欄時は実行フォルダ・`spi\`・`plugins\` のみ走査） |
@@ -232,11 +234,11 @@ PPx 向けに導入した `ifcover.sph` が同じフォルダ（または `spi\`
 - **Paper Plane xUI (PPx)** の場合（終了後に PPc のカーソルを最後の画像へ移動）:
   - 設定画面の「終了時コマンド」または `picathunder.ini` に以下を記述します（`ppcw.exe` が PATH にあるか同フォルダにある場合。別フォルダにある場合は実行ファイルのパスを指定してください）：
     ```ini
-    OnExitCommand=ppcw.exe -r -k *jumppath "%s"
+    OnExitCommand=ppcw.exe -r -k *jumppath "%s" -entry
     ```
   - コマンドラインから都度指定する場合（PPx 側の登録例）：
     ```text
-    picathunder.exe --on-exit "ppcw.exe -r -k *jumppath \"%s\"" "%FCD"
+    picathunder.exe --on-exit "ppcw.exe -r -k *jumppath \"%s\" -entry" "%FCD"
     ```
 - **Total Commander** の場合:
   ```ini

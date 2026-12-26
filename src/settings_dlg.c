@@ -19,6 +19,7 @@ enum {
     IDC_EDIT_BG_ALPHA  = 1107,
     IDC_CHK_FILMSTRIP  = 1103,
     IDC_CMB_STRIP_SZ   = 1126,
+    IDC_CMB_MONITOR    = 1129,
     IDC_CHK_HUD_PIN    = 1104,
     IDC_CHK_INFO       = 1105,
     IDC_CHK_COLOR_MGMT = 1106,
@@ -758,7 +759,60 @@ static void add_dlg_tooltip(HWND hTT, HWND hDlg, int ctrl_id, const wchar_t *tex
     }
 }
 
-static void init_settings_tooltips(HWND hDlg)
+typedef struct MonEnumCtx {
+    MonitorEntry *out;
+    int           max_count;
+    int           count;
+} MonEnumCtx;
+
+static BOOL CALLBACK enum_mon_cb(HMONITOR hMon, HDC hdc, LPRECT lprc, LPARAM data)
+{
+    MonEnumCtx *ctx = (MonEnumCtx *)data;
+    MONITORINFO mi;
+    (void)hdc;
+    (void)lprc;
+    if (!ctx || ctx->count >= ctx->max_count)
+        return FALSE;
+    memset(&mi, 0, sizeof(mi));
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(hMon, &mi)) {
+        MonitorEntry *e = &ctx->out[ctx->count++];
+        e->hmon = hMon;
+        e->rc_mon = mi.rcMonitor;
+        e->rc_work = mi.rcWork;
+        e->is_primary = (mi.dwFlags & MONITORINFOF_PRIMARY) ? 1 : 0;
+    }
+    return TRUE;
+}
+
+static int cmp_monitor_entry(const void *pa, const void *pb)
+{
+    const MonitorEntry *a = (const MonitorEntry *)pa;
+    const MonitorEntry *b = (const MonitorEntry *)pb;
+    if (a->rc_mon.left != b->rc_mon.left)
+        return (a->rc_mon.left < b->rc_mon.left) ? -1 : 1;
+    if (a->rc_mon.top != b->rc_mon.top)
+        return (a->rc_mon.top < b->rc_mon.top) ? -1 : 1;
+    return 0;
+}
+
+int settings_enum_monitors(MonitorEntry *out, int max_count)
+{
+    MonEnumCtx ctx;
+    if (!out || max_count <= 0)
+        return 0;
+    ctx.out = out;
+    ctx.max_count = max_count;
+    ctx.count = 0;
+    EnumDisplayMonitors(NULL, NULL, enum_mon_cb, (LPARAM)&ctx);
+    if (ctx.count > 1)
+        qsort(out, (size_t)ctx.count, sizeof(MonitorEntry), cmp_monitor_entry);
+    return ctx.count;
+}
+
+static HWND g_settings_tt = NULL;
+
+static HWND init_settings_tooltips(HWND hDlg)
 {
     INITCOMMONCONTROLSEX icc;
     HWND hTT;
@@ -770,7 +824,7 @@ static void init_settings_tooltips(HWND hDlg)
                           WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
                           CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
                           hDlg, NULL, GetModuleHandleW(NULL), NULL);
-    if (!hTT) return;
+    if (!hTT) return NULL;
     SetWindowPos(hTT, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SendMessageW(hTT, TTM_ACTIVATE, TRUE, 0);
     SendMessageW(hTT, TTM_SETMAXTIPWIDTH, 0, 340);
@@ -816,6 +870,9 @@ static void init_settings_tooltips(HWND hDlg)
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_BG_ALPHA,
         L_(L"\u534A\u900F\u660E(Picasa\u98A8)\u80CC\u666F\u306E\u6697\u3055\uFF0810\u301C95%\uFF09\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002\u6570\u5024\u304C\u5927\u304D\u3044\u307B\u3069\u6697\u304F\u306A\u308A\u307E\u3059\u3002",
            L"Opacity (10-95%) for Translucent (Picasa) backdrop. Higher values are darker."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CMB_MONITOR,
+        L_(L"\u8D77\u52D5\u6642\u306B\u8868\u793A\u3059\u308B\u30E2\u30CB\u30BF\u30FC\u3092\u9078\u3073\u307E\u3059\u3002\n\u30AB\u30FC\u30BD\u30EB\u4F4D\u7F6E / \u30D7\u30E9\u30A4\u30DE\u30EA / \u56FA\u5B9A\u30E2\u30CB\u30BF\u30FC\uFF08--monitor N \u3067\u8D77\u52D5\u6642\u6307\u5B9A\u3001Shift+M \u3067\u8868\u793A\u4E2D\u306B\u79FB\u52D5\uFF09\u3002",
+           L"Choose which monitor to launch on:\nMonitor with cursor / Primary / Fixed monitor (also --monitor N on CLI, Shift+M to move while running)."));
 
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_SPREAD,
         L_(L"\u753B\u50CF\u30922\u679A\u4E26\u3079\u3066\u898B\u958B\u304D\u8868\u793A\u3057\u307E\u3059\uFF08W\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
@@ -893,8 +950,8 @@ static void init_settings_tooltips(HWND hDlg)
         L_(L"\u53F3\u30AF\u30EA\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u73FE\u5728\u306E\u753B\u50CF\u3092\u6E21\u3057\u3066\u8D77\u52D5\u3059\u308B\u5916\u90E8\u30A2\u30D7\u30EA3\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
            L"Third external application launched from the context menu."));
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_ON_EXIT,
-        L_(L"\u30D5\u30A1\u30A4\u30E9\u30FC\u304B\u3089\u753B\u50CF\u3092\u958B\u3044\u3066\u3081\u304F\u3063\u305F\u3042\u3068\u3001PICathunder\u3092\u9589\u3058\u305F\u30BF\u30A4\u30DF\u30F3\u30B0\u3067\n\u30D5\u30A1\u30A4\u30E9\u30FC\u5074\u306E\u30AB\u30FC\u30BD\u30EB\u3092\u300C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u753B\u50CF\u300D\u3078\u81EA\u52D5\u79FB\u52D5\u3059\u308B\u7B49\u306E\u9023\u643A\u306B\u4F7F\u3044\u307E\u3059\u3002\n\u30B3\u30DE\u30F3\u30C9\u5185\u306E %s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\nPaper Plane xUI (PPx) \u306E\u4F8B: ppcw.exe -r -k *jumppath \"%s\"",
-           L"Runs automatically when PICathunder closes, e.g. to move your external filer's cursor to the last viewed image after browsing.\n%s is replaced with the full path of the last viewed file (or archive).\nPaper Plane xUI (PPx) example: ppcw.exe -r -k *jumppath \"%s\""));
+        L_(L"\u30D5\u30A1\u30A4\u30E9\u30FC\u304B\u3089\u753B\u50CF\u3092\u958B\u3044\u3066\u3081\u304F\u3063\u305F\u3042\u3068\u3001PICathunder\u3092\u9589\u3058\u305F\u30BF\u30A4\u30DF\u30F3\u30B0\u3067\n\u30D5\u30A1\u30A4\u30E9\u30FC\u5074\u306E\u30AB\u30FC\u30BD\u30EB\u3092\u300C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u753B\u50CF\u300D\u3078\u81EA\u52D5\u79FB\u52D5\u3059\u308B\u7B49\u306E\u9023\u643A\u306B\u4F7F\u3044\u307E\u3059\u3002\n\u30B3\u30DE\u30F3\u30C9\u5185\u306E %s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\nPaper Plane xUI (PPx) \u306E\u4F8B: ppcw.exe -r -k *jumppath \"%s\" -entry",
+           L"Runs automatically when PICathunder closes, e.g. to move your external filer's cursor to the last viewed image after browsing.\n%s is replaced with the full path of the last viewed file (or archive).\nPaper Plane xUI (PPx) example: ppcw.exe -r -k *jumppath \"%s\" -entry"));
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_D2D,
         L_(L"GPU\u3092\u4F7F\u3063\u305FDirect2D\u63CF\u753B\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\uFF08\u65E2\u5B9AOFF\u3002Windows\u5B9F\u6A5F\u5411\u3051\uFF09\u3002\n\u4E0D\u900F\u660E(\u9ED2)\u30FB\u900F\u904E\u98A8\u30FB\u30C1\u30A7\u30C3\u30AF\u67C4\u3067Direct2D\u304C\u52D5\u4F5C\u3057\u3001\u534A\u900F\u660E(Picasa\u98A8)\u306E\u3068\u304D\u306E\u307FGDI\u63CF\u753B\u306B\u306A\u308A\u307E\u3059\u3002",
            L"Use Direct2D GPU rendering instead of GDI (default OFF, for native Windows).\nActive for Opaque Black, Capture Dim, and Checkerboard; Translucent (Picasa) automatically uses GDI."));
@@ -904,6 +961,7 @@ static void init_settings_tooltips(HWND hDlg)
     add_dlg_tooltip(hTT, hDlg, IDC_BTN_UNREG_APP,
         L_(L"Windows\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u306E\u767B\u9332\uFF08HKCU\u30EC\u30B8\u30B9\u30C8\u30EA\uFF09\u3092\u524A\u9664\u3057\u307E\u3059\u3002",
            L"Remove PICathunder's HKCU 'Default apps' registry entries."));
+    return hTT;
 }
 
 static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -984,6 +1042,29 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         strip_sel = s->filmstrip_size;
         if (strip_sel < 0 || strip_sel > 2) strip_sel = 0;
         SendMessageW(hStrip, CB_SETCURSEL, (WPARAM)strip_sel, 0);
+        {
+            HWND hMon = GetDlgItem(hDlg, IDC_CMB_MONITOR);
+            MonitorEntry mons[16];
+            int mcnt = settings_enum_monitors(mons, 16);
+            int cur_sel = 0;
+            SendMessageW(hMon, CB_ADDSTRING, 0, (LPARAM)L_(L"\u30AB\u30FC\u30BD\u30EB\u4F4D\u7F6E\u306E\u30E2\u30CB\u30BF\u30FC (\u65E2\u5B9A)", L"Monitor with Cursor (Default)"));
+            SendMessageW(hMon, CB_ADDSTRING, 0, (LPARAM)L_(L"\u30D7\u30E9\u30A4\u30DE\u30EA\u30E2\u30CB\u30BF\u30FC", L"Primary Monitor"));
+            for (i = 0; i < mcnt; i++) {
+                wchar_t mlbl[96];
+                int mw = mons[i].rc_mon.right - mons[i].rc_mon.left;
+                int mh = mons[i].rc_mon.bottom - mons[i].rc_mon.top;
+                if (mons[i].is_primary)
+                    _snwprintf(mlbl, 95, L_(L"\u30E2\u30CB\u30BF\u30FC %d (%dx%d \u30D7\u30E9\u30A4\u30DE\u30EA)", L"Monitor %d (%dx%d Primary)"), i + 1, mw, mh);
+                else
+                    _snwprintf(mlbl, 95, L_(L"\u30E2\u30CB\u30BF\u30FC %d (%dx%d)", L"Monitor %d (%dx%d)"), i + 1, mw, mh);
+                mlbl[95] = L'\0';
+                SendMessageW(hMon, CB_ADDSTRING, 0, (LPARAM)mlbl);
+            }
+            if (s->start_monitor == -1) cur_sel = 1;
+            else if (s->start_monitor >= 1 && s->start_monitor <= mcnt) cur_sel = 1 + s->start_monitor;
+            else cur_sel = 0;
+            SendMessageW(hMon, CB_SETCURSEL, (WPARAM)cur_sel, 0);
+        }
         CheckDlgButton(hDlg, IDC_CHK_HUD_PIN,    s->hud_pinned        ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_INFO,       s->info_overlay      ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_COLOR_MGMT, s->color_mgmt        ? BST_CHECKED : BST_UNCHECKED);
@@ -1044,11 +1125,24 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         }
         SendMessageW(hDec, CB_SETCURSEL, (WPARAM)dec_sel, 0);
         update_susie_status_label(hDlg, s);
-        init_settings_tooltips(hDlg);
         SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         SetForegroundWindow(hDlg);
+        g_settings_tt = init_settings_tooltips(hDlg);
         return TRUE;
     }
+
+    case WM_NOTIFY: {
+        NMHDR *hdr = (NMHDR *)lParam;
+        if (hdr && hdr->code == TTN_SHOW && hdr->hwndFrom) {
+            SetWindowPos(hdr->hwndFrom, HWND_TOPMOST, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        break;
+    }
+
+    case WM_DESTROY:
+        g_settings_tt = NULL;
+        break;
 
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
@@ -1173,6 +1267,10 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 s->filmstrip_enabled = (IsDlgButtonChecked(hDlg, IDC_CHK_FILMSTRIP)  == BST_CHECKED) ? 1 : 0;
                 sel = (int)SendDlgItemMessageW(hDlg, IDC_CMB_STRIP_SZ, CB_GETCURSEL, 0, 0);
                 if (sel >= 0 && sel <= 2) s->filmstrip_size = sel;
+                sel = (int)SendDlgItemMessageW(hDlg, IDC_CMB_MONITOR, CB_GETCURSEL, 0, 0);
+                if (sel == 1) s->start_monitor = -1;
+                else if (sel >= 2) s->start_monitor = sel - 1;
+                else s->start_monitor = 0;
                 s->hud_pinned        = (IsDlgButtonChecked(hDlg, IDC_CHK_HUD_PIN)    == BST_CHECKED) ? 1 : 0;
                 s->info_overlay      = (IsDlgButtonChecked(hDlg, IDC_CHK_INFO)       == BST_CHECKED) ? 1 : 0;
                 s->color_mgmt        = (IsDlgButtonChecked(hDlg, IDC_CHK_COLOR_MGMT) == BST_CHECKED) ? 1 : 0;
@@ -1258,7 +1356,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     dt.style = DS_MODALFRAME | DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU;
     dt.cdit = 0;
     dt.cx = 524;
-    dt.cy = 294;
+    dt.cy = 310;
 
     db_write(&b, &dt, sizeof(dt));
     db_word(&b, 0); /* menu */
@@ -1269,7 +1367,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
 
     /* Left Column (x=8, w=250): Display, Manga/Flip, Effects */
     y = 8;
-    db_add_item(&b, BS_GROUPBOX, 8, y, 250, 114, 0xFFFF, ATOM_BUTTON, L_(L"\u8868\u793A\u30FBUI", L"Display & UI")); item_count++;
+    db_add_item(&b, BS_GROUPBOX, 8, y, 250, 130, 0xFFFF, ATOM_BUTTON, L_(L"\u8868\u793A\u30FBUI", L"Display & UI")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_WINDOWED,   ATOM_BUTTON, L_(L"\u901A\u5E38\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0 (F)", L"Windowed Mode (F)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_FIT_WIN,    ATOM_BUTTON, L_(L"\u753B\u50CF\u306B\u7A93\u30B5\u30A4\u30BA\u3092\u5408\u308F\u305B\u308B", L"Fit Window to Image")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 26, 116, 12, IDC_CHK_FILMSTRIP,  ATOM_BUTTON, L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7 (B)", L"Filmstrip (B)")); item_count++;
@@ -1286,8 +1384,10 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 216, y + 82, 34, 13, IDC_EDIT_BG_ALPHA, ATOM_EDIT, L""); item_count++;
     db_add_item(&b, SS_LEFT, 16, y + 100, 76, 10, 0xFFFF, ATOM_STATIC, L_(L"\u30B9\u30C8\u30EA\u30C3\u30D7\u30B5\u30A4\u30BA:", L"Strip Size:")); item_count++;
     db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 94, y + 98, 76, 72, IDC_CMB_STRIP_SZ, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 16, y + 116, 56, 10, 0xFFFF, ATOM_STATIC, L_(L"\u8D77\u52D5\u30E2\u30CB\u30BF\u30FC:", L"Start Monitor:")); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 74, y + 114, 176, 96, IDC_CMB_MONITOR, ATOM_COMBO, L""); item_count++;
 
-    y = 126;
+    y = 142;
     db_add_item(&b, BS_GROUPBOX, 8, y, 250, 70, 0xFFFF, ATOM_BUTTON, L_(L"\u6F2B\u753B\u30FB\u30DA\u30FC\u30B8\u3081\u304F\u308A", L"Manga & Page Flip")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_SPREAD,    ATOM_BUTTON, L_(L"\u898B\u958B\u304D2\u30DA\u30FC\u30B8 (W)", L"2-Page Spread (W)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_RTL,       ATOM_BUTTON, L_(L"\u53F3\u7DB4\u3058 (\u6F2B\u753B\u9806) (M)", L"Right-to-Left (M)")); item_count++;
@@ -1298,7 +1398,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, SS_LEFT, 16, y + 55, 76, 10, 0xFFFF, ATOM_STATIC, L_(L"\u3081\u304F\u308A\u6642\u9593 (ms):", L"Flip Duration (ms):")); item_count++;
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 94, y + 53, 44, 13, IDC_EDIT_FLIP_MS, ATOM_EDIT, L""); item_count++;
 
-    y = 200;
+    y = 216;
     db_add_item(&b, BS_GROUPBOX, 8, y, 250, 60, 0xFFFF, ATOM_BUTTON, L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8", L"Effects")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_THUNDER, ATOM_BUTTON, L_(L"\u7A32\u59BB\u5E38\u6642ON (E)", L"Thunder Always ON (E)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_PSEUDO4, ATOM_BUTTON, L_(L"\u7591\u4F3C4\u8272\u5857\u308A (G)", L"Pseudo 4-Color (G)")); item_count++;
@@ -1311,8 +1411,8 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 220, y + 42, 32, 13, IDC_BTN_CURVE, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
     /* Language selector (bottom-left) */
-    db_add_item(&b, SS_LEFT, 12, 270, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
-    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 268, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 12, 286, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 284, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
 
     /* Right Column (x=266, w=250): Decoder & Cache, Folders & External Apps */
     y = 8;
@@ -1364,8 +1464,8 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 414, 245,  94, 15, IDC_BTN_UNREG_APP, ATOM_BUTTON, L_(L"\u767B\u9332\u89E3\u9664", L"Unregister")); item_count++;
 
     /* OK / Cancel */
-    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 270, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 270, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
+    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 286, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 286, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
 
     ((DLGTEMPLATE *)b.data)->cdit = item_count;
     ret = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, parent, settings_dlg_proc, (LPARAM)s);
