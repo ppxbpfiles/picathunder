@@ -3111,36 +3111,47 @@ static LRESULT CALLBACK dim_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+static int g_in_sync_dim = 0;
+
+static void hide_dim_window(HWND hwnd)
+{
+    (void)hwnd;
+    if (g_app.hwnd_dim && IsWindow(g_app.hwnd_dim)) {
+        ShowWindow(g_app.hwnd_dim, SW_HIDE);
+    }
+}
+
 static void sync_dim_window_zorder(HWND hwnd)
 {
-    static int in_sync = 0;
-    if (in_sync) return;
+    int dim_was_vis;
+    if (g_in_sync_dim) return;
     if (!g_app.alpha_layer_active || !g_app.hwnd_dim || !IsWindow(g_app.hwnd_dim))
         return;
     if (g_app.modal_dialog_open || g_app.win_inactive || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
         g_app.filer_active || g_app.gal_active || g_app.tour_active || g_app.edit_cmp_active) {
-        ShowWindow(g_app.hwnd_dim, SW_HIDE);
+        hide_dim_window(hwnd);
         return;
     }
-    in_sync = 1;
+    dim_was_vis = IsWindowVisible(g_app.hwnd_dim) ? 1 : 0;
+    g_in_sync_dim = 1;
     SetWindowPos(g_app.hwnd_dim, hwnd,
         g_app.mon_rect.left, g_app.mon_rect.top,
         g_app.mon_rect.right - g_app.mon_rect.left,
         g_app.mon_rect.bottom - g_app.mon_rect.top,
         SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    /* Keep main window above hwnd_dim even when Wine raises a newly shown popup */
-    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    SetWindowPos(g_app.hwnd_dim, hwnd, 0, 0, 0, 0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-    in_sync = 0;
+    if (!dim_was_vis) {
+        /* Force WM (Xfwm4/Wine) to map hwnd strictly AFTER newly shown hwnd_dim */
+        ShowWindow(hwnd, SW_HIDE);
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+    g_in_sync_dim = 0;
 }
 
 static void modal_begin(HWND hwnd)
 {
     g_app.modal_dialog_open = 1;
-    if (g_app.hwnd_dim && IsWindow(g_app.hwnd_dim))
-        ShowWindow(g_app.hwnd_dim, SW_HIDE);
+    hide_dim_window(hwnd);
     if (hwnd && IsWindow(hwnd) && g_app.always_on_top) {
         SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -3163,12 +3174,15 @@ static void init_touch_gestures_for_hwnd(HWND hwnd);
 static void apply_backdrop_window_state(HWND hwnd)
 {
     int want_alpha = (g_app.backdrop_mode == BACKDROP_ALPHA && !g_app.windowed_mode);
+    int keep_layered = (!g_app.windowed_mode && !g_app.use_d2d);
     LONG_PTR ex;
 
     if (!hwnd || !IsWindow(hwnd))
         return;
 
     if (want_alpha) {
+        int was_vis = IsWindowVisible(hwnd);
+        int added_layered = 0;
         d2d_renderer_discard_target();
         if (!g_app.hwnd_dim || !IsWindow(g_app.hwnd_dim)) {
             g_app.hwnd_dim = CreateWindowExW(
@@ -3187,33 +3201,36 @@ static void apply_backdrop_window_state(HWND hwnd)
 
         ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if (!(ex & WS_EX_LAYERED)) {
+            if (was_vis) ShowWindow(hwnd, SW_HIDE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-            SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
-                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            added_layered = 1;
         }
 
         if (g_app.hwnd_dim &&
             SetLayeredWindowAttributes(g_app.hwnd_dim, 0, (BYTE)g_app.backdrop_alpha, LWA_ALPHA) &&
-            SetLayeredWindowAttributes(hwnd, BACKDROP_COLORKEY, 0, LWA_COLORKEY)) {
+            SetLayeredWindowAttributes(hwnd, BACKDROP_COLORKEY, 255, LWA_COLORKEY)) {
             g_app.alpha_layer_active = 1;
+            if (added_layered && was_vis)
+                ShowWindow(hwnd, SW_SHOW);
+            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME);
             sync_dim_window_zorder(hwnd);
-            InvalidateRect(hwnd, NULL, FALSE);
             return;
         }
 
+        if (added_layered && was_vis)
+            ShowWindow(hwnd, SW_SHOW);
         /* Fallback if layered windows are unsupported */
         want_alpha = 0;
     }
 
     g_app.alpha_layer_active = 0;
+    hide_dim_window(hwnd);
     ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (ex & WS_EX_LAYERED) {
+    if ((ex & WS_EX_LAYERED) && !keep_layered) {
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
         SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
-    if (g_app.hwnd_dim && IsWindow(g_app.hwnd_dim))
-        ShowWindow(g_app.hwnd_dim, SW_HIDE);
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
@@ -13171,14 +13188,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         break;
 
     case WM_SHOWWINDOW:
-        if (!wParam && g_app.hwnd_dim && IsWindow(g_app.hwnd_dim))
-            ShowWindow(g_app.hwnd_dim, SW_HIDE);
-        else
-            sync_dim_window_zorder(hwnd);
+        if (!g_in_sync_dim) {
+            if (!wParam)
+                hide_dim_window(hwnd);
+            else
+                sync_dim_window_zorder(hwnd);
+        }
         break;
 
     case WM_DESTROY:
         KillTimer(hwnd, TIMER_ID_ANIM);
+        hide_dim_window(hwnd);
         if (g_app.hwnd_dim && IsWindow(g_app.hwnd_dim)) {
             DestroyWindow(g_app.hwnd_dim);
             g_app.hwnd_dim = NULL;
