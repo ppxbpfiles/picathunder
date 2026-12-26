@@ -180,6 +180,7 @@ ExternalApp1Name=外部ソフト1
 | `TopBarAlways` | `0` | `1`: 上部ファイル名バーを常時表示、`0`: 上端ホバー時のみ表示 |
 | `TreeVisibleModes` | `32` | モード別のフォルダツリー表示状態のビットマスク（既定はファイラのみ ON） |
 | `Filmstrip` | `1` | `1`: フィルムストリップ表示、`0`: 非表示 |
+| `FilmstripSize` | `0` | フィルムストリップのサイズ（`0`: 小 42px、`1`: 中 64px、`2`: 大 96px） |
 | `HudPinned` | `0` | `1`: シークバー・下部操作バーを常時表示、`0`: 自動非表示 |
 | `InfoOverlay` | `0` | `1`: 画像情報オーバーレイを表示、`0`: 非表示 |
 | `Pseudo4Color` | `0` | `1`: 疑似 4 色塗りエフェクト有効、`0`: 無効 |
@@ -206,6 +207,24 @@ ExternalApp1Name=外部ソフト1
 | `OnExitCommand` | 空欄 | 終了時に実行するコマンド（ファイラー連携用）。コマンド内の `%s`（または `%1`）が最後に見ていたファイルのフルパスに置換されます（書庫閲覧時は書庫本体）。コマンドライン引数 `--on-exit "<コマンド>"` でも指定可 |
 | `SusieExtRules` | 空欄 | プラグインごとの対象拡張子指定（例: `ifwebp.sph=*.webp;*.avif\|ifcover.sph=*.zip;*.rar`、GUI「プラグイン管理」で設定可） |
 | `ExternalApp1`〜`3` | 空欄 | 外部ソフトの実行ファイル名またはパス（表示名は `ExternalApp1Name`〜`3`） |
+
+### 外部ファイラーとの連携（終了時コマンドの例）
+
+設定画面の「終了時コマンド」（`picathunder.ini` の `OnExitCommand`）またはコマンドライン引数 `--on-exit` を設定すると、PICathunder を閉じたタイミングで最後に見ていたファイルのフルパス（`%s` または `%1`）を外部ファイラーへ渡せます（コマンドライン指定が INI 設定より優先されます）。
+
+- **Paper Plane xUI (PPx)** の場合（終了後に PPc のカーソルを最後の画像へ移動）:
+  - 設定画面の「終了時コマンド」または `picathunder.ini` に以下を記述します（`ppcw.exe` が PATH にあるか同フォルダにある場合。別フォルダにある場合は実行ファイルのパスを指定してください）：
+    ```ini
+    OnExitCommand=ppcw.exe -r -k *jumppath "%s"
+    ```
+  - コマンドラインから都度指定する場合（PPx 側の登録例）：
+    ```text
+    picathunder.exe --on-exit "ppcw.exe -r -k *jumppath \"%s\"" "%FCD"
+    ```
+- **Total Commander** の場合:
+  ```ini
+  OnExitCommand=TOTALCMD64.EXE /O /S /L="%s"
+  ```
 
 ## ビルド方法
 

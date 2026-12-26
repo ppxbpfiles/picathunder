@@ -27,6 +27,10 @@ static uint64_t               g_bmp_ver = 0;
 static int                    g_bmp_w = 0;
 static int                    g_bmp_h = 0;
 
+static ID2D1Bitmap           *g_bg_bmp = NULL;
+static HBITMAP                g_bg_hbm = NULL;
+static ID2D1BitmapBrush      *g_br_checker[2] = { NULL, NULL };
+
 static uint8_t               *g_bgra_scratch = NULL;
 static size_t                 g_bgra_cap = 0;
 
@@ -72,9 +76,26 @@ void d2d_renderer_invalidate_image(void)
     g_bmp_h = 0;
 }
 
+void d2d_renderer_invalidate_backdrop(void)
+{
+    if (g_bg_bmp) {
+        ID2D1Bitmap_Release(g_bg_bmp);
+        g_bg_bmp = NULL;
+    }
+    g_bg_hbm = NULL;
+}
+
 void d2d_renderer_discard_target(void)
 {
+    int i;
     d2d_renderer_invalidate_image();
+    d2d_renderer_invalidate_backdrop();
+    for (i = 0; i < 2; i++) {
+        if (g_br_checker[i]) {
+            ID2D1BitmapBrush_Release(g_br_checker[i]);
+            g_br_checker[i] = NULL;
+        }
+    }
     if (g_rt) {
         ID2D1HwndRenderTarget_Release(g_rt);
         g_rt = NULL;
@@ -207,6 +228,105 @@ static int ensure_bitmap(const uint8_t *bgr24, int iw, int ih, int stride, uint6
     return 1;
 }
 
+static ID2D1BitmapBrush *ensure_checker_brush_d2d(int pink)
+{
+    int idx = pink ? 1 : 0;
+    const int cell = 20;
+    const int sz = cell * 2;
+    uint8_t tile[40 * 40 * 4];
+    COLORREF c_base  = pink ? RGB(254, 249, 250) : RGB(252, 250, 242);
+    COLORREF c_mid   = pink ? RGB(252, 212, 224) : RGB(206, 234, 252);
+    COLORREF c_cross = pink ? RGB(244, 178, 200) : RGB(168, 214, 246);
+    int y, x;
+    D2D1_SIZE_U bsz;
+    D2D1_BITMAP_PROPERTIES bprops;
+    D2D1_BITMAP_BRUSH_PROPERTIES bbprops;
+    ID2D1Bitmap *tile_bmp = NULL;
+    HRESULT hr;
+
+    if (g_br_checker[idx])
+        return g_br_checker[idx];
+    if (!g_rt)
+        return NULL;
+
+    for (y = 0; y < sz; y++) {
+        for (x = 0; x < sz; x++) {
+            int gx = (x >= cell) ? 1 : 0;
+            int gy = (y >= cell) ? 1 : 0;
+            COLORREF c = (gx == 0 && gy == 0) ? c_base
+                       : (gx == 1 && gy == 1) ? c_cross
+                                              : c_mid;
+            uint8_t *p = tile + ((size_t)y * (size_t)sz + (size_t)x) * 4u;
+            p[0] = GetBValue(c);
+            p[1] = GetGValue(c);
+            p[2] = GetRValue(c);
+            p[3] = 255;
+        }
+    }
+
+    bsz.width = (UINT32)sz;
+    bsz.height = (UINT32)sz;
+    memset(&bprops, 0, sizeof(bprops));
+    bprops.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    bprops.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+    bprops.dpiX = 96.0f;
+    bprops.dpiY = 96.0f;
+
+    hr = ID2D1HwndRenderTarget_CreateBitmap(g_rt, bsz, tile, (UINT32)(sz * 4), &bprops, &tile_bmp);
+    if (FAILED(hr) || !tile_bmp)
+        return NULL;
+
+    bbprops.extendModeX = D2D1_EXTEND_MODE_WRAP;
+    bbprops.extendModeY = D2D1_EXTEND_MODE_WRAP;
+    bbprops.interpolationMode = D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
+    hr = g_rt->lpVtbl->Base.CreateBitmapBrush((ID2D1RenderTarget *)g_rt, tile_bmp, &bbprops, NULL, &g_br_checker[idx]);
+    ID2D1Bitmap_Release(tile_bmp);
+    if (FAILED(hr) || !g_br_checker[idx]) {
+        g_br_checker[idx] = NULL;
+        return NULL;
+    }
+    return g_br_checker[idx];
+}
+
+static ID2D1Bitmap *ensure_backdrop_bitmap_d2d(HBITMAP hbm_bg)
+{
+    DIBSECTION ds;
+    D2D1_SIZE_U bsz;
+    D2D1_BITMAP_PROPERTIES bprops;
+    HRESULT hr;
+
+    if (!hbm_bg || !g_rt)
+        return NULL;
+    if (g_bg_bmp && g_bg_hbm == hbm_bg)
+        return g_bg_bmp;
+
+    d2d_renderer_invalidate_backdrop();
+    memset(&ds, 0, sizeof(ds));
+    if (GetObjectW(hbm_bg, sizeof(ds), &ds) != (int)sizeof(ds) ||
+        !ds.dsBm.bmBits || ds.dsBm.bmBitsPixel != 32 ||
+        ds.dsBm.bmWidth <= 0 || ds.dsBm.bmHeight <= 0 ||
+        ds.dsBmih.biHeight >= 0) {
+        return NULL;
+    }
+
+    bsz.width = (UINT32)ds.dsBm.bmWidth;
+    bsz.height = (UINT32)ds.dsBm.bmHeight;
+    memset(&bprops, 0, sizeof(bprops));
+    bprops.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    bprops.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
+    bprops.dpiX = 96.0f;
+    bprops.dpiY = 96.0f;
+
+    hr = ID2D1HwndRenderTarget_CreateBitmap(
+        g_rt, bsz, ds.dsBm.bmBits, (UINT32)ds.dsBm.bmWidthBytes, &bprops, &g_bg_bmp);
+    if (FAILED(hr) || !g_bg_bmp) {
+        g_bg_bmp = NULL;
+        return NULL;
+    }
+    g_bg_hbm = hbm_bg;
+    return g_bg_bmp;
+}
+
 int d2d_renderer_draw(
     HWND hwnd,
     int cw, int ch,
@@ -214,10 +334,14 @@ int d2d_renderer_draw(
     int iw, int ih, int stride,
     uint64_t img_ver,
     int dx, int dy, int dw, int dh,
-    COLORREF bg_rgb)
+    COLORREF bg_rgb,
+    int bg_mode,
+    HBITMAP hbm_bg)
 {
     D2D1_COLOR_F bg;
-    D2D1_RECT_F dst_r;
+    D2D1_RECT_F full_r, dst_r;
+    ID2D1BitmapBrush *chk_br = NULL;
+    ID2D1Bitmap *cap_bmp = NULL;
     HRESULT hr;
 
     if (!hwnd || cw <= 0 || ch <= 0 || !bgr24 || iw <= 0 || ih <= 0 || dw <= 0 || dh <= 0)
@@ -228,10 +352,20 @@ int d2d_renderer_draw(
     if (!ensure_bitmap(bgr24, iw, ih, stride, img_ver))
         return 0;
 
+    if (bg_mode == D2D_BG_CHECKER_BLUE || bg_mode == D2D_BG_CHECKER_PINK)
+        chk_br = ensure_checker_brush_d2d(bg_mode == D2D_BG_CHECKER_PINK);
+    else if (bg_mode == D2D_BG_CAPTURE && hbm_bg)
+        cap_bmp = ensure_backdrop_bitmap_d2d(hbm_bg);
+
     bg.r = (float)GetRValue(bg_rgb) / 255.0f;
     bg.g = (float)GetGValue(bg_rgb) / 255.0f;
     bg.b = (float)GetBValue(bg_rgb) / 255.0f;
     bg.a = 1.0f;
+
+    full_r.left   = 0.0f;
+    full_r.top    = 0.0f;
+    full_r.right  = (float)cw;
+    full_r.bottom = (float)ch;
 
     dst_r.left   = (float)dx;
     dst_r.top    = (float)dy;
@@ -239,7 +373,14 @@ int d2d_renderer_draw(
     dst_r.bottom = (float)(dy + dh);
 
     ID2D1HwndRenderTarget_BeginDraw(g_rt);
-    ID2D1HwndRenderTarget_Clear(g_rt, &bg);
+    if (chk_br) {
+        ID2D1HwndRenderTarget_FillRectangle(g_rt, &full_r, (ID2D1Brush *)chk_br);
+    } else if (cap_bmp) {
+        ID2D1HwndRenderTarget_DrawBitmap(
+            g_rt, cap_bmp, &full_r, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, NULL);
+    } else {
+        ID2D1HwndRenderTarget_Clear(g_rt, &bg);
+    }
     ID2D1HwndRenderTarget_DrawBitmap(
         g_rt, g_bmp, &dst_r, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, NULL);
     hr = ID2D1HwndRenderTarget_EndDraw(g_rt, NULL, NULL);

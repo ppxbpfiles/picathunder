@@ -271,6 +271,7 @@ typedef struct AppState {
     int         saved_windowed_mode;
     int         saved_fit_window;
     int         filmstrip_enabled;/* 1=show filmstrip above bottom bar */
+    int         filmstrip_size;   /* 0=Small (42px), 1=Medium (64px), 2=Large (96px) */
     int         seekbar_in_view;  /* 1=show page seek bar even in View mode */
     int         mode_bar_always;  /* 1=always show mode bar in View/Book too */
     int         top_bar_always;   /* 1=always show top filename bar in View/Book */
@@ -480,6 +481,7 @@ typedef struct AppState {
     int         dragging;
     int         drag_mode;        /* 0=none, 1=pan, 2=box-zoom (left), 3=box-zoom (right) */
     int         drag_moved;
+    int         rbtn_wheel_used;  /* 1=right-button + wheel zoom used; suppress context menu on RBUTTONUP */
     POINT       drag_start;
     POINT       drag_cur;
     double      drag_pan_x0;
@@ -662,6 +664,7 @@ static void load_settings(void)
     g_app.fitwin_topmost  = 1;
     g_app.always_on_top   = 0;
     g_app.filmstrip_enabled = 1;
+    g_app.filmstrip_size    = 0;
     g_app.seekbar_in_view   = 0;
     g_app.mode_bar_always   = 0;
     g_app.top_bar_always    = 0;
@@ -754,6 +757,8 @@ static void load_settings(void)
         if (g_app.fitwin_topmost) g_app.always_on_top = 1;
     }
     g_app.filmstrip_enabled = GetPrivateProfileIntW(L"picathunder", L"Filmstrip", 1, ini) ? 1 : 0;
+    g_app.filmstrip_size    = (int)GetPrivateProfileIntW(L"picathunder", L"FilmstripSize", 0, ini);
+    if (g_app.filmstrip_size < 0 || g_app.filmstrip_size > 2) g_app.filmstrip_size = 0;
     g_app.seekbar_in_view   = GetPrivateProfileIntW(L"picathunder", L"SeekbarInView", 0, ini) ? 1 : 0;
     g_app.mode_bar_always   = GetPrivateProfileIntW(L"picathunder", L"ModeBarAlways", 0, ini) ? 1 : 0;
     g_app.top_bar_always    = GetPrivateProfileIntW(L"picathunder", L"TopBarAlways", 0, ini) ? 1 : 0;
@@ -928,6 +933,8 @@ static void save_settings(void)
         WritePrivateProfileStringW(L"picathunder", L"FitWinTopmost", g_app.fitwin_topmost ? L"1" : L"0", ini);
     }
     WritePrivateProfileStringW(L"picathunder", L"Filmstrip", g_app.filmstrip_enabled ? L"1" : L"0", ini);
+    _snwprintf(num, 15, L"%d", g_app.filmstrip_size);
+    WritePrivateProfileStringW(L"picathunder", L"FilmstripSize", num, ini);
     WritePrivateProfileStringW(L"picathunder", L"SeekbarInView", g_app.seekbar_in_view ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"ModeBarAlways", g_app.mode_bar_always ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"TopBarAlways", g_app.top_bar_always ? L"1" : L"0", ini);
@@ -1048,6 +1055,7 @@ static void capture_monitor_backdrop(void)
         g_app.hbm_backdrop = hbm;
         g_app.backdrop_w = w;
         g_app.backdrop_h = h;
+        d2d_renderer_invalidate_backdrop();
     } else if (hbm) {
         DeleteObject(hbm);
     }
@@ -3105,17 +3113,27 @@ static LRESULT CALLBACK dim_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
 static void sync_dim_window_zorder(HWND hwnd)
 {
+    static int in_sync = 0;
+    if (in_sync) return;
     if (!g_app.alpha_layer_active || !g_app.hwnd_dim || !IsWindow(g_app.hwnd_dim))
         return;
-    if (g_app.modal_dialog_open || g_app.win_inactive || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+    if (g_app.modal_dialog_open || g_app.win_inactive || !IsWindowVisible(hwnd) || IsIconic(hwnd) ||
+        g_app.filer_active || g_app.gal_active || g_app.tour_active || g_app.edit_cmp_active) {
         ShowWindow(g_app.hwnd_dim, SW_HIDE);
         return;
     }
+    in_sync = 1;
     SetWindowPos(g_app.hwnd_dim, hwnd,
         g_app.mon_rect.left, g_app.mon_rect.top,
         g_app.mon_rect.right - g_app.mon_rect.left,
         g_app.mon_rect.bottom - g_app.mon_rect.top,
         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    /* Keep main window above hwnd_dim even when Wine raises a newly shown popup */
+    SetWindowPos(hwnd, HWND_TOP, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SetWindowPos(g_app.hwnd_dim, hwnd, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    in_sync = 0;
 }
 
 static void modal_begin(HWND hwnd)
@@ -3144,13 +3162,14 @@ static void init_touch_gestures_for_hwnd(HWND hwnd);
 
 static void apply_backdrop_window_state(HWND hwnd)
 {
-    int want_alpha = (g_app.backdrop_mode == BACKDROP_ALPHA && !g_app.windowed_mode && !g_app.use_d2d);
+    int want_alpha = (g_app.backdrop_mode == BACKDROP_ALPHA && !g_app.windowed_mode);
     LONG_PTR ex;
 
     if (!hwnd || !IsWindow(hwnd))
         return;
 
     if (want_alpha) {
+        d2d_renderer_discard_target();
         if (!g_app.hwnd_dim || !IsWindow(g_app.hwnd_dim)) {
             g_app.hwnd_dim = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -3167,8 +3186,11 @@ static void apply_backdrop_window_state(HWND hwnd)
         }
 
         ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        if (!(ex & WS_EX_LAYERED))
+        if (!(ex & WS_EX_LAYERED)) {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+            SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
 
         if (g_app.hwnd_dim &&
             SetLayeredWindowAttributes(g_app.hwnd_dim, 0, (BYTE)g_app.backdrop_alpha, LWA_ALPHA) &&
@@ -3185,8 +3207,11 @@ static void apply_backdrop_window_state(HWND hwnd)
 
     g_app.alpha_layer_active = 0;
     ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-    if (ex & WS_EX_LAYERED)
+    if (ex & WS_EX_LAYERED) {
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    }
     if (g_app.hwnd_dim && IsWindow(g_app.hwnd_dim))
         ShowWindow(g_app.hwnd_dim, SW_HIDE);
     InvalidateRect(hwnd, NULL, FALSE);
@@ -3730,8 +3755,11 @@ static const wchar_t *sort_label_w(void)
 
 static void draw_filmstrip(HDC hdc, int cw, int bar_top)
 {
-    int thumb_w = 42, thumb_h = 34, gap = 0;
-    int cur_w = 50, cur_h = 40;
+    int thumb_w = (g_app.filmstrip_size == 2) ? 96 : (g_app.filmstrip_size == 1 ? 64 : 42);
+    int thumb_h = (g_app.filmstrip_size == 2) ? 76 : (g_app.filmstrip_size == 1 ? 52 : 34);
+    int gap = 0;
+    int cur_w = (g_app.filmstrip_size == 2) ? 112 : (g_app.filmstrip_size == 1 ? 76 : 50);
+    int cur_h = (g_app.filmstrip_size == 2) ? 88  : (g_app.filmstrip_size == 1 ? 60 : 40);
     int half = (cw - cur_w) / (2 * thumb_w) + 1;
     int center_x = cw / 2;
     int base_bottom = bar_top - 4;
@@ -8285,6 +8313,7 @@ static void switch_app_mode(HWND hwnd, int mode)
         g_app.return_to_filer = 0;
     }
     apply_tree_visibility_for_mode(hwnd, get_current_app_mode());
+    sync_dim_window_zorder(hwnd);
     update_title();
     InvalidateRect(hwnd, NULL, FALSE);
 }
@@ -8456,7 +8485,8 @@ static void paint_scene(HWND hwnd)
     HGDIOBJ old_bb = SelectObject(hMem, g_app.hbm_backbuf);
 
     /* 1. Draw background (real translucent colorkey, checkerboard tile, desktop capture dim, or solid dark) */
-    if (g_app.alpha_layer_active && !g_app.windowed_mode) {
+    if (g_app.alpha_layer_active && !g_app.windowed_mode &&
+        !g_app.filer_active && !g_app.gal_active && !g_app.tour_active && !g_app.edit_cmp_active) {
         HBRUSH br = CreateSolidBrush(BACKDROP_COLORKEY);
         FillRect(hMem, &rc, br);
         DeleteObject(br);
@@ -8705,11 +8735,17 @@ static void paint_scene(HWND hwnd)
             !(g_app.dragging && g_app.drag_mode >= 2) && !g_app.straighten_mode &&
             g_app.edit_tool == EDIT_TOOL_NONE &&
             !(g_app.toast_text[0] && now_ms() < g_app.toast_until_ms) &&
-            !g_app.short_fit_active &&
-            !(g_app.backdrop_mode == BACKDROP_CAPTURE && !g_app.windowed_mode && g_app.hbm_backdrop) &&
-            g_app.backdrop_mode != BACKDROP_CHECKER && g_app.backdrop_mode != BACKDROP_CHECKER_PINK) {
+            !g_app.short_fit_active) {
+            int d2d_bg = D2D_BG_SOLID;
+            if (g_app.backdrop_mode == BACKDROP_CHECKER)
+                d2d_bg = D2D_BG_CHECKER_BLUE;
+            else if (g_app.backdrop_mode == BACKDROP_CHECKER_PINK)
+                d2d_bg = D2D_BG_CHECKER_PINK;
+            else if (g_app.backdrop_mode == BACKDROP_CAPTURE && !g_app.windowed_mode && g_app.hbm_backdrop)
+                d2d_bg = D2D_BG_CAPTURE;
             if (d2d_renderer_draw(hwnd, cw, ch, pixels, iw, ih, g_app.loaded.stride,
-                                  g_app.img_ver, dx, dy, dw, dh, RGB(12, 12, 16))) {
+                                  g_app.img_ver, dx, dy, dw, dh, RGB(18, 18, 22),
+                                  d2d_bg, g_app.hbm_backdrop)) {
                 SelectObject(hMem, old_bb);
                 DeleteDC(hMem);
                 EndPaint(hwnd, &ps);
@@ -9452,6 +9488,7 @@ static void open_settings_dialog(HWND hwnd)
     ps.backdrop_mode     = g_app.backdrop_mode;
     ps.backdrop_alpha    = g_app.backdrop_alpha;
     ps.filmstrip_enabled = g_app.filmstrip_enabled;
+    ps.filmstrip_size    = g_app.filmstrip_size;
     ps.seekbar_in_view   = g_app.seekbar_in_view;
     ps.mode_bar_always   = g_app.mode_bar_always;
     ps.top_bar_always    = g_app.top_bar_always;
@@ -9517,6 +9554,7 @@ static void open_settings_dialog(HWND hwnd)
     g_app.backdrop_mode     = ps.backdrop_mode;
     g_app.backdrop_alpha    = ps.backdrop_alpha;
     g_app.filmstrip_enabled = ps.filmstrip_enabled;
+    g_app.filmstrip_size    = ps.filmstrip_size;
     g_app.seekbar_in_view   = ps.seekbar_in_view;
     g_app.mode_bar_always   = ps.mode_bar_always;
     g_app.top_bar_always    = ps.top_bar_always;
@@ -11470,6 +11508,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         if (hit_test_hud(x, y) >= 0)
             return 0;
+        g_app.rbtn_wheel_used = 0;
         g_app.dragging = 1;
         g_app.drag_mode = 3; /* Right-drag always draws a zoom box (works even while zoomed!) */
         g_app.drag_moved = 0;
@@ -11561,6 +11600,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (g_app.tour_active && g_app.tour_loupe_active && g_app.tour_loupe_src == 2) {
             ReleaseCapture();
             tour_loupe_end(2);
+            return 0;
+        }
+        if (g_app.rbtn_wheel_used) {
+            g_app.rbtn_wheel_used = 0;
+            if (g_app.dragging && g_app.drag_mode == 3) {
+                g_app.dragging = 0;
+                g_app.drag_mode = 0;
+                ReleaseCapture();
+            }
+            InvalidateRect(hwnd, NULL, FALSE);
             return 0;
         }
         if (g_app.dragging && g_app.drag_mode == 3) {
@@ -11672,15 +11721,27 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             return 0;
         }
-        /* Wheel over filmstrip -> prev/next image; wheel over main image -> zoom */
-        if (g_app.hud_visible && g_app.filmstrip_enabled &&
-            (PtInRect(&g_app.strip_area_rect, pt) || PtInRect(&g_app.hud_bar_rect, pt))) {
-            if (delta > 0) navigate_dir(-1);
-            else if (delta < 0) navigate_dir(1);
-            wake_hud();
-        } else {
-            if (delta > 0) zoom_at_point(pt.x, pt.y, 1.18);
-            else if (delta < 0) zoom_at_point(pt.x, pt.y, 1.0 / 1.18);
+        /* ViX-style wheel navigation:
+         * - Plain wheel anywhere -> prev / next image
+         * - Right-button + wheel or Ctrl + wheel -> zoom at cursor */
+        {
+            int rbtn = ((LOWORD(wParam) & MK_RBUTTON) || (GetKeyState(VK_RBUTTON) & 0x8000)) ? 1 : 0;
+            int ctrl = ((LOWORD(wParam) & MK_CONTROL) || (GetKeyState(VK_CONTROL) & 0x8000)) ? 1 : 0;
+            if (rbtn || ctrl) {
+                if (rbtn) {
+                    g_app.rbtn_wheel_used = 1;
+                    if (g_app.dragging && g_app.drag_mode == 3) {
+                        g_app.dragging = 0;
+                        g_app.drag_mode = 0;
+                        ReleaseCapture();
+                    }
+                }
+                if (delta > 0) zoom_at_point(pt.x, pt.y, 1.18);
+                else if (delta < 0) zoom_at_point(pt.x, pt.y, 1.0 / 1.18);
+            } else {
+                if (delta > 0) navigate_dir(-1);
+                else if (delta < 0) navigate_dir(1);
+            }
         }
         return 0;
     }

@@ -130,6 +130,7 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `FitWindowToImage` | `0` | `1`: Fit window size to image (`-fitwin` / `--fitwin`) |
 | `FitWinTopmost` | `1` | `1`: Keep `-fitwin` window always-on-top, `0`: Normal |
 | `Filmstrip` | `1` | `1`: Show filmstrip, `0`: Hide |
+| `FilmstripSize` | `0` | Filmstrip thumbnail size (`0`: Small 42px, `1`: Medium 64px, `2`: Large 96px) |
 | `SeekbarInView` | `0` | `1`: Show page seekbar in View mode too, `0`: Book/Archive only |
 | `ModeBarAlways` | `0` | `1`: Always show mode bar in View/Book modes, `0`: Top-edge hover |
 | `TopBarAlways` | `0` | `1`: Always show top filename bar, `0`: Top-edge hover |
@@ -160,6 +161,24 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `SusieExclude` | *(empty)* | Comma-separated disabled Susie plugin filenames |
 | `SusieExtRules` | *(empty)* | Per-plugin extension rules (e.g. `ifwebp.sph=*.webp;*.avif`) |
 | `ExternalApp1`–`3` | *(empty)* | External application executables (labels: `ExternalApp1Name`–`3`) |
+
+### External Filer Integration (On-Exit Command Examples)
+
+Set `On Exit Cmd` in Settings (`OnExitCommand` in `picathunder.ini`) or pass `--on-exit` on the command line to send the full path of the last viewed file (`%s` or `%1`) back to your filer on exit (CLI `--on-exit` takes priority over INI).
+
+- **Paper Plane xUI (PPx)** (jump PPc cursor to the last viewed file on exit):
+  - In Settings (`On Exit Cmd`) or `picathunder.ini`:
+    ```ini
+    OnExitCommand=ppcw.exe -r -k *jumppath "%s"
+    ```
+  - Via command line:
+    ```text
+    picathunder.exe --on-exit "ppcw.exe -r -k *jumppath \"%s\"" "%FCD"
+    ```
+- **Total Commander**:
+  ```ini
+  OnExitCommand=TOTALCMD64.EXE /O /S /L="%s"
+  ```
 
 ## Build
 

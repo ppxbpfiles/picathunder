@@ -17,6 +17,7 @@ enum {
     IDC_CMB_BACKDROP   = 1102,
     IDC_EDIT_BG_ALPHA  = 1107,
     IDC_CHK_FILMSTRIP  = 1103,
+    IDC_CMB_STRIP_SZ   = 1126,
     IDC_CHK_HUD_PIN    = 1104,
     IDC_CHK_INFO       = 1105,
     IDC_CHK_COLOR_MGMT = 1106,
@@ -550,6 +551,9 @@ static void init_settings_tooltips(HWND hDlg)
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_FILMSTRIP,
         L_(L"\u753B\u9762\u4E0B\u90E8\u306B\u524D\u5F8C\u306E\u753B\u50CF\u30B5\u30E0\u30CD\u30A4\u30EB\u5E2F\u3092\u8868\u793A\u3057\u307E\u3059\uFF08B\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
            L"Show a thumbnail filmstrip of nearby images at the bottom (toggle with B)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CMB_STRIP_SZ,
+        L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7\u306E\u30B5\u30E0\u30CD\u30A4\u30EB\u30B5\u30A4\u30BA\u3092\u5C0F(42px)/\u4E2D(64px)/\u5927(96px)\u304B\u3089\u9078\u3073\u307E\u3059\u3002",
+           L"Thumbnail size for the bottom filmstrip: Small (42px), Medium (64px), or Large (96px)."));
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_HUD_PIN,
         L_(L"\u4E0B\u90E8\u306E\u30B7\u30FC\u30AF\u30D0\u30FC\u3068\u64CD\u4F5C\u30D0\u30FC\u3092\u81EA\u52D5\u3067\u96A0\u3055\u305A\u5E38\u306B\u8868\u793A\u3057\u307E\u3059\u3002",
            L"Keep the bottom seek bar and controls always visible instead of auto-hiding."));
@@ -651,11 +655,11 @@ static void init_settings_tooltips(HWND hDlg)
         L_(L"\u53F3\u30AF\u30EA\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u73FE\u5728\u306E\u753B\u50CF\u3092\u6E21\u3057\u3066\u8D77\u52D5\u3059\u308B\u5916\u90E8\u30A2\u30D7\u30EA3\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
            L"Third external application launched from the context menu."));
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_ON_EXIT,
-        L_(L"\u7D42\u4E86\u6642\u306B\u81EA\u52D5\u5B9F\u884C\u3059\u308B\u30B3\u30DE\u30F3\u30C9\uFF08\u30D5\u30A1\u30A4\u30E9\u30FC\u9023\u643A\u7528\uFF09\u3002\n\u30B3\u30DE\u30F3\u30C9\u5185\u306E %s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\n\u4F8B: ppcw.exe -r -k *jumppath \"%s\"",
-           L"Command executed automatically on exit (for filer integration).\n%s is replaced with the full path of the last viewed file.\nExample: ppcw.exe -r -k *jumppath \"%s\""));
+        L_(L"\u7D42\u4E86\u6642\u306B\u81EA\u52D5\u5B9F\u884C\u3059\u308B\u30B3\u30DE\u30F3\u30C9\uFF08\u30D5\u30A1\u30A4\u30E9\u30FC\u9023\u643A\u7528\uFF09\u3002\n\u30B3\u30DE\u30F3\u30C9\u5185\u306E %s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\nPaper Plane xUI (PPx) \u306E\u4F8B: ppcw.exe -r -k *jumppath \"%s\"",
+           L"Command executed automatically on exit (for filer integration).\n%s is replaced with the full path of the last viewed file.\nPaper Plane xUI (PPx) example: ppcw.exe -r -k *jumppath \"%s\""));
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_D2D,
-        L_(L"GPU\u3092\u4F7F\u3063\u305FDirect2D\u63CF\u753B\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\uFF08\u65E2\u5B9AOFF\u3002Windows\u5B9F\u6A5F\u3067\u9AD8\u901F\u5316\u3057\u305F\u3044\u5834\u5408\u5411\u3051\uFF09\u3002",
-           L"Use Direct2D GPU rendering instead of GDI (default OFF, for native Windows)."));
+        L_(L"GPU\u3092\u4F7F\u3063\u305FDirect2D\u63CF\u753B\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\uFF08\u65E2\u5B9AOFF\u3002Windows\u5B9F\u6A5F\u5411\u3051\uFF09\u3002\n\u4E0D\u900F\u660E(\u9ED2)\u30FB\u900F\u904E\u98A8\u30FB\u30C1\u30A7\u30C3\u30AF\u67C4\u3067Direct2D\u304C\u52D5\u4F5C\u3057\u3001\u534A\u900F\u660E(Picasa\u98A8)\u306E\u3068\u304D\u306E\u307FGDI\u63CF\u753B\u306B\u306A\u308A\u307E\u3059\u3002",
+           L"Use Direct2D GPU rendering instead of GDI (default OFF, for native Windows).\nActive for Opaque Black, Capture Dim, and Checkerboard; Translucent (Picasa) automatically uses GDI."));
 }
 
 static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -672,14 +676,15 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
             L_(L"\u767D\u9ED22\u5024", L"B&W 2-tone"),
             L_(L"4\u968E\u8ABF\u30B0\u30EC\u30FC", L"4-level Gray")
         };
+        static const int dec_vals[7] = { 0, 6, 1, 2, 3, 4, 5 };
         const wchar_t *dec_lbls[7] = {
             L_(L"\u5185\u8535JPEG \u2192 WIC \u2192 Susie (\u6A19\u6E96)", L"Built-in JPEG -> WIC -> Susie (Default)"),
+            L_(L"\u5185\u8535JPEG \u2192 Susie \u2192 WIC", L"Built-in JPEG -> Susie -> WIC"),
             L_(L"WIC \u2192 Susie (\u5185\u8535JPEG\u4E0D\u4F7F\u7528)", L"WIC -> Susie (No built-in JPEG)"),
             L_(L"Susie \u2192 \u5185\u8535JPEG \u2192 WIC (Susie\u512A\u5148)", L"Susie -> Built-in JPEG -> WIC"),
             L_(L"Susie \u2192 WIC (\u5185\u8535JPEG\u4E0D\u4F7F\u7528)", L"Susie -> WIC"),
             L_(L"WIC \u306E\u307F", L"WIC only"),
-            L_(L"Susie \u306E\u307F", L"Susie only"),
-            L_(L"\u5185\u8535JPEG \u2192 Susie \u2192 WIC", L"Built-in JPEG -> Susie -> WIC")
+            L_(L"Susie \u306E\u307F", L"Susie only")
         };
         const wchar_t *bg_lbls[5] = {
             L_(L"\u4E0D\u900F\u660E (\u9ED2)", L"Opaque (Black)"),
@@ -693,9 +698,14 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
             L"\u65E5\u672C\u8A9E (Japanese)",
             L"English"
         };
-        HWND hCol, hSpd, hDec, hBg, hLang;
+        const wchar_t *strip_lbls[3] = {
+            L_(L"\u5C0F (42px)", L"Small (42px)"),
+            L_(L"\u4E2D (64px)", L"Medium (64px)"),
+            L_(L"\u5927 (96px)", L"Large (96px)")
+        };
+        HWND hCol, hSpd, hDec, hBg, hLang, hStrip;
         wchar_t num[32];
-        int i, col_sel = 1, spd_sel = 2, dec_sel, bg_sel, lang_sel;
+        int i, col_sel = 1, spd_sel = 2, dec_sel, bg_sel, lang_sel, strip_sel;
 
         s = (PicaSettings *)lParam;
         SetWindowLongPtrW(hDlg, GWLP_USERDATA, (LONG_PTR)s);
@@ -724,6 +734,12 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
             SetDlgItemTextW(hDlg, IDC_EDIT_BG_ALPHA, num);
         }
         CheckDlgButton(hDlg, IDC_CHK_FILMSTRIP,  s->filmstrip_enabled ? BST_CHECKED : BST_UNCHECKED);
+        hStrip = GetDlgItem(hDlg, IDC_CMB_STRIP_SZ);
+        for (i = 0; i < 3; i++)
+            SendMessageW(hStrip, CB_ADDSTRING, 0, (LPARAM)strip_lbls[i]);
+        strip_sel = s->filmstrip_size;
+        if (strip_sel < 0 || strip_sel > 2) strip_sel = 0;
+        SendMessageW(hStrip, CB_SETCURSEL, (WPARAM)strip_sel, 0);
         CheckDlgButton(hDlg, IDC_CHK_HUD_PIN,    s->hud_pinned        ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_INFO,       s->info_overlay      ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_COLOR_MGMT, s->color_mgmt        ? BST_CHECKED : BST_UNCHECKED);
@@ -776,10 +792,11 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         SetDlgItemTextW(hDlg, IDC_EDIT_ON_EXIT, s->on_exit_cmd);
 
         hDec = GetDlgItem(hDlg, IDC_CMB_DECODER);
-        for (i = 0; i < 7; i++)
+        dec_sel = 0;
+        for (i = 0; i < 7; i++) {
             SendMessageW(hDec, CB_ADDSTRING, 0, (LPARAM)dec_lbls[i]);
-        dec_sel = s->decoder_order;
-        if (dec_sel < 0 || dec_sel >= 7) dec_sel = 0;
+            if (dec_vals[i] == s->decoder_order) dec_sel = i;
+        }
         SendMessageW(hDec, CB_SETCURSEL, (WPARAM)dec_sel, 0);
         update_susie_status_label(hDlg, s);
         init_settings_tooltips(hDlg);
@@ -857,6 +874,8 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 if (d > 95) d = 95;
                 s->backdrop_alpha    = (d * 255 + 50) / 100;
                 s->filmstrip_enabled = (IsDlgButtonChecked(hDlg, IDC_CHK_FILMSTRIP)  == BST_CHECKED) ? 1 : 0;
+                sel = (int)SendDlgItemMessageW(hDlg, IDC_CMB_STRIP_SZ, CB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel <= 2) s->filmstrip_size = sel;
                 s->hud_pinned        = (IsDlgButtonChecked(hDlg, IDC_CHK_HUD_PIN)    == BST_CHECKED) ? 1 : 0;
                 s->info_overlay      = (IsDlgButtonChecked(hDlg, IDC_CHK_INFO)       == BST_CHECKED) ? 1 : 0;
                 s->color_mgmt        = (IsDlgButtonChecked(hDlg, IDC_CHK_COLOR_MGMT) == BST_CHECKED) ? 1 : 0;
@@ -899,7 +918,10 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 if (sel >= 0 && sel < 5) s->speed_level = sel + 1;
 
                 sel = (int)SendDlgItemMessageW(hDlg, IDC_CMB_DECODER, CB_GETCURSEL, 0, 0);
-                if (sel >= 0 && sel < 7) s->decoder_order = sel;
+                if (sel >= 0 && sel < 7) {
+                    static const int dec_vals[7] = { 0, 6, 1, 2, 3, 4, 5 };
+                    s->decoder_order = dec_vals[sel];
+                }
 
                 GetDlgItemTextW(hDlg, IDC_EDIT_SELECT, s->select_folder, MAX_PATH);
                 if (!s->select_folder[0]) wcscpy(s->select_folder, L"_selected");
@@ -949,7 +971,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
 
     /* Left Column (x=8, w=250): Display, Manga/Flip, Effects */
     y = 8;
-    db_add_item(&b, BS_GROUPBOX, 8, y, 250, 100, 0xFFFF, ATOM_BUTTON, L_(L"\u8868\u793A\u30FBUI", L"Display & UI")); item_count++;
+    db_add_item(&b, BS_GROUPBOX, 8, y, 250, 114, 0xFFFF, ATOM_BUTTON, L_(L"\u8868\u793A\u30FBUI", L"Display & UI")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_WINDOWED,   ATOM_BUTTON, L_(L"\u901A\u5E38\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0 (F)", L"Windowed Mode (F)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_FIT_WIN,    ATOM_BUTTON, L_(L"\u753B\u50CF\u306B\u7A93\u30B5\u30A4\u30BA\u3092\u5408\u308F\u305B\u308B", L"Fit Window to Image")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 26, 116, 12, IDC_CHK_FILMSTRIP,  ATOM_BUTTON, L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7 (B)", L"Filmstrip (B)")); item_count++;
@@ -964,8 +986,10 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 52, y + 82, 104, 88, IDC_CMB_BACKDROP, ATOM_COMBO, L""); item_count++;
     db_add_item(&b, SS_LEFT, 162, y + 84, 52, 10, 0xFFFF, ATOM_STATIC, L_(L"\u4E0D\u900F\u660E\u5EA6(%):", L"Opacity(%):")); item_count++;
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 216, y + 82, 34, 13, IDC_EDIT_BG_ALPHA, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 16, y + 100, 76, 10, 0xFFFF, ATOM_STATIC, L_(L"\u30B9\u30C8\u30EA\u30C3\u30D7\u30B5\u30A4\u30BA:", L"Strip Size:")); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 94, y + 98, 76, 72, IDC_CMB_STRIP_SZ, ATOM_COMBO, L""); item_count++;
 
-    y = 112;
+    y = 126;
     db_add_item(&b, BS_GROUPBOX, 8, y, 250, 70, 0xFFFF, ATOM_BUTTON, L_(L"\u6F2B\u753B\u30FB\u30DA\u30FC\u30B8\u3081\u304F\u308A", L"Manga & Page Flip")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_SPREAD,    ATOM_BUTTON, L_(L"\u898B\u958B\u304D2\u30DA\u30FC\u30B8 (W)", L"2-Page Spread (W)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_RTL,       ATOM_BUTTON, L_(L"\u53F3\u7DB4\u3058 (\u6F2B\u753B\u9806) (M)", L"Right-to-Left (M)")); item_count++;
@@ -976,7 +1000,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, SS_LEFT, 16, y + 55, 76, 10, 0xFFFF, ATOM_STATIC, L_(L"\u3081\u304F\u308A\u6642\u9593 (ms):", L"Flip Duration (ms):")); item_count++;
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 94, y + 53, 44, 13, IDC_EDIT_FLIP_MS, ATOM_EDIT, L""); item_count++;
 
-    y = 186;
+    y = 200;
     db_add_item(&b, BS_GROUPBOX, 8, y, 250, 44, 0xFFFF, ATOM_BUTTON, L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8", L"Effects")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_THUNDER, ATOM_BUTTON, L_(L"\u7A32\u59BB\u5E38\u6642ON (E)", L"Thunder Always ON (E)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_PSEUDO4, ATOM_BUTTON, L_(L"\u7591\u4F3C4\u8272\u5857\u308A (G)", L"Pseudo 4-Color (G)")); item_count++;
