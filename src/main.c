@@ -14,6 +14,8 @@
 #include <math.h>
 #include <commdlg.h>
 #include <objbase.h>
+#include <ole2.h>
+#include <shlobj.h>
 #include <shellapi.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1903,13 +1905,29 @@ static const wchar_t *get_display_name(void)
     return basename_w(g_app.cur_path);
 }
 
+static void tour_current_pair_indices(int *out_l, int *out_r);
+
 static void copy_current_path_to_clipboard(void)
 {
-    const wchar_t *p = get_real_current_path();
+    const wchar_t *p = NULL;
     size_t len;
     HGLOBAL hMem;
     wchar_t *dst;
 
+    if (g_app.tour_active) {
+        int li = -1, ri = -1, idx = -1;
+        tour_current_pair_indices(&li, &ri);
+        if (g_app.tour_solo_side == 1 && ri >= 0 && ri < g_app.dir_count) idx = ri;
+        else if (li >= 0 && li < g_app.dir_count) idx = li;
+        else if (ri >= 0 && ri < g_app.dir_count) idx = ri;
+        if (idx >= 0) p = g_app.dir_entries[idx].path;
+    } else if (g_app.gal_active && g_app.gal_tiles && g_app.gal_focus >= 0 && g_app.gal_focus < g_app.gal_tile_cnt) {
+        int di = g_app.gal_tiles[g_app.gal_focus].dir_idx;
+        if (di >= 0 && di < g_app.dir_count)
+            p = g_app.dir_entries[di].path;
+    }
+    if (!p || !p[0] || wcsncmp(p, L"zip://", 6) == 0)
+        p = get_real_current_path();
     if (!p || !p[0]) return;
     len = wcslen(p) + 1;
     if (!OpenClipboard(g_app.hwnd)) return;
@@ -8814,6 +8832,346 @@ static void get_current_dir_for_ipc(wchar_t *out, size_t cap)
     out[cap - 1] = L'\0';
 }
 
+/* -------------------------------------------------------------------------
+ * Minimal Win32 OLE Drag-and-Drop (CF_HDROP) for dragging files from Filer mode
+ * ------------------------------------------------------------------------- */
+
+typedef struct OleDropSource {
+    IDropSource iface;
+    LONG        ref;
+} OleDropSource;
+
+static HRESULT STDMETHODCALLTYPE ods_qi(IDropSource *This, REFIID riid, void **ppv)
+{
+    if (!ppv) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDropSource)) {
+        *ppv = This;
+        This->lpVtbl->AddRef(This);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE ods_addref(IDropSource *This)
+{
+    OleDropSource *s = (OleDropSource *)This;
+    return (ULONG)InterlockedIncrement(&s->ref);
+}
+
+static ULONG STDMETHODCALLTYPE ods_release(IDropSource *This)
+{
+    OleDropSource *s = (OleDropSource *)This;
+    ULONG r = (ULONG)InterlockedDecrement(&s->ref);
+    if (r == 0) free(s);
+    return r;
+}
+
+static HRESULT STDMETHODCALLTYPE ods_query_continue(IDropSource *This, BOOL fEsc, DWORD grfKeyState)
+{
+    (void)This;
+    if (fEsc) return DRAGDROP_S_CANCEL;
+    if (!(grfKeyState & MK_LBUTTON)) return DRAGDROP_S_DROP;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE ods_give_feedback(IDropSource *This, DWORD dwEffect)
+{
+    (void)This;
+    (void)dwEffect;
+    return DRAGDROP_S_USEDEFAULTCURSORS;
+}
+
+static IDropSourceVtbl g_ods_vtbl = {
+    ods_qi, ods_addref, ods_release, ods_query_continue, ods_give_feedback
+};
+
+typedef struct OleEnumFmt {
+    IEnumFORMATETC iface;
+    LONG           ref;
+    ULONG          idx;
+} OleEnumFmt;
+
+static IEnumFORMATETCVtbl g_oef_vtbl;
+
+static HRESULT STDMETHODCALLTYPE oef_qi(IEnumFORMATETC *This, REFIID riid, void **ppv)
+{
+    if (!ppv) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IEnumFORMATETC)) {
+        *ppv = This;
+        This->lpVtbl->AddRef(This);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE oef_addref(IEnumFORMATETC *This)
+{
+    OleEnumFmt *e = (OleEnumFmt *)This;
+    return (ULONG)InterlockedIncrement(&e->ref);
+}
+
+static ULONG STDMETHODCALLTYPE oef_release(IEnumFORMATETC *This)
+{
+    OleEnumFmt *e = (OleEnumFmt *)This;
+    ULONG r = (ULONG)InterlockedDecrement(&e->ref);
+    if (r == 0) free(e);
+    return r;
+}
+
+static HRESULT STDMETHODCALLTYPE oef_next(IEnumFORMATETC *This, ULONG celt, FORMATETC *rgelt, ULONG *pceltFetched)
+{
+    OleEnumFmt *e = (OleEnumFmt *)This;
+    if (!rgelt) return E_POINTER;
+    if (pceltFetched) *pceltFetched = 0;
+    if (celt == 0 || e->idx > 0) return S_FALSE;
+    memset(&rgelt[0], 0, sizeof(FORMATETC));
+    rgelt[0].cfFormat = CF_HDROP;
+    rgelt[0].dwAspect = DVASPECT_CONTENT;
+    rgelt[0].lindex   = -1;
+    rgelt[0].tymed    = TYMED_HGLOBAL;
+    e->idx = 1;
+    if (pceltFetched) *pceltFetched = 1;
+    return (celt == 1) ? S_OK : S_FALSE;
+}
+
+static HRESULT STDMETHODCALLTYPE oef_skip(IEnumFORMATETC *This, ULONG celt)
+{
+    OleEnumFmt *e = (OleEnumFmt *)This;
+    e->idx += celt;
+    return (e->idx <= 1) ? S_OK : S_FALSE;
+}
+
+static HRESULT STDMETHODCALLTYPE oef_reset(IEnumFORMATETC *This)
+{
+    ((OleEnumFmt *)This)->idx = 0;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE oef_clone(IEnumFORMATETC *This, IEnumFORMATETC **ppenum)
+{
+    OleEnumFmt *e = (OleEnumFmt *)This;
+    OleEnumFmt *c;
+    if (!ppenum) return E_POINTER;
+    c = (OleEnumFmt *)calloc(1, sizeof(OleEnumFmt));
+    if (!c) return E_OUTOFMEMORY;
+    c->iface.lpVtbl = &g_oef_vtbl;
+    c->ref = 1;
+    c->idx = e->idx;
+    *ppenum = &c->iface;
+    return S_OK;
+}
+
+static IEnumFORMATETCVtbl g_oef_vtbl = {
+    oef_qi, oef_addref, oef_release, oef_next, oef_skip, oef_reset, oef_clone
+};
+
+typedef struct OleDataObj {
+    IDataObject iface;
+    LONG        ref;
+    void       *hdrop_buf;
+    size_t      hdrop_bytes;
+} OleDataObj;
+
+static HRESULT STDMETHODCALLTYPE odo_qi(IDataObject *This, REFIID riid, void **ppv)
+{
+    if (!ppv) return E_POINTER;
+    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IDataObject)) {
+        *ppv = This;
+        This->lpVtbl->AddRef(This);
+        return S_OK;
+    }
+    *ppv = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG STDMETHODCALLTYPE odo_addref(IDataObject *This)
+{
+    OleDataObj *d = (OleDataObj *)This;
+    return (ULONG)InterlockedIncrement(&d->ref);
+}
+
+static ULONG STDMETHODCALLTYPE odo_release(IDataObject *This)
+{
+    OleDataObj *d = (OleDataObj *)This;
+    ULONG r = (ULONG)InterlockedDecrement(&d->ref);
+    if (r == 0) {
+        free(d->hdrop_buf);
+        free(d);
+    }
+    return r;
+}
+
+static HRESULT STDMETHODCALLTYPE odo_getdata(IDataObject *This, FORMATETC *pfmt, STGMEDIUM *pmed)
+{
+    OleDataObj *d = (OleDataObj *)This;
+    HGLOBAL hg;
+    void *dst;
+    if (!pfmt || !pmed) return E_POINTER;
+    if (pfmt->cfFormat != CF_HDROP || !(pfmt->tymed & TYMED_HGLOBAL) || pfmt->dwAspect != DVASPECT_CONTENT)
+        return DV_E_FORMATETC;
+    hg = GlobalAlloc(GMEM_MOVEABLE, d->hdrop_bytes);
+    if (!hg) return E_OUTOFMEMORY;
+    dst = GlobalLock(hg);
+    if (!dst) {
+        GlobalFree(hg);
+        return E_OUTOFMEMORY;
+    }
+    memcpy(dst, d->hdrop_buf, d->hdrop_bytes);
+    GlobalUnlock(hg);
+    memset(pmed, 0, sizeof(*pmed));
+    pmed->tymed = TYMED_HGLOBAL;
+    pmed->hGlobal = hg;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE odo_getdatahere(IDataObject *This, FORMATETC *pfmt, STGMEDIUM *pmed)
+{
+    (void)This; (void)pfmt; (void)pmed;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE odo_querygetdata(IDataObject *This, FORMATETC *pfmt)
+{
+    (void)This;
+    if (!pfmt) return E_POINTER;
+    if (pfmt->cfFormat == CF_HDROP && (pfmt->tymed & TYMED_HGLOBAL) && pfmt->dwAspect == DVASPECT_CONTENT)
+        return S_OK;
+    return DV_E_FORMATETC;
+}
+
+static HRESULT STDMETHODCALLTYPE odo_getcanonical(IDataObject *This, FORMATETC *pin, FORMATETC *pout)
+{
+    (void)This; (void)pin;
+    if (pout) pout->ptd = NULL;
+    return DATA_S_SAMEFORMATETC;
+}
+
+static HRESULT STDMETHODCALLTYPE odo_setdata(IDataObject *This, FORMATETC *pfmt, STGMEDIUM *pmed, BOOL fRel)
+{
+    (void)This; (void)pfmt; (void)pmed; (void)fRel;
+    return E_NOTIMPL;
+}
+
+static HRESULT STDMETHODCALLTYPE odo_enumfmt(IDataObject *This, DWORD dwDir, IEnumFORMATETC **ppenum)
+{
+    OleEnumFmt *e;
+    (void)This;
+    if (!ppenum) return E_POINTER;
+    if (dwDir != DATADIR_GET) {
+        *ppenum = NULL;
+        return E_NOTIMPL;
+    }
+    e = (OleEnumFmt *)calloc(1, sizeof(OleEnumFmt));
+    if (!e) return E_OUTOFMEMORY;
+    e->iface.lpVtbl = &g_oef_vtbl;
+    e->ref = 1;
+    e->idx = 0;
+    *ppenum = &e->iface;
+    return S_OK;
+}
+
+static HRESULT STDMETHODCALLTYPE odo_dadvise(IDataObject *This, FORMATETC *pfmt, DWORD advf, IAdviseSink *pSink, DWORD *pdwConn)
+{
+    (void)This; (void)pfmt; (void)advf; (void)pSink; (void)pdwConn;
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT STDMETHODCALLTYPE odo_dunadvise(IDataObject *This, DWORD dwConn)
+{
+    (void)This; (void)dwConn;
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static HRESULT STDMETHODCALLTYPE odo_enumadvise(IDataObject *This, IEnumSTATDATA **ppenum)
+{
+    (void)This;
+    if (ppenum) *ppenum = NULL;
+    return OLE_E_ADVISENOTSUPPORTED;
+}
+
+static IDataObjectVtbl g_odo_vtbl = {
+    odo_qi, odo_addref, odo_release, odo_getdata, odo_getdatahere,
+    odo_querygetdata, odo_getcanonical, odo_setdata, odo_enumfmt,
+    odo_dadvise, odo_dunadvise, odo_enumadvise
+};
+
+static void filer_start_ole_drag(HWND hwnd)
+{
+    FilerState *fs = &g_app.filer;
+    int i, marked_cnt = 0;
+    size_t total_chars = 1; /* final double-NUL */
+    size_t bytes;
+    DROPFILES *df;
+    wchar_t *wp;
+    OleDropSource *src;
+    OleDataObj *obj;
+    HRESULT hr_ole;
+    DWORD effect = DROPEFFECT_NONE;
+
+    (void)hwnd;
+    if (!g_app.filer_inited || !fs->entries || fs->count <= 0)
+        return;
+
+    for (i = 0; i < fs->count; i++) {
+        if (fs->entries[i].marked && !fs->entries[i].is_parent && fs->entries[i].path[0]) {
+            marked_cnt++;
+            total_chars += wcslen(fs->entries[i].path) + 1;
+        }
+    }
+    if (marked_cnt == 0) {
+        if (fs->cursor < 0 || fs->cursor >= fs->count || fs->entries[fs->cursor].is_parent || !fs->entries[fs->cursor].path[0])
+            return;
+        total_chars += wcslen(fs->entries[fs->cursor].path) + 1;
+    }
+
+    bytes = sizeof(DROPFILES) + total_chars * sizeof(wchar_t);
+    df = (DROPFILES *)calloc(1, bytes);
+    if (!df) return;
+    df->pFiles = sizeof(DROPFILES);
+    df->fWide = TRUE;
+    wp = (wchar_t *)((BYTE *)df + sizeof(DROPFILES));
+
+    if (marked_cnt > 0) {
+        for (i = 0; i < fs->count; i++) {
+            if (fs->entries[i].marked && !fs->entries[i].is_parent && fs->entries[i].path[0]) {
+                size_t len = wcslen(fs->entries[i].path) + 1;
+                memcpy(wp, fs->entries[i].path, len * sizeof(wchar_t));
+                wp += len;
+            }
+        }
+    } else {
+        size_t len = wcslen(fs->entries[fs->cursor].path) + 1;
+        memcpy(wp, fs->entries[fs->cursor].path, len * sizeof(wchar_t));
+        wp += len;
+    }
+    *wp = L'\0';
+
+    src = (OleDropSource *)calloc(1, sizeof(OleDropSource));
+    obj = (OleDataObj *)calloc(1, sizeof(OleDataObj));
+    if (!src || !obj) {
+        free(df);
+        free(src);
+        free(obj);
+        return;
+    }
+    src->iface.lpVtbl = &g_ods_vtbl;
+    src->ref = 1;
+    obj->iface.lpVtbl = &g_odo_vtbl;
+    obj->ref = 1;
+    obj->hdrop_buf = df;
+    obj->hdrop_bytes = bytes;
+
+    hr_ole = OleInitialize(NULL);
+    DoDragDrop(&obj->iface, &src->iface, DROPEFFECT_COPY | DROPEFFECT_LINK, &effect);
+    if (SUCCEEDED(hr_ole))
+        OleUninitialize();
+
+    obj->iface.lpVtbl->Release(&obj->iface);
+    src->iface.lpVtbl->Release(&src->iface);
+}
+
 static void filer_ensure_init(void)
 {
     if (!g_app.filer_inited) {
@@ -8950,7 +9308,7 @@ static void draw_mode_tabs(HDC hdc, int cw)
     int tws[6];
     int cur = get_current_app_mode();
     int i, x, tot = 0;
-    int max_tabs_w = cw - (g_app.windowed_mode ? 54 : 90);
+    int max_tabs_w = cw - (g_app.windowed_mode ? 72 : 100);
     RECT bar_r;
 
     if (is_fitwin_image_only() || (!mode_bar_is_pinned() && !g_app.mode_bar_visible_view)) {
@@ -9041,7 +9399,7 @@ static void draw_mode_tabs(HDC hdc, int cw)
 
     {
         RECT badge;
-        int rx = cw - (g_app.windowed_mode ? 48 : 84);
+        int rx = cw - (g_app.windowed_mode ? 68 : 96);
         if (rx - (x + 12) > 90) {
             const wchar_t *btxt = (cur == APP_MODE_FILER)
                 ? L_(L"[\u30D5\u30A1\u30A4\u30EB\u64CD\u4F5C\u53EF]", L"[File Ops]")
@@ -11148,6 +11506,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
         }
         if (g_app.filer_dragging_to_tree) {
+            if (x < 0 || y < 0 || x >= rc.right || y >= rc.bottom) {
+                g_app.filer_dragging_to_tree = 0;
+                g_app.filer_drag_tree_row = -1;
+                ReleaseCapture();
+                InvalidateRect(hwnd, NULL, FALSE);
+                filer_start_ole_drag(hwnd);
+                return 0;
+            }
             g_app.filer_drag_cur.x = x;
             g_app.filer_drag_cur.y = y;
             g_app.filer_drag_tree_row = tree_hit_row(x, y);
@@ -13048,6 +13414,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return 0;
             }
             if (wParam == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_save_as_dialog(); return 0; }
+            if (wParam == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) { copy_current_path_to_clipboard(); return 0; }
             if (wParam == 'U' && (GetKeyState(VK_SHIFT) & 0x8000)) { edit_cmp_handle_btn(hwnd, 0); return 0; }
             if (wParam == 'Y' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_redo(); return 0; }
             if (wParam == 'T' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_start_straighten(); return 0; }
@@ -13137,6 +13504,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return 0;
             case 'G':
                 gal_cycle_group_mode(hwnd);
+                return 0;
+            case 'C':
+                if (GetKeyState(VK_CONTROL) & 0x8000)
+                    copy_current_path_to_clipboard();
                 return 0;
             case 'N':
                 toggle_folder_tree(hwnd);
@@ -13262,6 +13633,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         }
         if (g_app.tour_active) {
+            if (wParam == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+                copy_current_path_to_clipboard();
+                return 0;
+            }
             switch (wParam) {
             case VK_SHIFT:
                 if (!g_app.tour_loupe_active) {
