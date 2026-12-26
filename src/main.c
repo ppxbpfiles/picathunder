@@ -11721,9 +11721,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             return 0;
         }
-        /* ViX-style wheel navigation:
-         * - Plain wheel anywhere -> prev / next image
-         * - Right-button + wheel or Ctrl + wheel -> zoom at cursor */
+        /* Wheel controls:
+         * - Ctrl + wheel or Right-button + wheel anywhere -> prev / next image
+         * - Plain wheel over filmstrip / HUD bar -> prev / next image
+         * - Plain wheel over image / backdrop -> zoom at cursor */
         {
             int rbtn = ((LOWORD(wParam) & MK_RBUTTON) || (GetKeyState(VK_RBUTTON) & 0x8000)) ? 1 : 0;
             int ctrl = ((LOWORD(wParam) & MK_CONTROL) || (GetKeyState(VK_CONTROL) & 0x8000)) ? 1 : 0;
@@ -11736,11 +11737,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         ReleaseCapture();
                     }
                 }
-                if (delta > 0) zoom_at_point(pt.x, pt.y, 1.18);
-                else if (delta < 0) zoom_at_point(pt.x, pt.y, 1.0 / 1.18);
-            } else {
                 if (delta > 0) navigate_dir(-1);
                 else if (delta < 0) navigate_dir(1);
+            } else if (g_app.hud_visible && g_app.filmstrip_enabled &&
+                       (PtInRect(&g_app.strip_area_rect, pt) || PtInRect(&g_app.hud_bar_rect, pt))) {
+                if (delta > 0) navigate_dir(-1);
+                else if (delta < 0) navigate_dir(1);
+                wake_hud();
+            } else {
+                if (delta > 0) zoom_at_point(pt.x, pt.y, 1.18);
+                else if (delta < 0) zoom_at_point(pt.x, pt.y, 1.0 / 1.18);
             }
         }
         return 0;

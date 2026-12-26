@@ -516,12 +516,16 @@ static void add_dlg_tooltip(HWND hTT, HWND hDlg, int ctrl_id, const wchar_t *tex
     TOOLINFOW ti;
     if (!hTT || !hCtrl || !text || !text[0]) return;
     memset(&ti, 0, sizeof(ti));
-    ti.cbSize = sizeof(ti);
+    /* Use V1 size first so ComCtl32 v5 (without v6 manifest) accepts TTM_ADDTOOLW on Windows */
+    ti.cbSize = TTTOOLINFOW_V1_SIZE;
     ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
     ti.hwnd = hDlg;
     ti.uId = (UINT_PTR)hCtrl;
     ti.lpszText = (LPWSTR)text;
-    SendMessageW(hTT, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    if (!SendMessageW(hTT, TTM_ADDTOOLW, 0, (LPARAM)&ti)) {
+        ti.cbSize = sizeof(ti);
+        SendMessageW(hTT, TTM_ADDTOOLW, 0, (LPARAM)&ti);
+    }
 }
 
 static void init_settings_tooltips(HWND hDlg)
@@ -529,7 +533,7 @@ static void init_settings_tooltips(HWND hDlg)
     INITCOMMONCONTROLSEX icc;
     HWND hTT;
     icc.dwSize = sizeof(icc);
-    icc.dwICC = ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES;
+    icc.dwICC = ICC_WIN95_CLASSES | ICC_BAR_CLASSES | ICC_TAB_CLASSES | ICC_LISTVIEW_CLASSES;
     InitCommonControlsEx(&icc);
 
     hTT = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, NULL,
@@ -538,6 +542,7 @@ static void init_settings_tooltips(HWND hDlg)
                           hDlg, NULL, GetModuleHandleW(NULL), NULL);
     if (!hTT) return;
     SetWindowPos(hTT, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    SendMessageW(hTT, TTM_ACTIVATE, TRUE, 0);
     SendMessageW(hTT, TTM_SETMAXTIPWIDTH, 0, 340);
     SendMessageW(hTT, TTM_SETDELAYTIME, TTDT_INITIAL, 350);
     SendMessageW(hTT, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
