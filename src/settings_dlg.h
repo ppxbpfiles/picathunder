@@ -49,4 +49,9 @@ typedef struct PicaSettings {
 /* Shows modal Settings dialog. Returns 1 if OK was clicked and *s was updated. */
 int settings_dlg_show(HWND parent, PicaSettings *s);
 
+/* Registers (do_register=1) or unregisters (do_register=0) PICathunder in
+   HKCU so it appears in Windows "Default apps" and "Open with" without admin rights.
+   Returns 1 on success, 0 on failure. */
+int settings_register_default_app(int do_register);
+
 #endif /* PICATHUNDER_SETTINGS_DLG_H */

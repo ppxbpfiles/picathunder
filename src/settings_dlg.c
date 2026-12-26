@@ -4,6 +4,7 @@
 #include "img_loader.h"
 #include <commctrl.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -52,6 +53,8 @@ enum {
     IDC_EDIT_EXT3      = 1138,
     IDC_BTN_EXT3       = 1139,
     IDC_EDIT_ON_EXIT   = 1147,
+    IDC_BTN_REG_APP    = 1148,
+    IDC_BTN_UNREG_APP  = 1149,
 
     IDC_CMB_DECODER    = 1140,
     IDC_BTN_SUSIE_MGR  = 1141,
@@ -510,6 +513,210 @@ static int browse_exe_dialog(HWND owner, wchar_t *out_path, size_t cap)
     return 0;
 }
 
+static int is_wine_env(void)
+{
+    HMODULE hNt = GetModuleHandleW(L"ntdll.dll");
+    return (hNt && GetProcAddress(hNt, "wine_get_version") != NULL) ? 1 : 0;
+}
+
+static int is_wine_or_pre_win8(void)
+{
+    HMODULE hNt = GetModuleHandleW(L"ntdll.dll");
+    if (hNt) {
+        typedef LONG (WINAPI *PFN_RtlGetVersion)(OSVERSIONINFOW *);
+        PFN_RtlGetVersion pRtlGetVersion;
+        if (GetProcAddress(hNt, "wine_get_version") != NULL)
+            return 1;
+        pRtlGetVersion = (PFN_RtlGetVersion)(void *)GetProcAddress(hNt, "RtlGetVersion");
+        if (pRtlGetVersion) {
+            OSVERSIONINFOW vi;
+            memset(&vi, 0, sizeof(vi));
+            vi.dwOSVersionInfoSize = sizeof(vi);
+            if (pRtlGetVersion(&vi) == 0) {
+                if (vi.dwMajorVersion < 6 || (vi.dwMajorVersion == 6 && vi.dwMinorVersion <= 1))
+                    return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int reg_str_equals_root(HKEY root, const wchar_t *subkey, const wchar_t *name, const wchar_t *expected)
+{
+    HKEY hk = NULL;
+    wchar_t buf[256];
+    DWORD type = 0, bytes = sizeof(buf);
+    int eq = 0;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &hk) == ERROR_SUCCESS && hk) {
+        if (RegQueryValueExW(hk, name, NULL, &type, (LPBYTE)buf, &bytes) == ERROR_SUCCESS &&
+            (type == REG_SZ || type == REG_EXPAND_SZ)) {
+            buf[255] = L'\0';
+            if (_wcsicmp(buf, expected) == 0) eq = 1;
+        }
+        RegCloseKey(hk);
+    }
+    return eq;
+}
+
+static int reg_set_str_root(HKEY root, const wchar_t *subkey, const wchar_t *name, const wchar_t *val)
+{
+    HKEY hk = NULL;
+    LONG rc;
+    DWORD bytes;
+    if (!subkey || !val) return 0;
+    rc = RegCreateKeyExW(root, subkey, 0, NULL, 0, KEY_WRITE, NULL, &hk, NULL);
+    if (rc != ERROR_SUCCESS || !hk) return 0;
+    bytes = (DWORD)((wcslen(val) + 1) * sizeof(wchar_t));
+    rc = RegSetValueExW(hk, name, 0, REG_SZ, (const BYTE *)val, bytes);
+    RegCloseKey(hk);
+    return (rc == ERROR_SUCCESS) ? 1 : 0;
+}
+
+static void reg_delete_tree_root(HKEY root, const wchar_t *subkey)
+{
+    HKEY hk = NULL;
+    if (!subkey || !subkey[0]) return;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ | KEY_WRITE, &hk) == ERROR_SUCCESS && hk) {
+        for (;;) {
+            wchar_t child[256];
+            DWORD cch = 256;
+            wchar_t full[1024];
+            if (RegEnumKeyExW(hk, 0, child, &cch, NULL, NULL, NULL, NULL) != ERROR_SUCCESS)
+                break;
+            _snwprintf(full, 1023, L"%ls\\%ls", subkey, child);
+            full[1023] = L'\0';
+            reg_delete_tree_root(root, full);
+        }
+        RegCloseKey(hk);
+    }
+    RegDeleteKeyW(root, subkey);
+}
+
+static int reg_str_equals_hkcu(const wchar_t *subkey, const wchar_t *name, const wchar_t *expected)
+{
+    return reg_str_equals_root(HKEY_CURRENT_USER, subkey, name, expected);
+}
+
+static int reg_set_str_hkcu(const wchar_t *subkey, const wchar_t *name, const wchar_t *val)
+{
+    return reg_set_str_root(HKEY_CURRENT_USER, subkey, name, val);
+}
+
+static void reg_delete_tree_hkcu(const wchar_t *subkey)
+{
+    reg_delete_tree_root(HKEY_CURRENT_USER, subkey);
+}
+
+int settings_register_default_app(int do_register)
+{
+    static const wchar_t *const kExts[] = {
+        L".jpg", L".jpeg", L".jpe", L".jfif",
+        L".png", L".bmp", L".dib", L".gif",
+        L".webp", L".tif", L".tiff", L".ico",
+        L".avif", L".heic", L".heif", L".jxl",
+        L".psd", L".dds", L".tga", L".qoi",
+        L".ppm", L".pgm", L".pbm", L".pic"
+    };
+    const int n_exts = (int)(sizeof(kExts) / sizeof(kExts[0]));
+    int wine_env = is_wine_env();
+    int direct_assoc = is_wine_or_pre_win8();
+    int i;
+
+    if (!do_register) {
+        HKEY hk = NULL;
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", 0, KEY_WRITE, &hk) == ERROR_SUCCESS && hk) {
+            RegDeleteValueW(hk, L"PICathunder");
+            RegCloseKey(hk);
+        }
+        if (direct_assoc) {
+            for (i = 0; i < n_exts; i++) {
+                wchar_t k_uc[256], k_cls[128];
+                _snwprintf(k_uc, 255, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\%ls\\UserChoice", kExts[i]);
+                k_uc[255] = L'\0';
+                if (reg_str_equals_hkcu(k_uc, L"Progid", L"PICathunder.Image"))
+                    reg_delete_tree_hkcu(k_uc);
+                _snwprintf(k_cls, 127, L"Software\\Classes\\%ls", kExts[i]);
+                k_cls[127] = L'\0';
+                if (reg_str_equals_hkcu(k_cls, NULL, L"PICathunder.Image")) {
+                    if (RegOpenKeyExW(HKEY_CURRENT_USER, k_cls, 0, KEY_WRITE, &hk) == ERROR_SUCCESS && hk) {
+                        RegDeleteValueW(hk, NULL);
+                        RegCloseKey(hk);
+                    }
+                }
+                if (wine_env && reg_str_equals_root(HKEY_LOCAL_MACHINE, k_cls, NULL, L"PICathunder.Image")) {
+                    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, k_cls, 0, KEY_WRITE, &hk) == ERROR_SUCCESS && hk) {
+                        RegDeleteValueW(hk, NULL);
+                        RegCloseKey(hk);
+                    }
+                }
+            }
+        }
+        if (wine_env) {
+            reg_delete_tree_root(HKEY_LOCAL_MACHINE, L"Software\\Classes\\PICathunder.Image");
+        }
+        reg_delete_tree_hkcu(L"Software\\PICathunder");
+        reg_delete_tree_hkcu(L"Software\\Classes\\PICathunder.Image");
+        reg_delete_tree_hkcu(L"Software\\Classes\\Applications\\picathunder.exe");
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+        return 1;
+    }
+
+    {
+        wchar_t exe[MAX_PATH * 2];
+        wchar_t cmd[MAX_PATH * 2 + 16];
+        wchar_t icon[MAX_PATH * 2 + 16];
+        DWORD len = GetModuleFileNameW(NULL, exe, MAX_PATH * 2);
+        if (len == 0 || len >= MAX_PATH * 2) return 0;
+        exe[len] = L'\0';
+
+        _snwprintf(cmd,  MAX_PATH * 2 + 15, L"\"%ls\" \"%%1\"", exe);
+        cmd[MAX_PATH * 2 + 15] = L'\0';
+        _snwprintf(icon, MAX_PATH * 2 + 15, L"\"%ls\",0", exe);
+        icon[MAX_PATH * 2 + 15] = L'\0';
+
+        if (!reg_set_str_hkcu(L"Software\\Classes\\PICathunder.Image", NULL, L"PICathunder Image")) return 0;
+        if (!reg_set_str_hkcu(L"Software\\Classes\\PICathunder.Image\\DefaultIcon", NULL, icon)) return 0;
+        if (!reg_set_str_hkcu(L"Software\\Classes\\PICathunder.Image\\shell\\open\\command", NULL, cmd)) return 0;
+
+        if (wine_env) {
+            /* Wine merges HKLM\Software\Classes into HKCR and prioritizes it when apps wrote to HKLM */
+            reg_set_str_root(HKEY_LOCAL_MACHINE, L"Software\\Classes\\PICathunder.Image", NULL, L"PICathunder Image");
+            reg_set_str_root(HKEY_LOCAL_MACHINE, L"Software\\Classes\\PICathunder.Image\\DefaultIcon", NULL, icon);
+            reg_set_str_root(HKEY_LOCAL_MACHINE, L"Software\\Classes\\PICathunder.Image\\shell\\open\\command", NULL, cmd);
+        }
+
+        reg_set_str_hkcu(L"Software\\Classes\\Applications\\picathunder.exe", L"FriendlyAppName", L"PICathunder");
+        reg_set_str_hkcu(L"Software\\Classes\\Applications\\picathunder.exe\\DefaultIcon", NULL, icon);
+        reg_set_str_hkcu(L"Software\\Classes\\Applications\\picathunder.exe\\shell\\open\\command", NULL, cmd);
+
+        if (!reg_set_str_hkcu(L"Software\\PICathunder\\Capabilities", L"ApplicationName", L"PICathunder")) return 0;
+        if (!reg_set_str_hkcu(L"Software\\PICathunder\\Capabilities", L"ApplicationDescription", L"Lightweight Image Viewer")) return 0;
+
+        for (i = 0; i < n_exts; i++) {
+            reg_set_str_hkcu(L"Software\\PICathunder\\Capabilities\\FileAssociations", kExts[i], L"PICathunder.Image");
+            reg_set_str_hkcu(L"Software\\Classes\\Applications\\picathunder.exe\\SupportedTypes", kExts[i], L"");
+            if (direct_assoc) {
+                wchar_t k_uc[256], k_cls[128];
+                _snwprintf(k_uc, 255, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\%ls\\UserChoice", kExts[i]);
+                k_uc[255] = L'\0';
+                reg_delete_tree_hkcu(k_uc);
+                reg_set_str_hkcu(k_uc, L"Progid", L"PICathunder.Image");
+                _snwprintf(k_cls, 127, L"Software\\Classes\\%ls", kExts[i]);
+                k_cls[127] = L'\0';
+                reg_set_str_hkcu(k_cls, NULL, L"PICathunder.Image");
+                if (wine_env)
+                    reg_set_str_root(HKEY_LOCAL_MACHINE, k_cls, NULL, L"PICathunder.Image");
+            }
+        }
+
+        if (!reg_set_str_hkcu(L"Software\\RegisteredApplications", L"PICathunder", L"Software\\PICathunder\\Capabilities"))
+            return 0;
+
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, NULL, NULL);
+        return 1;
+    }
+}
+
 static void add_dlg_tooltip(HWND hTT, HWND hDlg, int ctrl_id, const wchar_t *text)
 {
     HWND hCtrl = GetDlgItem(hDlg, ctrl_id);
@@ -660,11 +867,17 @@ static void init_settings_tooltips(HWND hDlg)
         L_(L"\u53F3\u30AF\u30EA\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u73FE\u5728\u306E\u753B\u50CF\u3092\u6E21\u3057\u3066\u8D77\u52D5\u3059\u308B\u5916\u90E8\u30A2\u30D7\u30EA3\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
            L"Third external application launched from the context menu."));
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_ON_EXIT,
-        L_(L"\u7D42\u4E86\u6642\u306B\u81EA\u52D5\u5B9F\u884C\u3059\u308B\u30B3\u30DE\u30F3\u30C9\uFF08\u30D5\u30A1\u30A4\u30E9\u30FC\u9023\u643A\u7528\uFF09\u3002\n\u30B3\u30DE\u30F3\u30C9\u5185\u306E %s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\nPaper Plane xUI (PPx) \u306E\u4F8B: ppcw.exe -r -k *jumppath \"%s\"",
-           L"Command executed automatically on exit (for filer integration).\n%s is replaced with the full path of the last viewed file.\nPaper Plane xUI (PPx) example: ppcw.exe -r -k *jumppath \"%s\""));
+        L_(L"\u30D5\u30A1\u30A4\u30E9\u30FC\u304B\u3089\u753B\u50CF\u3092\u958B\u3044\u3066\u3081\u304F\u3063\u305F\u3042\u3068\u3001PICathunder\u3092\u9589\u3058\u305F\u30BF\u30A4\u30DF\u30F3\u30B0\u3067\n\u30D5\u30A1\u30A4\u30E9\u30FC\u5074\u306E\u30AB\u30FC\u30BD\u30EB\u3092\u300C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u753B\u50CF\u300D\u3078\u81EA\u52D5\u79FB\u52D5\u3059\u308B\u7B49\u306E\u9023\u643A\u306B\u4F7F\u3044\u307E\u3059\u3002\n\u30B3\u30DE\u30F3\u30C9\u5185\u306E %s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\nPaper Plane xUI (PPx) \u306E\u4F8B: ppcw.exe -r -k *jumppath \"%s\"",
+           L"Runs automatically when PICathunder closes, e.g. to move your external filer's cursor to the last viewed image after browsing.\n%s is replaced with the full path of the last viewed file (or archive).\nPaper Plane xUI (PPx) example: ppcw.exe -r -k *jumppath \"%s\""));
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_D2D,
         L_(L"GPU\u3092\u4F7F\u3063\u305FDirect2D\u63CF\u753B\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\uFF08\u65E2\u5B9AOFF\u3002Windows\u5B9F\u6A5F\u5411\u3051\uFF09\u3002\n\u4E0D\u900F\u660E(\u9ED2)\u30FB\u900F\u904E\u98A8\u30FB\u30C1\u30A7\u30C3\u30AF\u67C4\u3067Direct2D\u304C\u52D5\u4F5C\u3057\u3001\u534A\u900F\u660E(Picasa\u98A8)\u306E\u3068\u304D\u306E\u307FGDI\u63CF\u753B\u306B\u306A\u308A\u307E\u3059\u3002",
            L"Use Direct2D GPU rendering instead of GDI (default OFF, for native Windows).\nActive for Opaque Black, Capture Dim, and Checkerboard; Translucent (Picasa) automatically uses GDI."));
+    add_dlg_tooltip(hTT, hDlg, IDC_BTN_REG_APP,
+        L_(L"\u73FE\u5728\u306E\u30E6\u30FC\u30B6\u30FC(HKCU)\u306B\u767B\u9332\u3057\u3001Windows\u306E\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u3084\u300C\u30D7\u30ED\u30B0\u30E9\u30E0\u304B\u3089\u958B\u304F\u300D\u306B\u8868\u793A\u3055\u308C\u308B\u3088\u3046\u306B\u3057\u307E\u3059\uFF08\u7BA1\u7406\u8005\u6A29\u9650\u4E0D\u8981\uFF09\u3002",
+           L"Register PICathunder in HKCU so it appears in Windows 'Default apps' and 'Open with' (no admin rights required)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_BTN_UNREG_APP,
+        L_(L"Windows\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u306E\u767B\u9332\uFF08HKCU\u30EC\u30B8\u30B9\u30C8\u30EA\uFF09\u3092\u524A\u9664\u3057\u307E\u3059\u3002",
+           L"Remove PICathunder's HKCU 'Default apps' registry entries."));
 }
 
 static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam)
@@ -860,6 +1073,40 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
             MessageBoxW(hDlg, msg, L"PICathunder", MB_OK | MB_ICONINFORMATION);
             return TRUE;
         }
+        case IDC_BTN_REG_APP:
+            SetWindowPos(hDlg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (settings_register_default_app(1)) {
+                if (is_wine_or_pre_win8()) {
+                    MessageBoxW(hDlg,
+                        L_(L"\u753B\u50CF\u30D5\u30A1\u30A4\u30EB\u306E\u95A2\u9023\u4ED8\u3051\u3092 PICathunder \u306B\u767B\u9332\u3057\u307E\u3057\u305F\u3002",
+                           L"Associated supported image files with PICathunder."),
+                        L"PICathunder", MB_OK | MB_ICONINFORMATION);
+                } else {
+                    int r = MessageBoxW(hDlg,
+                        L_(L"Windows\u306E\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u4E00\u89A7\u3078\u767B\u9332\u3057\u307E\u3057\u305F\u3002\n\u305D\u306E\u307E\u307EWindows\u306E\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u8A2D\u5B9A\u753B\u9762\u3092\u958B\u304D\u307E\u3059\u304B\uFF1F",
+                           L"Registered PICathunder for Windows 'Default apps'.\nOpen Windows Default Apps settings now?"),
+                        L"PICathunder", MB_YESNO | MB_ICONINFORMATION);
+                    if (r == IDYES) {
+                        ShellExecuteW(hDlg, L"open", L"ms-settings:defaultapps", NULL, NULL, SW_SHOWNORMAL);
+                    }
+                }
+            } else {
+                MessageBoxW(hDlg,
+                    L_(L"\u30EC\u30B8\u30B9\u30C8\u30EA\u3078\u306E\u767B\u9332\u306B\u5931\u6557\u3057\u307E\u3057\u305F\u3002",
+                       L"Failed to register in Windows registry."),
+                    L"PICathunder", MB_OK | MB_ICONERROR);
+            }
+            SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            return TRUE;
+        case IDC_BTN_UNREG_APP:
+            SetWindowPos(hDlg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            settings_register_default_app(0);
+            MessageBoxW(hDlg,
+                L_(L"Windows\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u306E\u767B\u9332\u3092\u89E3\u9664\u3057\u307E\u3057\u305F\u3002",
+                   L"Unregistered PICathunder from Windows 'Default apps'."),
+                L"PICathunder", MB_OK | MB_ICONINFORMATION);
+            SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            return TRUE;
         case IDOK:
             if (s) {
                 static const int color_vals[5] = { 16, 32, 64, 2, 4 };
@@ -965,7 +1212,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     dt.style = DS_MODALFRAME | DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU;
     dt.cdit = 0;
     dt.cx = 524;
-    dt.cy = 278;
+    dt.cy = 294;
 
     db_write(&b, &dt, sizeof(dt));
     db_word(&b, 0); /* menu */
@@ -1015,8 +1262,8 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 180, y + 26, 44, 80, IDC_CMB_SPEED, ATOM_COMBO, L""); item_count++;
 
     /* Language selector (bottom-left) */
-    db_add_item(&b, SS_LEFT, 12, 254, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
-    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 252, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 12, 270, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 268, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
 
     /* Right Column (x=266, w=250): Decoder & Cache, Folders & External Apps */
     y = 8;
@@ -1064,9 +1311,12 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
 
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 228, 240, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B (\u65E2\u5B9AOFF\u30FBWin\u5B9F\u6A5F\u5411\u3051)", L"Direct2D GPU Render (Default OFF, Windows)")); item_count++;
 
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 274, 245, 134, 15, IDC_BTN_REG_APP,   ATOM_BUTTON, L_(L"Windows\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u306B\u767B\u9332", L"Register as Default App")); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 414, 245,  94, 15, IDC_BTN_UNREG_APP, ATOM_BUTTON, L_(L"\u767B\u9332\u89E3\u9664", L"Unregister")); item_count++;
+
     /* OK / Cancel */
-    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 254, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 254, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
+    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 270, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 270, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
 
     ((DLGTEMPLATE *)b.data)->cdit = item_count;
     ret = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, parent, settings_dlg_proc, (LPARAM)s);

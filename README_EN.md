@@ -162,9 +162,17 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `SusieExtRules` | *(empty)* | Per-plugin extension rules (e.g. `ifwebp.sph=*.webp;*.avif`) |
 | `ExternalApp1`–`3` | *(empty)* | External application executables (labels: `ExternalApp1Name`–`3`) |
 
-### External Filer Integration (On-Exit Command Examples)
+### External Filer Integration (On-Exit Command: Purpose & Examples)
 
-Set `On Exit Cmd` in Settings (`OnExitCommand` in `picathunder.ini`) or pass `--on-exit` on the command line to send the full path of the last viewed file (`%s` or `%1`) back to your filer on exit (CLI `--on-exit` takes priority over INI).
+When you launch a viewer from an external filer and browse through many images, closing the viewer normally leaves the filer's cursor back on the first image you opened.
+
+By setting `On Exit Cmd` in Settings (`OnExitCommand` in `picathunder.ini`) or passing `--on-exit` on the command line, **PICathunder automatically executes the command on exit with `%s` (or `%1`) replaced by the full path of the last viewed file** (or the archive file itself when viewing inside an archive).
+
+Typical uses:
+- Automatically sync your external filer's cursor to the last viewed image when closing PICathunder
+- Pass the last viewed file path to a custom script or another tool on exit
+
+CLI `--on-exit` takes priority over `OnExitCommand` in `picathunder.ini` for that session without overwriting the saved setting.
 
 - **Paper Plane xUI (PPx)** (jump PPc cursor to the last viewed file on exit):
   - In Settings (`On Exit Cmd`) or `picathunder.ini`:
@@ -179,6 +187,10 @@ Set `On Exit Cmd` in Settings (`OnExitCommand` in `picathunder.ini`) or pass `--
   ```ini
   OnExitCommand=TOTALCMD64.EXE /O /S /L="%s"
   ```
+
+### Registering in Windows "Default apps"
+
+Click `Register as Default App` in Settings (or run `picathunder.exe --register`) to register PICathunder and its supported image extensions under `HKCU` (no administrator privileges required), making it selectable in Windows "Default apps" and "Open with". Use `Unregister` (or `--unregister`) to remove the registry entries.
 
 ## Build
 

@@ -13477,10 +13477,20 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     QueryPerformanceFrequency(&g_app.qpc_freq);
     load_settings();
 
-    /* Headless CLI batch convert/resize/autolevel mode (e.g. from PPx) */
+    /* Headless CLI batch convert/resize/autolevel mode (e.g. from PPx) and --register/--unregister */
     {
         LPWSTR *bargv = CommandLineToArgvW(GetCommandLineW(), &argc);
         if (bargv) {
+            if (argc >= 2 && (_wcsicmp(bargv[1], L"--register") == 0 || _wcsicmp(bargv[1], L"/register") == 0)) {
+                int ok = settings_register_default_app(1);
+                LocalFree(bargv);
+                return ok ? 0 : 1;
+            }
+            if (argc >= 2 && (_wcsicmp(bargv[1], L"--unregister") == 0 || _wcsicmp(bargv[1], L"/unregister") == 0)) {
+                settings_register_default_app(0);
+                LocalFree(bargv);
+                return 0;
+            }
             int brc = run_cli_batch_mode(argc, bargv);
             LocalFree(bargv);
             if (brc >= 0)
