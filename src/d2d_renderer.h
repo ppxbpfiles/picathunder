@@ -30,6 +30,12 @@ void d2d_renderer_invalidate_backdrop(void);
 /* Discards HWND render target (call on window mode switch or disabling D2D). */
 void d2d_renderer_discard_target(void);
 
+/* Pre-uploads next page's BGR24 image into a secondary GPU bitmap slot. */
+void d2d_renderer_preupload(const wchar_t *path, const uint8_t *bgr24, int iw, int ih, int stride);
+
+/* Promotes pre-uploaded GPU bitmap to active slot if path matches. Returns 1 on hit. */
+int  d2d_renderer_promote_preuploaded(const wchar_t *path, uint64_t img_ver);
+
 /* Renders BGR24 image onto hwnd via Direct2D GPU hardware acceleration.
    Returns 1 on success, 0 if unavailable/lost (caller should fall back to GDI). */
 int d2d_renderer_draw(

@@ -1,4 +1,4 @@
-# PICathunder (v0.1.5)
+# PICathunder (v0.1.6)
 
 [日本語 README](README.md)
 
@@ -142,10 +142,12 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `SpreadMode` | `0` | `1`: 2-page spread, `0`: Single page |
 | `AutoSpreadArchive` | `0` | `1`: Auto-enable 2-page spread when opening archives, `0`: Manual |
 | `CoverSinglePage` | `1` | `1`: Show page 1 (cover) solo in spread mode, `0`: Spread from page 1 |
+| `AutoTrimMargins` | `0` | `1`: Non-destructive display-only white margin trimming (`Shift+W` or context menu) |
 | `MangaRTL` | `1` | `1`: Right-to-left (Japanese manga), `0`: Left-to-right |
 | `PageFlipEffect` | `1` | `1`: Page-turn animation enabled, `0`: Off |
 | `PageFlipSpreadOnly` | `1` | `1`: Animate page-turn in spread mode only, `0`: Also in single page |
 | `PageFlipDurationMs` | `520` | Page-turn animation duration in ms (`100`–`2000`) |
+| `PageFlipStyle` | `0` | Page-turn effect style (`0`: Book Flip, `1`: Crossfade, `2`: Slide, `3`: Blinds, `4`: Zoom Fade, `5`: Random) |
 | `ColorManagement` | `1` | `1`: ICC color management enabled, `0`: Off |
 | `UseDirect2D` | `0` | `1`: Direct2D GPU rendering (`--d2d`), `0`: GDI (default) |
 | `SingleInstance` | `0` | `1`: Reuse existing window, `0`: Allow multiple instances |

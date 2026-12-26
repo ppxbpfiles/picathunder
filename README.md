@@ -1,4 +1,4 @@
-# PICathunder (v0.1.5)
+# PICathunder (v0.1.6)
 
 [English README](README_EN.md)
 
@@ -188,10 +188,12 @@ ExternalApp1Name=外部ソフト1
 | `SpreadMode` | `0` | `1`: 見開き 2 ページ表示、`0`: 単ページ |
 | `AutoSpreadArchive` | `0` | `1`: 書庫を開いたときだけ自動で見開き 2 ページ表示、`0`: 通常設定に従う |
 | `CoverSinglePage` | `1` | `1`: 見開き表示時に先頭ページ（表紙）を単独表示、`0`: 1 ページ目から見開き |
+| `AutoTrimMargins` | `0` | `1`: 表示時のみ白い余白を自動カット（元ファイルは変更しない、`Shift+W` または右クリックメニューで切替） |
 | `MangaRTL` | `1` | `1`: 右綴じ（日本漫画順）、`0`: 左綴じ |
 | `PageFlipEffect` | `1` | `1`: ページめくり演出あり、`0`: なし |
 | `PageFlipSpreadOnly` | `1` | `1`: 見開き 2 ページ表示時のみめくり演出、`0`: 単ページ時も演出 |
 | `PageFlipDurationMs` | `520` | ページめくり演出の時間（ミリ秒、`100`〜`2000`） |
+| `PageFlipStyle` | `0` | ページめくり演出の種類（`0`: 本めくり、`1`: クロスフェード、`2`: スライド、`3`: ブラインド、`4`: ズームフェード、`5`: ランダム） |
 | `ColorManagement` | `1` | `1`: ICC カラーマネジメント有効、`0`: 無効 |
 | `UseDirect2D` | `0` | `1`: Direct2D による GPU 描画を有効化（既定 `0` = GDI、Windows 実機向け。`--d2d` でも起動可） |
 | `SingleInstance` | `0` | `1`: 二重起動を防止し既存ウィンドウで開く、`0`: 複数起動を許可 |

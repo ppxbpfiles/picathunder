@@ -37,6 +37,7 @@ enum {
     IDC_CHK_FLIP_SPRD  = 1114,
     IDC_CHK_AUTO_SPRD  = 1115,
     IDC_CHK_COVER_SNGL = 1125,
+    IDC_CMB_FLIP_STYLE = 1153,
 
     IDC_CHK_THUNDER    = 1120,
     IDC_CMB_COLORS     = 1121,
@@ -898,6 +899,9 @@ static HWND init_settings_tooltips(HWND hDlg)
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_FLIP_MS,
         L_(L"\u30DA\u30FC\u30B8\u3081\u304F\u308A\u30A2\u30CB\u30E1\u30FC\u30B7\u30E7\u30F3\u306E\u518D\u751F\u6642\u9593\uFF08100\u301C2000\u30DF\u30EA\u79D2\uFF09\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
            L"Duration of the page-flip animation in milliseconds (100-2000)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CMB_FLIP_STYLE,
+        L_(L"\u30DA\u30FC\u30B8\u5207\u308A\u66FF\u3048\u6642\u306E\u6F14\u51FA\u30B9\u30BF\u30A4\u30EB\u3092\u9078\u3073\u307E\u3059\uFF08\u30DA\u30FC\u30B8\u3081\u304F\u308A / \u30AF\u30ED\u30B9\u30D5\u30A7\u30FC\u30C9 / \u30B9\u30E9\u30A4\u30C9 / \u30D6\u30E9\u30A4\u30F3\u30C9 / \u30BA\u30FC\u30E0 / \u30E9\u30F3\u30C0\u30E0\uFF09\u3002",
+           L"Transition effect style (Book Flip / Crossfade / Slide / Blinds / Zoom / Random)."));
 
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_THUNDER,
         L_(L"\u753B\u50CF\u3092\u5207\u308A\u66FF\u3048\u308B\u305F\u3073\u306B\u30EC\u30C8\u30ED\u98A8\uFF08PIC\u7A32\u59BB\uFF09\u63CF\u753B\u6F14\u51FA\u3092\u518D\u751F\u3057\u307E\u3059\uFF08E\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
@@ -1102,6 +1106,25 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         _snwprintf(num, 31, L"%d", s->page_flip_dur_ms);
         num[31] = L'\0';
         SetDlgItemTextW(hDlg, IDC_EDIT_FLIP_MS, num);
+        {
+            static const wchar_t *kFlipJa[6] = {
+                L"\u30DA\u30FC\u30B8\u3081\u304F\u308A",
+                L"\u30AF\u30ED\u30B9\u30D5\u30A7\u30FC\u30C9",
+                L"\u30B9\u30E9\u30A4\u30C9",
+                L"\u30D6\u30E9\u30A4\u30F3\u30C9",
+                L"\u30BA\u30FC\u30E0",
+                L"\u30E9\u30F3\u30C0\u30E0"
+            };
+            static const wchar_t *kFlipEn[6] = {
+                L"Book Flip", L"Crossfade", L"Slide", L"Blinds", L"Zoom", L"Random"
+            };
+            HWND hFs = GetDlgItem(hDlg, IDC_CMB_FLIP_STYLE);
+            int fsel = s->page_flip_style;
+            for (i = 0; i < 6; i++)
+                SendMessageW(hFs, CB_ADDSTRING, 0, (LPARAM)L_(kFlipJa[i], kFlipEn[i]));
+            if (fsel < 0 || fsel > 5) fsel = 0;
+            SendMessageW(hFs, CB_SETCURSEL, (WPARAM)fsel, 0);
+        }
 
         CheckDlgButton(hDlg, IDC_CHK_THUNDER,    s->thunder_enabled   ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_PSEUDO4,    s->pseudo4_enabled   ? BST_CHECKED : BST_UNCHECKED);
@@ -1317,6 +1340,8 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 if (d < 100) d = 100;
                 if (d > 2000) d = 2000;
                 s->page_flip_dur_ms = d;
+                sel = (int)SendDlgItemMessageW(hDlg, IDC_CMB_FLIP_STYLE, CB_GETCURSEL, 0, 0);
+                if (sel >= 0 && sel <= 5) s->page_flip_style = sel;
 
                 s->thunder_enabled   = (IsDlgButtonChecked(hDlg, IDC_CHK_THUNDER)    == BST_CHECKED) ? 1 : 0;
                 s->pseudo4_enabled   = (IsDlgButtonChecked(hDlg, IDC_CHK_PSEUDO4)    == BST_CHECKED) ? 1 : 0;
@@ -1413,8 +1438,10 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 26, 116, 12, IDC_CHK_COVER_SNGL, ATOM_BUTTON, L_(L"\u8868\u7D19(1\u679A\u76EE)\u3092\u5358\u72EC\u8868\u793A", L"Single-Page Cover")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 40, 116, 12, IDC_CHK_FLIP_FX,   ATOM_BUTTON, L_(L"\u3081\u304F\u308A\u6F14\u51FA (A)", L"Page Flip FX (A)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 40, 116, 12, IDC_CHK_FLIP_SPRD, ATOM_BUTTON, L_(L"2\u753B\u9762\u6642\u306E\u307F\u6F14\u51FA", L"Spread Mode Only")); item_count++;
-    db_add_item(&b, SS_LEFT, 16, y + 55, 76, 10, 0xFFFF, ATOM_STATIC, L_(L"\u3081\u304F\u308A\u6642\u9593 (ms):", L"Flip Duration (ms):")); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 94, y + 53, 44, 13, IDC_EDIT_FLIP_MS, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 16, y + 55, 64, 10, 0xFFFF, ATOM_STATIC, L_(L"\u6642\u9593 (ms):", L"Duration(ms):")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 82, y + 53, 40, 13, IDC_EDIT_FLIP_MS, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 128, y + 55, 24, 10, 0xFFFF, ATOM_STATIC, L_(L"\u6F14\u51FA:", L"Style:")); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 154, y + 53, 96, 96, IDC_CMB_FLIP_STYLE, ATOM_COMBO, L""); item_count++;
 
     y = 216;
     db_add_item(&b, BS_GROUPBOX, 8, y, 250, 60, 0xFFFF, ATOM_BUTTON, L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8", L"Effects")); item_count++;

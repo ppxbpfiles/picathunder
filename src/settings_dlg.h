@@ -33,6 +33,7 @@ typedef struct PicaSettings {
     int     page_flip_fx;
     int     page_flip_spread_only;
     int     page_flip_dur_ms;
+    int     page_flip_style; /* 0=book, 1=fade, 2=slide, 3=blinds, 4=zoom, 5=random */
     int     thunder_enabled;
     int     num_colors;
     int     speed_level;

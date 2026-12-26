@@ -3,6 +3,7 @@
 #include <d2d1.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 typedef HRESULT (WINAPI *PFN_D2D1CreateFactory)(
     D2D1_FACTORY_TYPE factoryType,
@@ -26,6 +27,11 @@ static ID2D1Bitmap           *g_bmp = NULL;
 static uint64_t               g_bmp_ver = 0;
 static int                    g_bmp_w = 0;
 static int                    g_bmp_h = 0;
+
+static ID2D1Bitmap           *g_next_bmp = NULL;
+static wchar_t                g_next_path[MAX_PATH * 2];
+static int                    g_next_w = 0;
+static int                    g_next_h = 0;
 
 static ID2D1Bitmap           *g_bg_bmp = NULL;
 static HBITMAP                g_bg_hbm = NULL;
@@ -76,6 +82,17 @@ void d2d_renderer_invalidate_image(void)
     g_bmp_h = 0;
 }
 
+static void release_next_bitmap(void)
+{
+    if (g_next_bmp) {
+        ID2D1Bitmap_Release(g_next_bmp);
+        g_next_bmp = NULL;
+    }
+    g_next_path[0] = L'\0';
+    g_next_w = 0;
+    g_next_h = 0;
+}
+
 void d2d_renderer_invalidate_backdrop(void)
 {
     if (g_bg_bmp) {
@@ -89,6 +106,7 @@ void d2d_renderer_discard_target(void)
 {
     int i;
     d2d_renderer_invalidate_image();
+    release_next_bitmap();
     d2d_renderer_invalidate_backdrop();
     for (i = 0; i < 2; i++) {
         if (g_br_checker[i]) {
@@ -170,26 +188,25 @@ static int ensure_render_target(HWND hwnd, int cw, int ch)
     return 1;
 }
 
-static int ensure_bitmap(const uint8_t *bgr24, int iw, int ih, int stride, uint64_t img_ver)
+static ID2D1Bitmap *upload_bgr24_to_gpu(const uint8_t *bgr24, int iw, int ih, int stride)
 {
     size_t need_bytes;
     int y, x;
     D2D1_SIZE_U bsz;
     D2D1_BITMAP_PROPERTIES bprops;
+    ID2D1Bitmap *bmp = NULL;
     HRESULT hr;
 
-    if (g_bmp && g_bmp_ver == img_ver && g_bmp_w == iw && g_bmp_h == ih && img_ver != 0)
-        return 1;
-
-    d2d_renderer_invalidate_image();
+    if (!g_rt || !bgr24 || iw <= 0 || ih <= 0)
+        return NULL;
 
     need_bytes = (size_t)iw * (size_t)ih * 4u;
     if (need_bytes == 0)
-        return 0;
+        return NULL;
     if (need_bytes > g_bgra_cap) {
         uint8_t *nb = (uint8_t *)realloc(g_bgra_scratch, need_bytes);
         if (!nb)
-            return 0;
+            return NULL;
         g_bgra_scratch = nb;
         g_bgra_cap = need_bytes;
     }
@@ -216,15 +233,61 @@ static int ensure_bitmap(const uint8_t *bgr24, int iw, int ih, int stride, uint6
     bprops.dpiY = 96.0f;
 
     hr = ID2D1HwndRenderTarget_CreateBitmap(
-        g_rt, bsz, g_bgra_scratch, (UINT32)(iw * 4), &bprops, &g_bmp);
-    if (FAILED(hr) || !g_bmp) {
-        g_bmp = NULL;
+        g_rt, bsz, g_bgra_scratch, (UINT32)(iw * 4), &bprops, &bmp);
+    if (FAILED(hr) || !bmp)
+        return NULL;
+    return bmp;
+}
+
+static int ensure_bitmap(const uint8_t *bgr24, int iw, int ih, int stride, uint64_t img_ver)
+{
+    if (g_bmp && g_bmp_ver == img_ver && g_bmp_w == iw && g_bmp_h == ih && img_ver != 0)
+        return 1;
+
+    d2d_renderer_invalidate_image();
+    g_bmp = upload_bgr24_to_gpu(bgr24, iw, ih, stride);
+    if (!g_bmp)
         return 0;
-    }
 
     g_bmp_ver = img_ver;
     g_bmp_w = iw;
     g_bmp_h = ih;
+    return 1;
+}
+
+void d2d_renderer_preupload(const wchar_t *path, const uint8_t *bgr24, int iw, int ih, int stride)
+{
+    ID2D1Bitmap *bmp;
+    if (!g_rt || !path || !path[0] || !bgr24 || iw <= 0 || ih <= 0)
+        return;
+    if (g_next_bmp && g_next_w == iw && g_next_h == ih && _wcsicmp(g_next_path, path) == 0)
+        return;
+    release_next_bitmap();
+    bmp = upload_bgr24_to_gpu(bgr24, iw, ih, stride);
+    if (!bmp)
+        return;
+    g_next_bmp = bmp;
+    g_next_w = iw;
+    g_next_h = ih;
+    wcsncpy(g_next_path, path, MAX_PATH * 2 - 1);
+    g_next_path[MAX_PATH * 2 - 1] = L'\0';
+}
+
+int d2d_renderer_promote_preuploaded(const wchar_t *path, uint64_t img_ver)
+{
+    if (!g_next_bmp || !path || !path[0] || img_ver == 0)
+        return 0;
+    if (_wcsicmp(g_next_path, path) != 0)
+        return 0;
+    d2d_renderer_invalidate_image();
+    g_bmp = g_next_bmp;
+    g_bmp_ver = img_ver;
+    g_bmp_w = g_next_w;
+    g_bmp_h = g_next_h;
+    g_next_bmp = NULL;
+    g_next_path[0] = L'\0';
+    g_next_w = 0;
+    g_next_h = 0;
     return 1;
 }
 
