@@ -290,7 +290,10 @@ static ID2D1BitmapBrush *ensure_checker_brush_d2d(int pink)
 
 static ID2D1Bitmap *ensure_backdrop_bitmap_d2d(HBITMAP hbm_bg)
 {
-    DIBSECTION ds;
+    BITMAP bm;
+    BITMAPINFO bmi;
+    HDC hdc;
+    uint8_t *buf;
     D2D1_SIZE_U bsz;
     D2D1_BITMAP_PROPERTIES bprops;
     HRESULT hr;
@@ -301,16 +304,34 @@ static ID2D1Bitmap *ensure_backdrop_bitmap_d2d(HBITMAP hbm_bg)
         return g_bg_bmp;
 
     d2d_renderer_invalidate_backdrop();
-    memset(&ds, 0, sizeof(ds));
-    if (GetObjectW(hbm_bg, sizeof(ds), &ds) != (int)sizeof(ds) ||
-        !ds.dsBm.bmBits || ds.dsBm.bmBitsPixel != 32 ||
-        ds.dsBm.bmWidth <= 0 || ds.dsBm.bmHeight <= 0 ||
-        ds.dsBmih.biHeight >= 0) {
+    memset(&bm, 0, sizeof(bm));
+    if (GetObjectW(hbm_bg, sizeof(bm), &bm) != (int)sizeof(bm) ||
+        bm.bmWidth <= 0 || bm.bmHeight <= 0) {
         return NULL;
     }
 
-    bsz.width = (UINT32)ds.dsBm.bmWidth;
-    bsz.height = (UINT32)ds.dsBm.bmHeight;
+    buf = (uint8_t *)malloc((size_t)bm.bmWidth * (size_t)bm.bmHeight * 4u);
+    if (!buf)
+        return NULL;
+
+    memset(&bmi, 0, sizeof(bmi));
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = bm.bmWidth;
+    bmi.bmiHeader.biHeight = -bm.bmHeight; /* top-down BGRA */
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    hdc = GetDC(NULL);
+    if (!hdc || !GetDIBits(hdc, hbm_bg, 0, (UINT)bm.bmHeight, buf, &bmi, DIB_RGB_COLORS)) {
+        if (hdc) ReleaseDC(NULL, hdc);
+        free(buf);
+        return NULL;
+    }
+    ReleaseDC(NULL, hdc);
+
+    bsz.width = (UINT32)bm.bmWidth;
+    bsz.height = (UINT32)bm.bmHeight;
     memset(&bprops, 0, sizeof(bprops));
     bprops.pixelFormat.format = DXGI_FORMAT_B8G8R8A8_UNORM;
     bprops.pixelFormat.alphaMode = D2D1_ALPHA_MODE_IGNORE;
@@ -318,7 +339,8 @@ static ID2D1Bitmap *ensure_backdrop_bitmap_d2d(HBITMAP hbm_bg)
     bprops.dpiY = 96.0f;
 
     hr = ID2D1HwndRenderTarget_CreateBitmap(
-        g_rt, bsz, ds.dsBm.bmBits, (UINT32)ds.dsBm.bmWidthBytes, &bprops, &g_bg_bmp);
+        g_rt, bsz, buf, (UINT32)(bm.bmWidth * 4), &bprops, &g_bg_bmp);
+    free(buf);
     if (FAILED(hr) || !g_bg_bmp) {
         g_bg_bmp = NULL;
         return NULL;
