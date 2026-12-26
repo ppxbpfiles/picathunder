@@ -55,6 +55,9 @@ enum {
     IDC_BTN_EXT2       = 1137,
     IDC_EDIT_EXT3      = 1138,
     IDC_BTN_EXT3       = 1139,
+    IDC_EDIT_EXT1_NAME = 1150,
+    IDC_EDIT_EXT2_NAME = 1151,
+    IDC_EDIT_EXT3_NAME = 1152,
     IDC_EDIT_ON_EXIT   = 1147,
     IDC_BTN_REG_APP    = 1148,
     IDC_BTN_UNREG_APP  = 1149,
@@ -940,6 +943,15 @@ static HWND init_settings_tooltips(HWND hDlg)
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_SUSIE,
         L_(L"\u8FFD\u52A0\u306ESusie\u30D7\u30E9\u30B0\u30A4\u30F3(*.sph)\u30847z.dll\u3092\u8AAD\u307F\u8FBC\u3080\u30D5\u30A9\u30EB\u30C0\u3092\u6307\u5B9A\u3057\u307E\u3059\uFF08\u7A7A\u6B04\u6642\u306F\u65E2\u5B9A\u30D5\u30A9\u30EB\u30C0\u306E\u307F\uFF09\u3002",
            L"Optional extra folder to load Susie plugins (*.sph) and 7z.dll."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_EXT1_NAME,
+        L_(L"\u5916\u90E8\u30BD\u30D5\u30C81\u306E\u30E1\u30CB\u30E5\u30FC\u8868\u793A\u540D\u3002\u7A7A\u6B04\u306E\u3068\u304D\u306F\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u540D\u3092\u81EA\u52D5\u8868\u793A\u3057\u307E\u3059\u3002",
+           L"Menu label for External App 1. Leave blank to auto-display the executable name."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_EXT2_NAME,
+        L_(L"\u5916\u90E8\u30BD\u30D5\u30C82\u306E\u30E1\u30CB\u30E5\u30FC\u8868\u793A\u540D\u3002\u7A7A\u6B04\u306E\u3068\u304D\u306F\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u540D\u3092\u81EA\u52D5\u8868\u793A\u3057\u307E\u3059\u3002",
+           L"Menu label for External App 2. Leave blank to auto-display the executable name."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_EXT3_NAME,
+        L_(L"\u5916\u90E8\u30BD\u30D5\u30C83\u306E\u30E1\u30CB\u30E5\u30FC\u8868\u793A\u540D\u3002\u7A7A\u6B04\u306E\u3068\u304D\u306F\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u540D\u3092\u81EA\u52D5\u8868\u793A\u3057\u307E\u3059\u3002",
+           L"Menu label for External App 3. Leave blank to auto-display the executable name."));
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_EXT1,
         L_(L"\u53F3\u30AF\u30EA\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u73FE\u5728\u306E\u753B\u50CF\u3092\u6E21\u3057\u3066\u8D77\u52D5\u3059\u308B\u5916\u90E8\u30A2\u30D7\u30EA(.exe)\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
            L"External application (.exe) launched with the current image from the context menu."));
@@ -1112,6 +1124,9 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         SetDlgItemTextW(hDlg, IDC_EDIT_SELECT, s->select_folder);
         SetDlgItemTextW(hDlg, IDC_EDIT_SUSIE,  s->susie_dir);
         SetDlgItemTextW(hDlg, IDC_EDIT_CURVE,  s->curve_file);
+        SetDlgItemTextW(hDlg, IDC_EDIT_EXT1_NAME, s->ext_app_name[0]);
+        SetDlgItemTextW(hDlg, IDC_EDIT_EXT2_NAME, s->ext_app_name[1]);
+        SetDlgItemTextW(hDlg, IDC_EDIT_EXT3_NAME, s->ext_app_name[2]);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT1,   s->ext_app[0]);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT2,   s->ext_app[1]);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT3,   s->ext_app[2]);
@@ -1322,6 +1337,9 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 if (!s->select_folder[0]) wcscpy(s->select_folder, L"_selected");
                 GetDlgItemTextW(hDlg, IDC_EDIT_SUSIE,  s->susie_dir, MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_CURVE,  s->curve_file, MAX_PATH);
+                GetDlgItemTextW(hDlg, IDC_EDIT_EXT1_NAME, s->ext_app_name[0], 64);
+                GetDlgItemTextW(hDlg, IDC_EDIT_EXT2_NAME, s->ext_app_name[1], 64);
+                GetDlgItemTextW(hDlg, IDC_EDIT_EXT3_NAME, s->ext_app_name[2], 64);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT1,   s->ext_app[0], MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT2,   s->ext_app[1], MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT3,   s->ext_app[2], MAX_PATH);
@@ -1443,16 +1461,19 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 28, 138, 13, IDC_EDIT_SUSIE, ATOM_EDIT, L""); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 28, 32, 13, IDC_BTN_SUSIE, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
-    db_add_item(&b, SS_LEFT, 274, y + 46, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E8\u30BD\u30D5\u30C81:", L"Ext App 1:")); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 44, 138, 13, IDC_EDIT_EXT1, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 46, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E81:", L"Ext 1:")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 312, y + 44, 58, 13, IDC_EDIT_EXT1_NAME, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 373, y + 44, 99, 13, IDC_EDIT_EXT1, ATOM_EDIT, L""); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 44, 32, 13, IDC_BTN_EXT1, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
-    db_add_item(&b, SS_LEFT, 274, y + 62, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E8\u30BD\u30D5\u30C82:", L"Ext App 2:")); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 60, 138, 13, IDC_EDIT_EXT2, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 62, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E82:", L"Ext 2:")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 312, y + 60, 58, 13, IDC_EDIT_EXT2_NAME, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 373, y + 60, 99, 13, IDC_EDIT_EXT2, ATOM_EDIT, L""); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 60, 32, 13, IDC_BTN_EXT2, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
-    db_add_item(&b, SS_LEFT, 274, y + 78, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E8\u30BD\u30D5\u30C83:", L"Ext App 3:")); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 76, 138, 13, IDC_EDIT_EXT3, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 78, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E83:", L"Ext 3:")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 312, y + 76, 58, 13, IDC_EDIT_EXT3_NAME, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 373, y + 76, 99, 13, IDC_EDIT_EXT3, ATOM_EDIT, L""); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 76, 32, 13, IDC_BTN_EXT3, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
     db_add_item(&b, SS_LEFT, 274, y + 94, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u7D42\u4E86\u6642\u30B3\u30DE\u30F3\u30C9:", L"On Exit Cmd:")); item_count++;

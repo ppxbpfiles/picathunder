@@ -885,11 +885,11 @@ static void load_settings(void)
     img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude, g_app.susie_ext_rules);
     zip_reader_set_dll_dir(g_app.susie_dir);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp1", L"", g_app.ext_app[0], MAX_PATH, ini);
-    GetPrivateProfileStringW(L"picathunder", L"ExternalApp1Name", L"\u5916\u90E8\u30BD\u30D5\u30C81", g_app.ext_app_name[0], 64, ini);
+    GetPrivateProfileStringW(L"picathunder", L"ExternalApp1Name", L"", g_app.ext_app_name[0], 64, ini);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp2", L"", g_app.ext_app[1], MAX_PATH, ini);
-    GetPrivateProfileStringW(L"picathunder", L"ExternalApp2Name", L"\u5916\u90E8\u30BD\u30D5\u30C82", g_app.ext_app_name[1], 64, ini);
+    GetPrivateProfileStringW(L"picathunder", L"ExternalApp2Name", L"", g_app.ext_app_name[1], 64, ini);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp3", L"", g_app.ext_app[2], MAX_PATH, ini);
-    GetPrivateProfileStringW(L"picathunder", L"ExternalApp3Name", L"\u5916\u90E8\u30BD\u30D5\u30C83", g_app.ext_app_name[2], 64, ini);
+    GetPrivateProfileStringW(L"picathunder", L"ExternalApp3Name", L"", g_app.ext_app_name[2], 64, ini);
     GetPrivateProfileStringW(L"picathunder", L"OnExitCommand", L"", g_app.on_exit_cmd, MAX_PATH * 4, ini);
 }
 
@@ -1045,8 +1045,11 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"SusieExclude",  g_app.susie_exclude,  ini);
     WritePrivateProfileStringW(L"picathunder", L"SusieExtRules", g_app.susie_ext_rules, ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp1", g_app.ext_app[0], ini);
+    WritePrivateProfileStringW(L"picathunder", L"ExternalApp1Name", g_app.ext_app_name[0], ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp2", g_app.ext_app[1], ini);
+    WritePrivateProfileStringW(L"picathunder", L"ExternalApp2Name", g_app.ext_app_name[1], ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp3", g_app.ext_app[2], ini);
+    WritePrivateProfileStringW(L"picathunder", L"ExternalApp3Name", g_app.ext_app_name[2], ini);
     WritePrivateProfileStringW(L"picathunder", L"OnExitCommand", g_app.on_exit_cmd, ini);
 }
 
@@ -2110,6 +2113,58 @@ static void move_current_to_select_folder(void)
         msg[127] = L'\0';
         show_toast(msg);
     }
+}
+
+static void format_ext_app_menu_label(int slot, wchar_t *out, size_t cap)
+{
+    const wchar_t *custom;
+    const wchar_t *p;
+    wchar_t exe[MAX_PATH];
+    const wchar_t *base, *dot;
+    size_t len;
+
+    if (!out || cap < 2) return;
+    out[0] = L'\0';
+    if (slot < 0 || slot >= 3) return;
+
+    custom = g_app.ext_app_name[slot];
+    if (custom[0] &&
+        wcscmp(custom, L"\u5916\u90E8\u30BD\u30D5\u30C81") != 0 &&
+        wcscmp(custom, L"\u5916\u90E8\u30BD\u30D5\u30C82") != 0 &&
+        wcscmp(custom, L"\u5916\u90E8\u30BD\u30D5\u30C83") != 0) {
+        wcsncpy(out, custom, cap - 1);
+        out[cap - 1] = L'\0';
+        return;
+    }
+
+    p = g_app.ext_app[slot];
+    while (*p == L' ' || *p == L'\t') p++;
+    if (*p == L'"') {
+        const wchar_t *q = wcschr(p + 1, L'"');
+        len = q ? (size_t)(q - (p + 1)) : wcslen(p + 1);
+        p++;
+    } else {
+        len = wcslen(p);
+    }
+    if (len >= MAX_PATH) len = MAX_PATH - 1;
+    memcpy(exe, p, len * sizeof(wchar_t));
+    exe[len] = L'\0';
+
+    base = basename_w(exe);
+    dot = wcsrchr(base, L'.');
+    if (dot && (_wcsicmp(dot, L".exe") == 0 || _wcsicmp(dot, L".bat") == 0 || _wcsicmp(dot, L".cmd") == 0)) {
+        wchar_t stem[MAX_PATH];
+        size_t slen = (size_t)(dot - base);
+        if (slen >= MAX_PATH) slen = MAX_PATH - 1;
+        memcpy(stem, base, slen * sizeof(wchar_t));
+        stem[slen] = L'\0';
+        _snwprintf(out, cap - 1, L_(L"%ls \u3067\u958B\u304F", L"Open with %ls"), stem);
+    } else if (base[0]) {
+        _snwprintf(out, cap - 1, L_(L"%ls \u3067\u958B\u304F", L"Open with %ls"), base);
+    } else {
+        _snwprintf(out, cap - 1, L_(L"\u5916\u90E8\u30BD\u30D5\u30C8%d", L"External App %d"), slot + 1);
+    }
+    out[cap - 1] = L'\0';
 }
 
 static void launch_external_app(int slot)
@@ -10618,6 +10673,9 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(ps.ext_app[0], g_app.ext_app[0], MAX_PATH - 1);
     wcsncpy(ps.ext_app[1], g_app.ext_app[1], MAX_PATH - 1);
     wcsncpy(ps.ext_app[2], g_app.ext_app[2], MAX_PATH - 1);
+    wcsncpy(ps.ext_app_name[0], g_app.ext_app_name[0], 63);
+    wcsncpy(ps.ext_app_name[1], g_app.ext_app_name[1], 63);
+    wcsncpy(ps.ext_app_name[2], g_app.ext_app_name[2], 63);
     wcsncpy(ps.on_exit_cmd, g_app.on_exit_cmd, MAX_PATH * 4 - 1);
 
     {
@@ -10706,6 +10764,9 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(g_app.ext_app[0], ps.ext_app[0], MAX_PATH - 1);
     wcsncpy(g_app.ext_app[1], ps.ext_app[1], MAX_PATH - 1);
     wcsncpy(g_app.ext_app[2], ps.ext_app[2], MAX_PATH - 1);
+    wcsncpy(g_app.ext_app_name[0], ps.ext_app_name[0], 63); g_app.ext_app_name[0][63] = L'\0';
+    wcsncpy(g_app.ext_app_name[1], ps.ext_app_name[1], 63); g_app.ext_app_name[1][63] = L'\0';
+    wcsncpy(g_app.ext_app_name[2], ps.ext_app_name[2], 63); g_app.ext_app_name[2][63] = L'\0';
     wcsncpy(g_app.on_exit_cmd, ps.on_exit_cmd, MAX_PATH * 4 - 1);
     g_app.on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
 
@@ -10936,9 +10997,12 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
         AppendMenuW(hFile, MF_STRING, IDM_COPY_PATH,   L_(L"\u30D1\u30B9\u3092\u30B3\u30D4\u30FC (Ctrl+C)", L"Copy Path (Ctrl+C)"));
         AppendMenuW(hFile, MF_STRING, IDM_REVEAL_EXP,  L_(L"\u30A8\u30AF\u30B9\u30D7\u30ED\u30FC\u30E9\u3067\u8868\u793A (Ctrl+E)", L"Show in Explorer (Ctrl+E)"));
         AppendMenuW(hFile, MF_STRING, IDM_OPEN_SHELL,  L_(L"\u898F\u5B9A\u306E\u30A2\u30D7\u30EA\u3067\u958B\u304F", L"Open with Default App"));
-        if (g_app.ext_app[0][0]) AppendMenuW(hFile, MF_STRING, IDM_EXT_APP1, g_app.ext_app_name[0]);
-        if (g_app.ext_app[1][0]) AppendMenuW(hFile, MF_STRING, IDM_EXT_APP2, g_app.ext_app_name[1]);
-        if (g_app.ext_app[2][0]) AppendMenuW(hFile, MF_STRING, IDM_EXT_APP3, g_app.ext_app_name[2]);
+        {
+            wchar_t ext_lbl[128];
+            if (g_app.ext_app[0][0]) { format_ext_app_menu_label(0, ext_lbl, 128); AppendMenuW(hFile, MF_STRING, IDM_EXT_APP1, ext_lbl); }
+            if (g_app.ext_app[1][0]) { format_ext_app_menu_label(1, ext_lbl, 128); AppendMenuW(hFile, MF_STRING, IDM_EXT_APP2, ext_lbl); }
+            if (g_app.ext_app[2][0]) { format_ext_app_menu_label(2, ext_lbl, 128); AppendMenuW(hFile, MF_STRING, IDM_EXT_APP3, ext_lbl); }
+        }
 
         AppendMenuW(hm, MF_STRING, IDM_FIT_ZOOM,  L_(L"\u753B\u9762\u30D5\u30A3\u30C3\u30C8 / \u7B49\u500D (C)", L"Fit / 100% Zoom (C)"));
         AppendMenuW(hm, MF_STRING, IDM_ROT_LEFT,  L_(L"\u5DE6\u306B90\u5EA6\u56DE\u8EE2 (L)", L"Rotate Left 90\u00B0 (L)"));

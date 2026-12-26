@@ -45,6 +45,7 @@ typedef struct PicaSettings {
     wchar_t susie_dir[MAX_PATH];
     wchar_t curve_file[MAX_PATH];
     wchar_t ext_app[3][MAX_PATH];
+    wchar_t ext_app_name[3][64];
     wchar_t on_exit_cmd[MAX_PATH * 4];
 } PicaSettings;
 
