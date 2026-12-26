@@ -50,9 +50,16 @@ int img_edit_resize_dialog(HWND parent, int cur_w, int cur_h, int *out_w, int *o
 
 /* Drawing & annotation tools (all coordinates in image pixel space). */
 void img_edit_draw_line(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color, int thickness);
+void img_edit_draw_arrow(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color, int thickness);
 void img_edit_fill_rect(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color);
+void img_edit_mosaic_rect(LoadedImage *img, int x0, int y0, int x1, int y1, int block_sz);
 void img_edit_flood_fill(LoadedImage *img, int sx, int sy, COLORREF color, int tolerance);
 int  img_edit_draw_text(LoadedImage *img, int x, int y, const wchar_t *text, COLORREF color, int font_px);
 int  img_edit_text_dialog(HWND parent, wchar_t *out_text, size_t out_cap, int *io_font_px);
+
+/* Adds a solid border/padding of px pixels on all four sides. */
+int  img_edit_add_border(LoadedImage *img, int px, COLORREF color);
+int  img_edit_border_dialog(HWND parent, int *io_px, COLORREF *io_color);
+int  img_edit_jpeg_quality_dialog(HWND parent, int *io_quality);
 
 #endif /* PICATHUNDER_IMG_EDIT_H */

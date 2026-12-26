@@ -1027,6 +1027,71 @@ void img_edit_draw_line(LoadedImage *img, int x0, int y0, int x1, int y1, COLORR
     }
 }
 
+void img_edit_draw_arrow(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color, int thickness)
+{
+    double dx, dy, len, ux, uy, px, py, hlen, hw;
+    double tx, ty, lx, ly, rx, ry;
+    int bx, by, minx, maxx, miny, maxy, y, x;
+    uint8_t red = GetRValue(color), g = GetGValue(color), b = GetBValue(color);
+
+    if (!img || !img->bgr) return;
+    if (thickness < 1) thickness = 1;
+    dx = (double)(x1 - x0);
+    dy = (double)(y1 - y0);
+    len = sqrt(dx * dx + dy * dy);
+    if (len < 2.0) {
+        img_edit_draw_line(img, x0, y0, x1, y1, color, thickness);
+        return;
+    }
+
+    ux = dx / len;
+    uy = dy / len;
+    px = -uy;
+    py =  ux;
+
+    hlen = (double)thickness * 4.5;
+    if (hlen < 14.0) hlen = 14.0;
+    if (hlen > len * 0.65) hlen = len * 0.65;
+    hw = hlen * 0.45;
+
+    bx = (int)((double)x1 - ux * hlen * 0.72 + 0.5);
+    by = (int)((double)y1 - uy * hlen * 0.72 + 0.5);
+    img_edit_draw_line(img, x0, y0, bx, by, color, thickness);
+
+    tx = (double)x1;
+    ty = (double)y1;
+    lx = tx - ux * hlen + px * hw;
+    ly = ty - uy * hlen + py * hw;
+    rx = tx - ux * hlen - px * hw;
+    ry = ty - uy * hlen - py * hw;
+
+    minx = (int)floor(tx < lx ? (tx < rx ? tx : rx) : (lx < rx ? lx : rx));
+    maxx = (int)ceil (tx > lx ? (tx > rx ? tx : rx) : (lx > rx ? lx : rx));
+    miny = (int)floor(ty < ly ? (ty < ry ? ty : ry) : (ly < ry ? ly : ry));
+    maxy = (int)ceil (ty > ly ? (ty > ry ? ty : ry) : (ly > ry ? ly : ry));
+    if (minx < 0) minx = 0;
+    if (miny < 0) miny = 0;
+    if (maxx >= img->w) maxx = img->w - 1;
+    if (maxy >= img->h) maxy = img->h - 1;
+
+    for (y = miny; y <= maxy; y++) {
+        uint8_t *row = img->bgr + (size_t)y * (size_t)img->stride;
+        double pyc = (double)y + 0.5;
+        for (x = minx; x <= maxx; x++) {
+            double pxc = (double)x + 0.5;
+            double e0 = (lx - tx) * (pyc - ty) - (ly - ty) * (pxc - tx);
+            double e1 = (rx - lx) * (pyc - ly) - (ry - ly) * (pxc - lx);
+            double e2 = (tx - rx) * (pyc - ry) - (ty - ry) * (pxc - rx);
+            if ((e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) ||
+                (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0)) {
+                row[x * 3 + 0] = b;
+                row[x * 3 + 1] = g;
+                row[x * 3 + 2] = red;
+            }
+        }
+    }
+}
+
 void img_edit_fill_rect(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color)
 {
     uint8_t red = GetRValue(color), g = GetGValue(color), b = GetBValue(color);
@@ -1044,6 +1109,53 @@ void img_edit_fill_rect(LoadedImage *img, int x0, int y0, int x1, int y1, COLORR
             row[x * 3 + 0] = b;
             row[x * 3 + 1] = g;
             row[x * 3 + 2] = red;
+        }
+    }
+}
+
+void img_edit_mosaic_rect(LoadedImage *img, int x0, int y0, int x1, int y1, int block_sz)
+{
+    int by, bx, y, x;
+    if (!img || !img->bgr) return;
+    if (block_sz < 4) block_sz = 4;
+    if (block_sz > 128) block_sz = 128;
+    if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= img->w) x1 = img->w - 1;
+    if (y1 >= img->h) y1 = img->h - 1;
+    if (x0 > x1 || y0 > y1) return;
+
+    for (by = y0; by <= y1; by += block_sz) {
+        int by_end = by + block_sz - 1;
+        if (by_end > y1) by_end = y1;
+        for (bx = x0; bx <= x1; bx += block_sz) {
+            int bx_end = bx + block_sz - 1;
+            uint64_t sb = 0, sg = 0, sr = 0, cnt = 0;
+            uint8_t ab, ag, ar;
+            if (bx_end > x1) bx_end = x1;
+            for (y = by; y <= by_end; y++) {
+                const uint8_t *row = img->bgr + (size_t)y * (size_t)img->stride;
+                for (x = bx; x <= bx_end; x++) {
+                    sb += row[x * 3 + 0];
+                    sg += row[x * 3 + 1];
+                    sr += row[x * 3 + 2];
+                    cnt++;
+                }
+            }
+            if (cnt == 0) continue;
+            ab = (uint8_t)(sb / cnt);
+            ag = (uint8_t)(sg / cnt);
+            ar = (uint8_t)(sr / cnt);
+            for (y = by; y <= by_end; y++) {
+                uint8_t *row = img->bgr + (size_t)y * (size_t)img->stride;
+                for (x = bx; x <= bx_end; x++) {
+                    row[x * 3 + 0] = ab;
+                    row[x * 3 + 1] = ag;
+                    row[x * 3 + 2] = ar;
+                }
+            }
         }
     }
 }
@@ -1543,6 +1655,382 @@ int img_edit_crop_rect_dialog(HWND parent, int img_w, int img_h, int *io_x, int 
 
     if (st.accepted) {
         *io_x = st.x; *io_y = st.y; *io_w = st.w; *io_h = st.h;
+        return 1;
+    }
+    return 0;
+}
+
+/* -------------------------------------------------------------------------
+ * Border / padding + modal Border dialog + modal JPEG quality dialog
+ * ------------------------------------------------------------------------- */
+
+int img_edit_add_border(LoadedImage *img, int px, COLORREF color)
+{
+    int sw, sh, nw, nh, nstride, y, x;
+    uint8_t *buf;
+    uint8_t b = GetBValue(color), g = GetGValue(color), r = GetRValue(color);
+
+    if (!img || !img->bgr || img->w <= 0 || img->h <= 0 || px < 1 || px > 500)
+        return 0;
+    sw = img->w;
+    sh = img->h;
+    nw = sw + px * 2;
+    nh = sh + px * 2;
+    if (nw > 16384 || nh > 16384)
+        return 0;
+
+    nstride = (nw * 3 + 3) & ~3;
+    buf = (uint8_t *)malloc((size_t)nstride * (size_t)nh);
+    if (!buf)
+        return 0;
+
+    for (y = 0; y < nh; y++) {
+        uint8_t *row = buf + (size_t)y * (size_t)nstride;
+        for (x = 0; x < nw; x++) {
+            row[x * 3 + 0] = b;
+            row[x * 3 + 1] = g;
+            row[x * 3 + 2] = r;
+        }
+    }
+    for (y = 0; y < sh; y++) {
+        const uint8_t *srow = img->bgr + (size_t)y * (size_t)img->stride;
+        uint8_t *drow = buf + (size_t)(y + px) * (size_t)nstride + (size_t)px * 3u;
+        memcpy(drow, srow, (size_t)sw * 3u);
+    }
+
+    free(img->bgr);
+    img->bgr = buf;
+    img->w = nw;
+    img->h = nh;
+    img->stride = nstride;
+    return 1;
+}
+
+typedef struct BorderDlgState {
+    int      px;
+    COLORREF color;
+    int      accepted;
+    HWND     hw_px;
+    HWND     hw_col;
+} BorderDlgState;
+
+enum {
+    IDC_BRD_PX  = 601,
+    IDC_BRD_COL = 602,
+    IDC_BRD_P1  = 603,
+    IDC_BRD_P2  = 604,
+    IDC_BRD_P3  = 605,
+    IDC_BRD_P4  = 606
+};
+
+static LRESULT CALLBACK border_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    static const COLORREF kCols[4] = {
+        RGB(0, 0, 0),
+        RGB(255, 255, 255),
+        RGB(140, 140, 140),
+        RGB(248, 244, 234)
+    };
+    BorderDlgState *st = (BorderDlgState *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+
+    switch (msg) {
+    case WM_CREATE: {
+        CREATESTRUCTW *cs = (CREATESTRUCTW *)lParam;
+        HFONT hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        wchar_t buf[32];
+        int sel = 0, i;
+        st = (BorderDlgState *)cs->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
+
+        CreateWindowW(L"STATIC", L"\u592A\u3055/\u4F59\u767D (px):", WS_CHILD | WS_VISIBLE,
+                      14, 16, 94, 20, hwnd, NULL, cs->hInstance, NULL);
+        _snwprintf(buf, 31, L"%d", st->px);
+        st->hw_px = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", buf,
+                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
+                      112, 13, 92, 23, hwnd, (HMENU)(INT_PTR)IDC_BRD_PX, cs->hInstance, NULL);
+
+        CreateWindowW(L"BUTTON", L"1px",  WS_CHILD | WS_VISIBLE | WS_TABSTOP, 14,  42, 44, 22, hwnd, (HMENU)(INT_PTR)IDC_BRD_P1, cs->hInstance, NULL);
+        CreateWindowW(L"BUTTON", L"2px",  WS_CHILD | WS_VISIBLE | WS_TABSTOP, 62,  42, 44, 22, hwnd, (HMENU)(INT_PTR)IDC_BRD_P2, cs->hInstance, NULL);
+        CreateWindowW(L"BUTTON", L"12px", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 110, 42, 44, 22, hwnd, (HMENU)(INT_PTR)IDC_BRD_P3, cs->hInstance, NULL);
+        CreateWindowW(L"BUTTON", L"32px", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 158, 42, 46, 22, hwnd, (HMENU)(INT_PTR)IDC_BRD_P4, cs->hInstance, NULL);
+
+        CreateWindowW(L"STATIC", L"\u8272:", WS_CHILD | WS_VISIBLE,
+                      14, 76, 40, 20, hwnd, NULL, cs->hInstance, NULL);
+        st->hw_col = CreateWindowW(L"COMBOBOX", L"",
+                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                      62, 73, 142, 120, hwnd, (HMENU)(INT_PTR)IDC_BRD_COL, cs->hInstance, NULL);
+        SendMessageW(st->hw_col, CB_ADDSTRING, 0, (LPARAM)L"\u9ED2 (Black)");
+        SendMessageW(st->hw_col, CB_ADDSTRING, 0, (LPARAM)L"\u767D (White)");
+        SendMessageW(st->hw_col, CB_ADDSTRING, 0, (LPARAM)L"\u30B0\u30EC\u30FC (Gray)");
+        SendMessageW(st->hw_col, CB_ADDSTRING, 0, (LPARAM)L"\u30AF\u30EA\u30FC\u30E0");
+        for (i = 0; i < 4; i++) {
+            if (kCols[i] == st->color) { sel = i; break; }
+        }
+        SendMessageW(st->hw_col, CB_SETCURSEL, (WPARAM)sel, 0);
+
+        CreateWindowW(L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                      44, 112, 76, 26, hwnd, (HMENU)(INT_PTR)IDOK, cs->hInstance, NULL);
+        CreateWindowW(L"BUTTON", L"\u30AD\u30E3\u30F3\u30BB\u30EB", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                      128, 112, 76, 26, hwnd, (HMENU)(INT_PTR)IDCANCEL, cs->hInstance, NULL);
+
+        {
+            HWND child = GetWindow(hwnd, GW_CHILD);
+            while (child) {
+                SendMessageW(child, WM_SETFONT, (WPARAM)hf, FALSE);
+                child = GetWindow(child, GW_HWNDNEXT);
+            }
+        }
+        SetFocus(st->hw_px);
+        SendMessageW(st->hw_px, EM_SETSEL, 0, -1);
+        return 0;
+    }
+
+    case WM_COMMAND:
+        if (!st) break;
+        switch (LOWORD(wParam)) {
+        case IDC_BRD_P1: SetWindowTextW(st->hw_px, L"1");  return 0;
+        case IDC_BRD_P2: SetWindowTextW(st->hw_px, L"2");  return 0;
+        case IDC_BRD_P3: SetWindowTextW(st->hw_px, L"12"); return 0;
+        case IDC_BRD_P4: SetWindowTextW(st->hw_px, L"32"); return 0;
+        case IDOK: {
+            int px = (int)GetDlgItemInt(hwnd, IDC_BRD_PX, NULL, FALSE);
+            int sel = (int)SendMessageW(st->hw_col, CB_GETCURSEL, 0, 0);
+            if (px >= 1 && px <= 500) {
+                st->px = px;
+                st->color = (sel >= 0 && sel < 4) ? kCols[sel] : RGB(0, 0, 0);
+                st->accepted = 1;
+                DestroyWindow(hwnd);
+            } else {
+                MessageBeep(MB_ICONWARNING);
+            }
+            return 0;
+        }
+        case IDCANCEL:
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+int img_edit_border_dialog(HWND parent, int *io_px, COLORREF *io_color)
+{
+    static int cls_reg = 0;
+    WNDCLASSW wc;
+    BorderDlgState st;
+    RECT pr;
+    int dw = 230, dh = 184, x, y;
+    HWND dlg;
+    MSG msg;
+
+    if (!io_px || !io_color) return 0;
+    if (!cls_reg) {
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = border_dlg_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"PicathunderBorderDlg";
+        RegisterClassW(&wc);
+        cls_reg = 1;
+    }
+
+    memset(&st, 0, sizeof(st));
+    st.px = (*io_px >= 1 && *io_px <= 500) ? *io_px : 2;
+    st.color = *io_color;
+
+    GetWindowRect(parent, &pr);
+    x = pr.left + ((pr.right - pr.left) - dw) / 2;
+    y = pr.top  + ((pr.bottom - pr.top) - dh) / 2;
+
+    EnableWindow(parent, FALSE);
+    dlg = CreateWindowExW(
+        WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
+        L"PicathunderBorderDlg",
+        L"\u67A0\u7DDA\u30FB\u4F59\u767D\u8FFD\u52A0",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        x, y, dw, dh,
+        parent, NULL, GetModuleHandleW(NULL), &st);
+
+    if (dlg) {
+        while (IsWindow(dlg) && GetMessageW(&msg, NULL, 0, 0) > 0) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                DestroyWindow(dlg);
+                break;
+            }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+                SendMessageW(dlg, WM_COMMAND, IDOK, 0);
+                continue;
+            }
+            if (!IsDialogMessageW(dlg, &msg)) {
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
+            }
+        }
+    }
+
+    EnableWindow(parent, TRUE);
+    SetForegroundWindow(parent);
+
+    if (st.accepted) {
+        *io_px = st.px;
+        *io_color = st.color;
+        return 1;
+    }
+    return 0;
+}
+
+typedef struct JpgQDlgState {
+    int  q;
+    int  accepted;
+    HWND hw_q;
+} JpgQDlgState;
+
+enum {
+    IDC_JQ_VAL = 621,
+    IDC_JQ_P75 = 622,
+    IDC_JQ_P85 = 623,
+    IDC_JQ_P92 = 624,
+    IDC_JQ_P98 = 625
+};
+
+static LRESULT CALLBACK jpgq_dlg_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    JpgQDlgState *st = (JpgQDlgState *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+
+    switch (msg) {
+    case WM_CREATE: {
+        CREATESTRUCTW *cs = (CREATESTRUCTW *)lParam;
+        HFONT hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        wchar_t buf[16];
+        st = (JpgQDlgState *)cs->lpCreateParams;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)st);
+
+        CreateWindowW(L"STATIC", L"JPEG \u54C1\u8CEA (1-100):", WS_CHILD | WS_VISIBLE,
+                      14, 16, 112, 20, hwnd, NULL, cs->hInstance, NULL);
+        _snwprintf(buf, 15, L"%d", st->q);
+        st->hw_q = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", buf,
+                      WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER,
+                      130, 13, 74, 23, hwnd, (HMENU)(INT_PTR)IDC_JQ_VAL, cs->hInstance, NULL);
+
+        CreateWindowW(L"BUTTON", L"75", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 14,  44, 44, 22, hwnd, (HMENU)(INT_PTR)IDC_JQ_P75, cs->hInstance, NULL);
+        CreateWindowW(L"BUTTON", L"85", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 62,  44, 44, 22, hwnd, (HMENU)(INT_PTR)IDC_JQ_P85, cs->hInstance, NULL);
+        CreateWindowW(L"BUTTON", L"92", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 110, 44, 44, 22, hwnd, (HMENU)(INT_PTR)IDC_JQ_P92, cs->hInstance, NULL);
+        CreateWindowW(L"BUTTON", L"98", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 158, 44, 46, 22, hwnd, (HMENU)(INT_PTR)IDC_JQ_P98, cs->hInstance, NULL);
+
+        CreateWindowW(L"BUTTON", L"\u4FDD\u5B58", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                      44, 80, 76, 26, hwnd, (HMENU)(INT_PTR)IDOK, cs->hInstance, NULL);
+        CreateWindowW(L"BUTTON", L"\u30AD\u30E3\u30F3\u30BB\u30EB", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                      128, 80, 76, 26, hwnd, (HMENU)(INT_PTR)IDCANCEL, cs->hInstance, NULL);
+
+        {
+            HWND child = GetWindow(hwnd, GW_CHILD);
+            while (child) {
+                SendMessageW(child, WM_SETFONT, (WPARAM)hf, FALSE);
+                child = GetWindow(child, GW_HWNDNEXT);
+            }
+        }
+        SetFocus(st->hw_q);
+        SendMessageW(st->hw_q, EM_SETSEL, 0, -1);
+        return 0;
+    }
+
+    case WM_COMMAND:
+        if (!st) break;
+        switch (LOWORD(wParam)) {
+        case IDC_JQ_P75: SetWindowTextW(st->hw_q, L"75"); return 0;
+        case IDC_JQ_P85: SetWindowTextW(st->hw_q, L"85"); return 0;
+        case IDC_JQ_P92: SetWindowTextW(st->hw_q, L"92"); return 0;
+        case IDC_JQ_P98: SetWindowTextW(st->hw_q, L"98"); return 0;
+        case IDOK: {
+            int q = (int)GetDlgItemInt(hwnd, IDC_JQ_VAL, NULL, FALSE);
+            if (q >= 1 && q <= 100) {
+                st->q = q;
+                st->accepted = 1;
+                DestroyWindow(hwnd);
+            } else {
+                MessageBeep(MB_ICONWARNING);
+            }
+            return 0;
+        }
+        case IDCANCEL:
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+int img_edit_jpeg_quality_dialog(HWND parent, int *io_quality)
+{
+    static int cls_reg = 0;
+    WNDCLASSW wc;
+    JpgQDlgState st;
+    RECT pr;
+    int dw = 230, dh = 152, x, y;
+    HWND dlg;
+    MSG msg;
+
+    if (!io_quality) return 0;
+    if (!cls_reg) {
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = jpgq_dlg_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"PicathunderJpgQDlg";
+        RegisterClassW(&wc);
+        cls_reg = 1;
+    }
+
+    memset(&st, 0, sizeof(st));
+    st.q = (*io_quality >= 1 && *io_quality <= 100) ? *io_quality : 92;
+
+    GetWindowRect(parent, &pr);
+    x = pr.left + ((pr.right - pr.left) - dw) / 2;
+    y = pr.top  + ((pr.bottom - pr.top) - dh) / 2;
+
+    EnableWindow(parent, FALSE);
+    dlg = CreateWindowExW(
+        WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
+        L"PicathunderJpgQDlg",
+        L"JPEG \u4FDD\u5B58\u54C1\u8CEA",
+        WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+        x, y, dw, dh,
+        parent, NULL, GetModuleHandleW(NULL), &st);
+
+    if (dlg) {
+        while (IsWindow(dlg) && GetMessageW(&msg, NULL, 0, 0) > 0) {
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+                DestroyWindow(dlg);
+                break;
+            }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+                SendMessageW(dlg, WM_COMMAND, IDOK, 0);
+                continue;
+            }
+            if (!IsDialogMessageW(dlg, &msg)) {
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
+            }
+        }
+    }
+
+    EnableWindow(parent, TRUE);
+    SetForegroundWindow(parent);
+
+    if (st.accepted) {
+        *io_quality = st.q;
         return 1;
     }
     return 0;

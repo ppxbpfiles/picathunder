@@ -138,7 +138,8 @@ enum {
     IDM_TOPMOST          = 2123,
     IDM_FITWIN_TOPMOST   = 2124,
     IDM_GAL_OPEN_FITWIN  = 2125,
-    IDM_NEXT_MONITOR     = 2128
+    IDM_NEXT_MONITOR     = 2128,
+    IDM_STRIP_DOCK       = 2129
 };
 
 #define MODE_BAR_H 28
@@ -157,8 +158,10 @@ enum {
     EDIT_TOOL_CROP,
     EDIT_TOOL_STRAIGHTEN,
     EDIT_TOOL_LINE,
+    EDIT_TOOL_ARROW,
     EDIT_TOOL_PEN,
     EDIT_TOOL_FILL_RECT,
+    EDIT_TOOL_MOSAIC,
     EDIT_TOOL_BUCKET,
     EDIT_TOOL_TEXT
 };
@@ -167,13 +170,16 @@ enum {
     EBAR_CROP = 0,
     EBAR_TILT,
     EBAR_LINE,
+    EBAR_ARROW,
     EBAR_PEN,
     EBAR_RECT,
+    EBAR_MOSAIC,
     EBAR_BUCKET,
     EBAR_TEXT,
     EBAR_COLOR,
     EBAR_SIZE,
     EBAR_UNDO,
+    EBAR_REDO,
     EBAR_DONE,
     EBAR_COUNT
 };
@@ -285,6 +291,7 @@ typedef struct AppState {
     int         saved_fit_window;
     int         filmstrip_enabled;/* 1=show filmstrip above bottom bar */
     int         filmstrip_size;   /* 0=Small (42px), 1=Medium (64px), 2=Large (96px) */
+    int         filmstrip_dock_zoom; /* 1=macOS Dock-style upward hover magnification */
     int         seekbar_in_view;  /* 1=show page seek bar even in View mode */
     int         mode_bar_always;  /* 1=always show mode bar in View/Book too */
     int         top_bar_always;   /* 1=always show top filename bar in View/Book */
@@ -347,8 +354,11 @@ typedef struct AppState {
     RECT        arc_prompt_no_rc;     /* 1=show centered one-key help card (F1 / ?) */
 
     /* Quick image editing, interactive crop, tilt, line/pen/fill/text tools */
-    LoadedImage undo_img;
-    int         has_undo;
+#define EDIT_UNDO_MAX 16
+    LoadedImage undo_stack[EDIT_UNDO_MAX];
+    int         undo_cnt;
+    LoadedImage redo_stack[EDIT_UNDO_MAX];
+    int         redo_cnt;
     int         straighten_mode;
     int         straighten_dragging;
     POINT       straighten_p0;
@@ -510,6 +520,8 @@ typedef struct AppState {
     double      strip_anim_start_ms;
     int         hud_hover_btn;
     int         strip_hover_slot; /* -1 or index into strip_items */
+    int         strip_mouse_in;   /* 1=mouse currently hovering over filmstrip */
+    int         strip_mouse_x;    /* mouse X coordinate over filmstrip for Dock zoom */
     RECT        hud_bar_rect;
     RECT        hud_btn_rects[HUD_COUNT];
     RECT        seek_bar_rect;
@@ -614,7 +626,7 @@ typedef struct AppState {
     int         edit_cmp_loupe_x;
     int         edit_cmp_loupe_y;
     RECT        edit_cmp_cards[2];  /* 0=Before, 1=After */
-    RECT        edit_cmp_btns[16];
+    RECT        edit_cmp_btns[18];
     int         edit_cmp_hover_btn;
 
     /* Multi-touch gesture state (WM_GESTURE) */
@@ -681,6 +693,7 @@ static void load_settings(void)
     g_app.always_on_top   = 0;
     g_app.filmstrip_enabled = 1;
     g_app.filmstrip_size    = 0;
+    g_app.filmstrip_dock_zoom = 1;
     g_app.seekbar_in_view   = 0;
     g_app.mode_bar_always   = 0;
     g_app.top_bar_always    = 0;
@@ -781,6 +794,7 @@ static void load_settings(void)
     g_app.filmstrip_enabled = GetPrivateProfileIntW(L"picathunder", L"Filmstrip", 1, ini) ? 1 : 0;
     g_app.filmstrip_size    = (int)GetPrivateProfileIntW(L"picathunder", L"FilmstripSize", 0, ini);
     if (g_app.filmstrip_size < 0 || g_app.filmstrip_size > 2) g_app.filmstrip_size = 0;
+    g_app.filmstrip_dock_zoom = GetPrivateProfileIntW(L"picathunder", L"FilmstripDockZoom", 1, ini) ? 1 : 0;
     g_app.seekbar_in_view   = GetPrivateProfileIntW(L"picathunder", L"SeekbarInView", 0, ini) ? 1 : 0;
     g_app.mode_bar_always   = GetPrivateProfileIntW(L"picathunder", L"ModeBarAlways", 0, ini) ? 1 : 0;
     g_app.top_bar_always    = GetPrivateProfileIntW(L"picathunder", L"TopBarAlways", 0, ini) ? 1 : 0;
@@ -973,6 +987,7 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"Filmstrip", g_app.filmstrip_enabled ? L"1" : L"0", ini);
     _snwprintf(num, 15, L"%d", g_app.filmstrip_size);
     WritePrivateProfileStringW(L"picathunder", L"FilmstripSize", num, ini);
+    WritePrivateProfileStringW(L"picathunder", L"FilmstripDockZoom", g_app.filmstrip_dock_zoom ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"SeekbarInView", g_app.seekbar_in_view ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"ModeBarAlways", g_app.mode_bar_always ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"TopBarAlways", g_app.top_bar_always ? L"1" : L"0", ini);
@@ -2032,6 +2047,7 @@ static int move_file_to_select_folder(const wchar_t *src_path, wchar_t *out_dest
 
 static void watch_update_for_current(void);
 static void edit_cmp_clear(void);
+static void edit_clear_undo(void);
 static void fit_window_to_current_image(HWND hwnd);
 
 static int load_image_file(const wchar_t *path, int rebuild_dir);
@@ -2419,6 +2435,7 @@ static void start_or_skip_thunder(void)
 
 static void watch_update_for_current(void);
 static void edit_cmp_clear(void);
+static void edit_clear_undo(void);
 static void fit_window_to_current_image(HWND hwnd);
 
 static int load_image_file(const wchar_t *path, int rebuild_dir)
@@ -2539,9 +2556,8 @@ loaded_image_ok:
     g_app.anim_next_ms = 0.0;
     g_app.anim_paused = 0;
     img_loader_free(&g_app.loaded);
-    img_loader_free(&g_app.undo_img);
+    edit_clear_undo();
     edit_cmp_clear();
-    g_app.has_undo = 0;
     g_app.straighten_mode = 0;
     g_app.straighten_dragging = 0;
     g_app.edit_tool = EDIT_TOOL_NONE;
@@ -2878,14 +2894,31 @@ static void edit_cmp_enter(void)
     InvalidateRect(g_app.hwnd, NULL, FALSE);
 }
 
+static void edit_clear_redo(void)
+{
+    int i;
+    for (i = 0; i < g_app.redo_cnt; i++)
+        img_loader_free(&g_app.redo_stack[i]);
+    g_app.redo_cnt = 0;
+}
+
+static void edit_clear_undo(void)
+{
+    int i;
+    for (i = 0; i < g_app.undo_cnt; i++)
+        img_loader_free(&g_app.undo_stack[i]);
+    g_app.undo_cnt = 0;
+    edit_clear_redo();
+}
+
 static void edit_cmp_exit(int apply)
 {
     if (!apply && g_app.edit_orig_img.bgr) {
         img_loader_free(&g_app.loaded);
         g_app.loaded = g_app.edit_orig_img;
         memset(&g_app.edit_orig_img, 0, sizeof(g_app.edit_orig_img));
-        img_loader_free(&g_app.undo_img);
-        g_app.has_undo = 0;
+        edit_clear_undo();
+        g_app.img_ver++;
         rebuild_fx_buffer();
         reset_view_transform();
         show_toast(L"\u7DE8\u96C6\u3092\u7834\u68C4\u3057\u3066\u5143\u306E\u753B\u50CF\u306B\u623B\u3057\u307E\u3057\u305F");
@@ -2899,18 +2932,28 @@ static void edit_cmp_exit(int apply)
 
 static void edit_push_undo(void)
 {
+    LoadedImage snap;
     if (!g_app.has_image || !g_app.loaded.bgr) return;
     if (!g_app.edit_orig_img.bgr) {
         img_edit_clone(&g_app.loaded, &g_app.edit_orig_img);
     }
-    img_loader_free(&g_app.undo_img);
-    g_app.has_undo = img_edit_clone(&g_app.loaded, &g_app.undo_img);
+    edit_clear_redo();
+    memset(&snap, 0, sizeof(snap));
+    if (!img_edit_clone(&g_app.loaded, &snap))
+        return;
+    if (g_app.undo_cnt >= EDIT_UNDO_MAX) {
+        img_loader_free(&g_app.undo_stack[0]);
+        memmove(&g_app.undo_stack[0], &g_app.undo_stack[1], (size_t)(EDIT_UNDO_MAX - 1) * sizeof(LoadedImage));
+        g_app.undo_cnt = EDIT_UNDO_MAX - 1;
+    }
+    g_app.undo_stack[g_app.undo_cnt++] = snap;
 }
 
 static void edit_finish(const wchar_t *toast_msg, int reset_view)
 {
     pic_thunder_free(&g_app.thunder);
     g_app.thunder_active = 0;
+    g_app.img_ver++;
     if (reset_view) reset_view_transform();
     rebuild_fx_buffer();
     if (g_app.edit_tool == EDIT_TOOL_NONE && g_app.edit_orig_img.bgr) {
@@ -2925,15 +2968,52 @@ static void edit_finish(const wchar_t *toast_msg, int reset_view)
 
 static void edit_undo(void)
 {
-    if (!g_app.has_undo || !g_app.undo_img.bgr) {
+    wchar_t msg[64];
+    if (g_app.undo_cnt <= 0 || !g_app.undo_stack[g_app.undo_cnt - 1].bgr) {
         show_toast(L"\u623B\u305B\u308B\u7DE8\u96C6\u5C65\u6B74\u304C\u3042\u308A\u307E\u305B\u3093");
         return;
     }
-    img_loader_free(&g_app.loaded);
-    g_app.loaded = g_app.undo_img;
-    memset(&g_app.undo_img, 0, sizeof(g_app.undo_img));
-    g_app.has_undo = 0;
-    edit_finish(L"\u7DE8\u96C6\u3092\u5143\u306B\u623B\u3057\u307E\u3057\u305F", 1);
+    if (g_app.has_image && g_app.loaded.bgr) {
+        if (g_app.redo_cnt >= EDIT_UNDO_MAX) {
+            img_loader_free(&g_app.redo_stack[0]);
+            memmove(&g_app.redo_stack[0], &g_app.redo_stack[1], (size_t)(EDIT_UNDO_MAX - 1) * sizeof(LoadedImage));
+            g_app.redo_cnt = EDIT_UNDO_MAX - 1;
+        }
+        g_app.redo_stack[g_app.redo_cnt++] = g_app.loaded;
+        memset(&g_app.loaded, 0, sizeof(g_app.loaded));
+    } else {
+        img_loader_free(&g_app.loaded);
+    }
+    g_app.loaded = g_app.undo_stack[--g_app.undo_cnt];
+    memset(&g_app.undo_stack[g_app.undo_cnt], 0, sizeof(LoadedImage));
+    _snwprintf(msg, 63, L"\u5143\u306B\u623B\u3057\u307E\u3057\u305F (\u6B8B\u308A %d)", g_app.undo_cnt);
+    msg[63] = L'\0';
+    edit_finish(msg, 0);
+}
+
+static void edit_redo(void)
+{
+    wchar_t msg[64];
+    if (g_app.redo_cnt <= 0 || !g_app.redo_stack[g_app.redo_cnt - 1].bgr) {
+        show_toast(L"\u3084\u308A\u76F4\u305B\u308B\u5C65\u6B74\u304C\u3042\u308A\u307E\u305B\u3093");
+        return;
+    }
+    if (g_app.has_image && g_app.loaded.bgr) {
+        if (g_app.undo_cnt >= EDIT_UNDO_MAX) {
+            img_loader_free(&g_app.undo_stack[0]);
+            memmove(&g_app.undo_stack[0], &g_app.undo_stack[1], (size_t)(EDIT_UNDO_MAX - 1) * sizeof(LoadedImage));
+            g_app.undo_cnt = EDIT_UNDO_MAX - 1;
+        }
+        g_app.undo_stack[g_app.undo_cnt++] = g_app.loaded;
+        memset(&g_app.loaded, 0, sizeof(g_app.loaded));
+    } else {
+        img_loader_free(&g_app.loaded);
+    }
+    g_app.loaded = g_app.redo_stack[--g_app.redo_cnt];
+    memset(&g_app.redo_stack[g_app.redo_cnt], 0, sizeof(LoadedImage));
+    _snwprintf(msg, 63, L"\u3084\u308A\u76F4\u3057\u307E\u3057\u305F (\u6B8B\u308A %d)", g_app.redo_cnt);
+    msg[63] = L'\0';
+    edit_finish(msg, 0);
 }
 
 static double compute_straighten_angle(POINT p0, POINT p1, int *out_is_vert)
@@ -3020,6 +3100,8 @@ static void edit_set_tool(int tool)
         show_toast(L"\u6C34\u5E73\u30FB\u5782\u76F4\u306B\u3057\u305F\u3044\u8F2A\u90ED\u306B\u6CBF\u3063\u3066\u7DDA\u3092\u30C9\u30E9\u30C3\u30B0 [Esc:\u30AD\u30E3\u30F3\u30BB\u30EB]");
     } else if (tool >= EDIT_TOOL_LINE) {
         g_app.edit_cmp_active = 0;
+    } else if (tool == EDIT_TOOL_NONE && g_app.edit_orig_img.bgr) {
+        g_app.edit_cmp_active = 1;
     }
     InvalidateRect(g_app.hwnd, NULL, FALSE);
 }
@@ -3177,8 +3259,10 @@ static void handle_ebar_click(int btn)
     case EBAR_CROP:   edit_set_tool(EDIT_TOOL_CROP); break;
     case EBAR_TILT:   edit_set_tool(EDIT_TOOL_STRAIGHTEN); break;
     case EBAR_LINE:   edit_set_tool(EDIT_TOOL_LINE); break;
+    case EBAR_ARROW:  edit_set_tool(EDIT_TOOL_ARROW); break;
     case EBAR_PEN:    edit_set_tool(EDIT_TOOL_PEN); break;
     case EBAR_RECT:   edit_set_tool(EDIT_TOOL_FILL_RECT); break;
+    case EBAR_MOSAIC: edit_set_tool(EDIT_TOOL_MOSAIC); break;
     case EBAR_BUCKET: edit_set_tool(EDIT_TOOL_BUCKET); break;
     case EBAR_TEXT:   edit_set_tool(EDIT_TOOL_TEXT); break;
     case EBAR_COLOR:  edit_pick_color(); break;
@@ -3193,6 +3277,7 @@ static void handle_ebar_click(int btn)
         break;
     }
     case EBAR_UNDO: edit_undo(); break;
+    case EBAR_REDO: edit_redo(); break;
     case EBAR_DONE: edit_set_tool(EDIT_TOOL_NONE); break;
     }
 }
@@ -3257,8 +3342,30 @@ static void edit_resize_prompt(void)
     }
 }
 
+static void edit_border_prompt(void)
+{
+    static int last_px = 2;
+    static COLORREF last_col = RGB(0, 0, 0);
+    int ok;
+
+    if (!g_app.has_image || !g_app.loaded.bgr) return;
+    modal_begin(g_app.hwnd);
+    ok = img_edit_border_dialog(g_app.hwnd, &last_px, &last_col);
+    modal_end(g_app.hwnd);
+    if (ok) {
+        edit_push_undo();
+        if (img_edit_add_border(&g_app.loaded, last_px, last_col)) {
+            wchar_t msg[96];
+            _snwprintf(msg, 95, L"\u67A0\u30FB\u4F59\u767D\u3092\u8FFD\u52A0\u3057\u307E\u3057\u305F (%dpx)", last_px);
+            msg[95] = L'\0';
+            edit_finish(msg, 1);
+        }
+    }
+}
+
 static void edit_save_as_dialog(void)
 {
+    static int last_jpg_q = 92;
     OPENFILENAMEW ofn;
     wchar_t buf[MAX_PATH * 2];
     const wchar_t *src = get_real_current_path();
@@ -3291,13 +3398,21 @@ static void edit_save_as_dialog(void)
 
     modal_begin(g_app.hwnd);
     if (GetSaveFileNameW(&ofn)) {
-        if (img_edit_save_file(&g_app.loaded, buf, 92)) {
-            wchar_t msg[128];
-            _snwprintf(msg, 127, L"\u4FDD\u5B58\u3057\u307E\u3057\u305F: %ls", basename_w(buf));
-            msg[127] = L'\0';
-            show_toast(msg);
-        } else {
-            show_toast(L"\u4FDD\u5B58\u306B\u5931\u6557\u3057\u307E\u3057\u305F");
+        int do_save = 1;
+        const wchar_t *ext = wcsrchr(buf, L'.');
+        if (ext && (_wcsicmp(ext, L".jpg") == 0 || _wcsicmp(ext, L".jpeg") == 0 || _wcsicmp(ext, L".jpe") == 0)) {
+            if (!img_edit_jpeg_quality_dialog(g_app.hwnd, &last_jpg_q))
+                do_save = 0;
+        }
+        if (do_save) {
+            if (img_edit_save_file(&g_app.loaded, buf, last_jpg_q)) {
+                wchar_t msg[128];
+                _snwprintf(msg, 127, L"\u4FDD\u5B58\u3057\u307E\u3057\u305F: %ls", basename_w(buf));
+                msg[127] = L'\0';
+                show_toast(msg);
+            } else {
+                show_toast(L"\u4FDD\u5B58\u306B\u5931\u6557\u3057\u307E\u3057\u305F");
+            }
         }
     }
     modal_end(g_app.hwnd);
@@ -4184,19 +4299,64 @@ static void draw_filmstrip(HDC hdc, int cw, int bar_top)
     if (half < 1) half = 1;
     if (half > (MAX_STRIP_ITEMS - 1) / 2) half = (MAX_STRIP_ITEMS - 1) / 2;
 
-    /* Draw outer to inner so center / hovered tiles overlap cleanly */
+    /* Draw outer to inner (or smallest to largest when Dock-zooming) so hovered/center tiles overlap cleanly */
     {
         int order[MAX_STRIP_ITEMS];
+        double ord_scale[MAX_STRIP_ITEMS];
         int n_ord = 0, d;
+        int dock_active = (g_app.filmstrip_dock_zoom && g_app.strip_mouse_in) ? 1 : 0;
+        double max_zoom = (g_app.filmstrip_size == 2) ? 1.45 : (g_app.filmstrip_size == 1 ? 1.75 : 2.15);
+        double dock_rad = (double)thumb_w * 2.6;
+        int max_h_area = dock_active ? (int)((double)cur_h * max_zoom + 0.5) : cur_h;
+
         for (d = half; d >= 1; d--) {
             order[n_ord++] = -d;
             order[n_ord++] =  d;
         }
         order[n_ord++] = 0;
 
+        for (d = 0; d < n_ord; d++) {
+            int vis_off = g_app.manga_rtl ? -order[d] : order[d];
+            int cx_d;
+            double sc = 1.0;
+            if (vis_off == 0)
+                cx_d = center_x;
+            else if (vis_off > 0)
+                cx_d = center_x + cur_w / 2 + gap + (vis_off - 1) * (thumb_w + gap) + thumb_w / 2;
+            else
+                cx_d = center_x - cur_w / 2 - gap + (vis_off + 1) * (thumb_w + gap) - thumb_w / 2;
+
+            if (dock_active) {
+                double dx = fabs((double)(cx_d - g_app.strip_mouse_x));
+                if (dx < dock_rad) {
+                    double u = 1.0 - dx / dock_rad;
+                    double bell = u * u * (3.0 - 2.0 * u);
+                    sc = 1.0 + (max_zoom - 1.0) * bell;
+                }
+            }
+            ord_scale[d] = sc;
+        }
+
+        if (dock_active) {
+            /* Insertion sort by ascending magnification so cursor-nearest thumbnail is always drawn on top */
+            int j;
+            for (d = 1; d < n_ord; d++) {
+                int ko = order[d];
+                double ks = ord_scale[d];
+                j = d - 1;
+                while (j >= 0 && ord_scale[j] > ks) {
+                    order[j + 1] = order[j];
+                    ord_scale[j + 1] = ord_scale[j];
+                    j--;
+                }
+                order[j + 1] = ko;
+                ord_scale[j + 1] = ks;
+            }
+        }
+
         SetRect(&g_app.strip_area_rect,
             0,
-            base_bottom - cur_h - 12,
+            base_bottom - max_h_area - 12,
             cw,
             base_bottom + 4);
 
@@ -4208,13 +4368,14 @@ static void draw_filmstrip(HDC hdc, int cw, int bar_top)
             for (d = 0; d < n_ord; d++) {
                 int dir_idx;
                 int dist;
-                double elapsed, delay_ms, dur_ms, t, ease;
-                int w, h, cx, x, y, slide_px;
-                RECT r;
+                double elapsed, delay_ms, dur_ms, t, ease, dock_sc;
+                int base_w, base_h, w, h, cx, x, y, slide_px;
+                RECT r, hit_r;
                 LoadedImage th;
                 int is_cur, is_hov;
 
                 off = order[d];
+                dock_sc = ord_scale[d];
                 dir_idx = g_app.dir_index + off;
                 if (dir_idx < 0 || dir_idx >= g_app.dir_count)
                     continue;
@@ -4237,8 +4398,15 @@ static void draw_filmstrip(HDC hdc, int cw, int bar_top)
 
                 is_cur = (off == 0);
                 is_hov = (hover_dir_idx >= 0 && hover_dir_idx == dir_idx);
-                w = is_cur ? cur_w : (is_hov ? (thumb_w + 8) : thumb_w);
-                h = is_cur ? cur_h : (is_hov ? (thumb_h + 6) : thumb_h);
+                base_w = is_cur ? cur_w : thumb_w;
+                base_h = is_cur ? cur_h : thumb_h;
+                if (dock_active && dock_sc > 1.001) {
+                    w = (int)((double)base_w * dock_sc + 0.5);
+                    h = (int)((double)base_h * dock_sc + 0.5);
+                } else {
+                    w = is_cur ? cur_w : (is_hov ? (thumb_w + 8) : thumb_w);
+                    h = is_cur ? cur_h : (is_hov ? (thumb_h + 6) : thumb_h);
+                }
 
                 {
                     int vis_off = g_app.manga_rtl ? -off : off;
@@ -4258,13 +4426,15 @@ static void draw_filmstrip(HDC hdc, int cw, int bar_top)
                 slide_px = (int)((1.0 - ease) * (double)(h + 14) + 0.5);
                 x = cx - w / 2;
                 y = base_bottom - h + slide_px;
-                if (is_hov && !is_cur)
+                if (is_hov && !is_cur && !dock_active)
                     y -= 4;
 
                 SetRect(&r, x, y, x + w, y + h);
+                /* Keep click hit-box fixed at unmagnified X slot so clicks never drift during Dock zoom */
+                SetRect(&hit_r, cx - base_w / 2, y, cx + base_w / 2, base_bottom + 2);
 
                 if (count < MAX_STRIP_ITEMS) {
-                    g_app.strip_rects[count] = r;
+                    g_app.strip_rects[count] = dock_active ? hit_r : r;
                     g_app.strip_dir_indices[count] = dir_idx;
                     count++;
                 }
@@ -4276,7 +4446,7 @@ static void draw_filmstrip(HDC hdc, int cw, int bar_top)
                     fill_alpha_rect(hdc, &sh, RGB(0, 0, 0), (BYTE)(110.0 * ease));
                 }
 
-                if (img_cache_get_thumb(g_app.dir_entries[dir_idx].path, &th) && th.bgr && th.w > 0 && th.h > 0) {
+                if (img_cache_get_thumb_fitted(g_app.dir_entries[dir_idx].path, w, h, &th, NULL, NULL) && th.bgr && th.w > 0 && th.h > 0) {
                     /* Center-crop (object-fit: cover) with true undistorted height */
                     int src_x = 0, src_y = 0, src_w = th.w, src_h = th.h;
                     double tile_aspect = (double)w / (double)h;
@@ -8404,17 +8574,19 @@ static void edit_cmp_handle_btn(HWND hwnd, int btn)
     case 8:  edit_set_tool(EDIT_TOOL_CROP); break;
     case 9:  edit_start_straighten(); break;
     case 10: edit_resize_prompt(); break;
-    case 11: edit_undo(); break;
-    case 12:
+    case 11: edit_border_prompt(); break;
+    case 12: edit_set_tool(EDIT_TOOL_TEXT); show_toast(L"\u6587\u5B57\u3092\u5165\u308C\u305F\u3044\u4F4D\u7F6E\u3092\u30AF\u30EA\u30C3\u30AF\uFF08\u4E0A\u90E8\u30D0\u30FC\u3067\u8272\u3084\u30C4\u30FC\u30EB\u5207\u66FF\u53EF\uFF09"); break;
+    case 13: edit_undo(); break;
+    case 14:
         if (g_app.edit_orig_img.bgr) {
             edit_push_undo();
             img_edit_clone(&g_app.edit_orig_img, &g_app.loaded);
             edit_finish(L"\u7DE8\u96C6\u524D\u306E\u72B6\u614B\u306B\u30EA\u30BB\u30C3\u30C8\u3057\u307E\u3057\u305F", 1);
         }
         break;
-    case 13: (void)hwnd; edit_save_as_dialog(); break;
-    case 14: edit_cmp_exit(1); break;
-    case 15: edit_cmp_exit(0); break;
+    case 15: (void)hwnd; edit_save_as_dialog(); break;
+    case 16: edit_cmp_exit(1); break;
+    case 17: edit_cmp_exit(0); break;
     }
 }
 
@@ -8426,13 +8598,14 @@ static void paint_edit_compare(HDC hdc, int cw, int ch)
     int card_h = ch - top_h - bot_h - 16;
     RECT top_r, bot_r;
     int i;
-    static const int bw[16] = { 66, 46, 46, 56, 56, 52, 38, 42, 54, 42, 52, 42, 52, 48, 48, 48 };
-    const wchar_t *blbl[16] = {
+    static const int bw[18] = { 62, 44, 44, 52, 52, 48, 36, 40, 52, 40, 50, 52, 52, 40, 50, 46, 46, 46 };
+    const wchar_t *blbl[18] = {
         L"\u81EA\u52D5\u30EC\u30D9\u30EB",
         L"\u660E\u308B\u3055+", L"\u660E\u308B\u3055-",
         L"\u30B3\u30F3\u30C8+", L"\u30B3\u30F3\u30C8-",
         L"\u30B7\u30E3\u30FC\u30D7", L"\u767D\u9ED2", L"\u53CD\u8EE2",
         L"\u5207\u308A\u629C\u304D", L"\u50BE\u304D", L"\u30EA\u30B5\u30A4\u30BA",
+        L"\u67A0\u30FB\u4F59\u767D", L"\u63CF\u753B\u30FB\u6587\u5B57",
         L"\u623B\u3059", L"\u30EA\u30BB\u30C3\u30C8",
         L"\u4FDD\u5B58", L"\u78BA\u5B9A", L"\u7834\u68C4"
     };
@@ -8440,26 +8613,27 @@ static void paint_edit_compare(HDC hdc, int cw, int ch)
     SetRect(&top_r, 0, y0, cw, top_h);
     fill_alpha_rect(hdc, &top_r, RGB(14, 17, 24), 240);
     {
-        int x = 10;
+        int x = 8;
         SetBkMode(hdc, TRANSPARENT);
         SelectObject(hdc, g_app.hfont_small);
-        for (i = 0; i < 16; i++) {
+        for (i = 0; i < 18; i++) {
             RECT br;
             int w = bw[i];
-            if (i == 13) {
-                int right_need = bw[13] + bw[14] + bw[15] + 24 + (g_app.windowed_mode ? 0 : 84);
+            if (i == 15) {
+                int right_need = bw[15] + bw[16] + bw[17] + 20 + (g_app.windowed_mode ? 0 : 84);
                 int rx = cw - right_need;
-                if (rx > x + 8) x = rx;
+                if (rx > x + 6) x = rx;
             }
             SetRect(&br, x, y0 + 8, x + w, y0 + 34);
             g_app.edit_cmp_btns[i] = br;
-            if (i == 13) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(55, 155, 90) : RGB(40, 120, 70), 235);
-            else if (i == 14) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(65, 135, 225) : RGB(45, 105, 190), 235);
-            else if (i == 15) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(195, 70, 70) : RGB(150, 52, 52), 235);
+            if (i == 12) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(75, 130, 210) : RGB(45, 85, 145), 235);
+            else if (i == 15) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(55, 155, 90) : RGB(40, 120, 70), 235);
+            else if (i == 16) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(65, 135, 225) : RGB(45, 105, 190), 235);
+            else if (i == 17) fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(195, 70, 70) : RGB(150, 52, 52), 235);
             else fill_alpha_rect(hdc, &br, (i == g_app.edit_cmp_hover_btn) ? RGB(62, 74, 96) : RGB(36, 42, 56), 225);
             SetTextColor(hdc, RGB(242, 246, 255));
             DrawTextW(hdc, blbl[i], -1, &br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            x += w + 4;
+            x += w + 3;
         }
     }
 
@@ -9619,13 +9793,63 @@ static void paint_scene(HWND hwnd)
         }
     }
 
-    if ((g_app.edit_tool == EDIT_TOOL_LINE || g_app.edit_tool == EDIT_TOOL_FILL_RECT) && g_app.edit_dragging) {
-        if (g_app.edit_tool == EDIT_TOOL_LINE) {
-            HPEN pen = CreatePen(PS_SOLID, (g_app.edit_thickness > 1 ? g_app.edit_thickness : 1), g_app.edit_color);
+    if ((g_app.edit_tool == EDIT_TOOL_LINE || g_app.edit_tool == EDIT_TOOL_ARROW ||
+         g_app.edit_tool == EDIT_TOOL_FILL_RECT || g_app.edit_tool == EDIT_TOOL_MOSAIC) && g_app.edit_dragging) {
+        if (g_app.edit_tool == EDIT_TOOL_LINE || g_app.edit_tool == EDIT_TOOL_ARROW) {
+            int thk = (g_app.edit_thickness > 1 ? g_app.edit_thickness : 1);
+            HPEN pen = CreatePen(PS_SOLID, thk, g_app.edit_color);
             HGDIOBJ old_p = SelectObject(hMem, pen);
             MoveToEx(hMem, g_app.edit_p0.x, g_app.edit_p0.y, NULL);
             LineTo(hMem, g_app.edit_p1.x, g_app.edit_p1.y);
             SelectObject(hMem, old_p);
+            DeleteObject(pen);
+            if (g_app.edit_tool == EDIT_TOOL_ARROW) {
+                double dx = (double)(g_app.edit_p1.x - g_app.edit_p0.x);
+                double dy = (double)(g_app.edit_p1.y - g_app.edit_p0.y);
+                double len = sqrt(dx * dx + dy * dy);
+                if (len >= 4.0) {
+                    double ux = dx / len, uy = dy / len, px = -uy, py = ux;
+                    double hlen = (double)thk * 4.5;
+                    double hw;
+                    POINT pts[3];
+                    HBRUSH abr;
+                    HPEN apen;
+                    HGDIOBJ ob, op;
+                    if (hlen < 14.0) hlen = 14.0;
+                    if (hlen > len * 0.65) hlen = len * 0.65;
+                    hw = hlen * 0.45;
+                    pts[0].x = g_app.edit_p1.x;
+                    pts[0].y = g_app.edit_p1.y;
+                    pts[1].x = (int)((double)g_app.edit_p1.x - ux * hlen + px * hw + 0.5);
+                    pts[1].y = (int)((double)g_app.edit_p1.y - uy * hlen + py * hw + 0.5);
+                    pts[2].x = (int)((double)g_app.edit_p1.x - ux * hlen - px * hw + 0.5);
+                    pts[2].y = (int)((double)g_app.edit_p1.y - uy * hlen - py * hw + 0.5);
+                    abr = CreateSolidBrush(g_app.edit_color);
+                    apen = CreatePen(PS_SOLID, 1, g_app.edit_color);
+                    ob = SelectObject(hMem, abr);
+                    op = SelectObject(hMem, apen);
+                    Polygon(hMem, pts, 3);
+                    SelectObject(hMem, ob);
+                    SelectObject(hMem, op);
+                    DeleteObject(abr);
+                    DeleteObject(apen);
+                }
+            }
+        } else if (g_app.edit_tool == EDIT_TOOL_MOSAIC) {
+            RECT rr;
+            int x0 = g_app.edit_p0.x, y0 = g_app.edit_p0.y;
+            int x1 = g_app.edit_p1.x, y1 = g_app.edit_p1.y;
+            HPEN pen = CreatePen(PS_DASH, 1, RGB(255, 220, 80));
+            HGDIOBJ old_p, old_b;
+            if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
+            if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
+            SetRect(&rr, x0, y0, x1, y1);
+            fill_alpha_rect(hMem, &rr, RGB(255, 220, 80), 55);
+            old_p = SelectObject(hMem, pen);
+            old_b = SelectObject(hMem, GetStockObject(NULL_BRUSH));
+            Rectangle(hMem, x0, y0, x1, y1);
+            SelectObject(hMem, old_p);
+            SelectObject(hMem, old_b);
             DeleteObject(pen);
         } else {
             RECT rr;
@@ -9690,7 +9914,7 @@ static void paint_scene(HWND hwnd)
     if (g_app.edit_tool != EDIT_TOOL_NONE) {
         wchar_t sz_lbl[24];
         const wchar_t *labels[EBAR_COUNT];
-        static const int widths[EBAR_COUNT] = { 62, 46, 46, 46, 62, 54, 46, 52, 58, 46, 48 };
+        static const int widths[EBAR_COUNT] = { 56, 40, 40, 40, 42, 56, 54, 46, 40, 48, 52, 42, 54, 44 };
         int total_w = 12, x, i;
 
         _snwprintf(sz_lbl, 23, L"\u592A\u3055:%d", g_app.edit_thickness);
@@ -9698,17 +9922,20 @@ static void paint_scene(HWND hwnd)
         labels[EBAR_CROP]   = L"\u5207\u308A\u629C\u304D";
         labels[EBAR_TILT]   = L"\u50BE\u304D";
         labels[EBAR_LINE]   = L"\u76F4\u7DDA";
+        labels[EBAR_ARROW]  = L"\u77E2\u5370";
         labels[EBAR_PEN]    = L"\u30DA\u30F3";
         labels[EBAR_RECT]   = L"\u77E9\u5F62\u5857\u308A";
+        labels[EBAR_MOSAIC] = L"\u30E2\u30B6\u30A4\u30AF";
         labels[EBAR_BUCKET] = L"\u30D0\u30B1\u30C4";
         labels[EBAR_TEXT]   = L"\u6587\u5B57";
         labels[EBAR_COLOR]  = L"\u8272";
         labels[EBAR_SIZE]   = sz_lbl;
         labels[EBAR_UNDO]   = L"\u623B\u3059";
+        labels[EBAR_REDO]   = L"\u3084\u308A\u76F4\u3057";
         labels[EBAR_DONE]   = L"\u5B8C\u4E86";
 
         for (i = 0; i < EBAR_COUNT; i++) total_w += widths[i] + 3;
-        SetRect(&g_app.ebar_bar_rect, (cw - total_w) / 2, 8, (cw + total_w) / 2, 36);
+        SetRect(&g_app.ebar_bar_rect, (cw - total_w) / 2, MODE_BAR_H + 6, (cw + total_w) / 2, MODE_BAR_H + 34);
         fill_alpha_rect(hMem, &g_app.ebar_bar_rect, RGB(14, 18, 26), 225);
 
         x = g_app.ebar_bar_rect.left + 6;
@@ -9720,11 +9947,13 @@ static void paint_scene(HWND hwnd)
                 (i == EBAR_CROP   && g_app.edit_tool == EDIT_TOOL_CROP) ||
                 (i == EBAR_TILT   && g_app.edit_tool == EDIT_TOOL_STRAIGHTEN) ||
                 (i == EBAR_LINE   && g_app.edit_tool == EDIT_TOOL_LINE) ||
+                (i == EBAR_ARROW  && g_app.edit_tool == EDIT_TOOL_ARROW) ||
                 (i == EBAR_PEN    && g_app.edit_tool == EDIT_TOOL_PEN) ||
                 (i == EBAR_RECT   && g_app.edit_tool == EDIT_TOOL_FILL_RECT) ||
+                (i == EBAR_MOSAIC && g_app.edit_tool == EDIT_TOOL_MOSAIC) ||
                 (i == EBAR_BUCKET && g_app.edit_tool == EDIT_TOOL_BUCKET) ||
                 (i == EBAR_TEXT   && g_app.edit_tool == EDIT_TOOL_TEXT);
-            SetRect(&br, x, 11, x + widths[i], 33);
+            SetRect(&br, x, MODE_BAR_H + 9, x + widths[i], MODE_BAR_H + 31);
             g_app.ebar_rects[i] = br;
             if (active)
                 fill_alpha_rect(hMem, &br, RGB(45, 115, 195), 235);
@@ -10209,7 +10438,7 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
         AppendMenuW(hm, MF_STRING, IDM_EDIT_FLIP_V, L_(L"\u4E0A\u4E0B\u53CD\u8EE2", L"Flip Vertical"));
         AppendMenuW(hm, MF_POPUP, (UINT_PTR)hTone,  L_(L"\u8272\u8ABF\u30FB\u30EC\u30D9\u30EB\u88DC\u6B63", L"Tone & Levels"));
         AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hm, MF_STRING | (g_app.has_undo ? 0 : MF_GRAYED),
+        AppendMenuW(hm, MF_STRING | (g_app.undo_cnt > 0 ? 0 : MF_GRAYED),
             IDM_EDIT_UNDO,   L_(L"\u5143\u306B\u623B\u3059 (Ctrl+Z)", L"Undo (Ctrl+Z)"));
         AppendMenuW(hm, MF_STRING, IDM_EDIT_COPY,   L_(L"\u753B\u50CF\u3092\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3078\u30B3\u30D4\u30FC (Ctrl+Shift+C)", L"Copy Image to Clipboard (Ctrl+Shift+C)"));
         AppendMenuW(hm, MF_STRING, IDM_EDIT_SAVE,   L_(L"\u540D\u524D\u3092\u4ED8\u3051\u3066\u4FDD\u5B58... (Ctrl+S)", L"Save As... (Ctrl+S)"));
@@ -10310,6 +10539,7 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
 
         AppendMenuW(hDisp, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),      IDM_INFO_OVL,       L_(L"\u753B\u50CF\u60C5\u5831 (I)", L"Image Info (I)"));
         AppendMenuW(hDisp, MF_STRING | (g_app.filmstrip_enabled ? MF_CHECKED : 0), IDM_FILMSTRIP,      L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7 (B)", L"Filmstrip (B)"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.filmstrip_dock_zoom ? MF_CHECKED : 0), IDM_STRIP_DOCK,   L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7\u62E1\u5927 (Dock\u98A8)", L"Filmstrip Dock Zoom"));
         AppendMenuW(hDisp, MF_STRING | (g_app.seekbar_in_view ? MF_CHECKED : 0),   IDM_SEEKBAR_VIEW,   L_(L"\u8868\u793A\u30E2\u30FC\u30C9\u3067\u3082\u30B7\u30FC\u30AF\u30D0\u30FC\u3092\u8868\u793A", L"Show Seek Bar in View Mode"));
         AppendMenuW(hDisp, MF_STRING | (g_app.tree_visible ? MF_CHECKED : 0),      IDM_FOLDER_TREE,    L_(L"\u30D5\u30A9\u30EB\u30C0\u30C4\u30EA\u30FC (N)", L"Folder Tree (N)"));
         AppendMenuW(hDisp, MF_STRING | (g_app.watch_enabled ? MF_CHECKED : 0),     IDM_WATCH_DIR,      L_(L"\u65B0\u898F\u753B\u50CF\u306E\u81EA\u52D5\u76E3\u8996", L"Auto-Watch New Images"));
@@ -10995,7 +11225,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
-            for (i = 0; i < 16; i++) {
+            for (i = 0; i < 18; i++) {
                 if (PtInRect(&g_app.edit_cmp_btns[i], ept)) { hov = i; break; }
             }
             if (hov != g_app.edit_cmp_hover_btn) {
@@ -11226,6 +11456,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                                        ix, iy, g_app.edit_color, g_app.edit_thickness);
                     g_app.edit_last_img.x = ix;
                     g_app.edit_last_img.y = iy;
+                    g_app.img_ver++;
                     rebuild_fx_buffer();
                 }
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -11296,7 +11527,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
         {
             int zone = g_app.hud_visible
-                ? (g_app.filmstrip_enabled ? 136 : 92)
+                ? (g_app.filmstrip_enabled ? ((g_app.filmstrip_dock_zoom && g_app.strip_mouse_in) ? 210 : 150) : 92)
                 : 56;
             int new_top = is_fitwin_image_only()
                         ? ((y < 24) ? 1 : 0)
@@ -11313,22 +11544,27 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             if (y >= rc.bottom - zone) {
                 int was_vis = g_app.hud_visible;
-                int hb, sh, sk;
+                int hb, sh, sk, new_in;
                 POINT pt_s = { x, y };
                 wake_hud();
                 hb = hit_test_hud(x, y);
                 sh = hit_test_strip(x, y);
                 sk = (!IsRectEmpty(&g_app.seek_bar_rect) && PtInRect(&g_app.seek_bar_rect, pt_s)) ? 1 : 0;
-                if (!was_vis || hb != g_app.hud_hover_btn || sh != g_app.strip_hover_slot || sk != g_app.seek_hover) {
+                new_in = (sh >= 0) ? 1 : 0;
+                if (!was_vis || hb != g_app.hud_hover_btn || sh != g_app.strip_hover_slot || sk != g_app.seek_hover ||
+                    new_in != g_app.strip_mouse_in || (new_in && g_app.filmstrip_dock_zoom && abs(x - g_app.strip_mouse_x) >= 2)) {
                     g_app.hud_hover_btn = hb;
                     g_app.strip_hover_slot = sh;
                     g_app.seek_hover = sk;
+                    g_app.strip_mouse_in = new_in;
+                    if (new_in) g_app.strip_mouse_x = x;
                     need_redraw = 1;
                 }
-            } else if (g_app.hud_hover_btn >= 0 || g_app.strip_hover_slot >= 0 || g_app.seek_hover) {
+            } else if (g_app.hud_hover_btn >= 0 || g_app.strip_hover_slot >= 0 || g_app.seek_hover || g_app.strip_mouse_in) {
                 g_app.hud_hover_btn = -1;
                 g_app.strip_hover_slot = -1;
                 g_app.seek_hover = 0;
+                g_app.strip_mouse_in = 0;
                 need_redraw = 1;
             }
             if (need_redraw)
@@ -11473,7 +11709,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (g_app.edit_cmp_active && g_app.edit_tool == EDIT_TOOL_NONE) {
             POINT ept = { x, y };
             int i;
-            for (i = 0; i < 16; i++) {
+            for (i = 0; i < 18; i++) {
                 if (PtInRect(&g_app.edit_cmp_btns[i], ept)) {
                     edit_cmp_handle_btn(hwnd, i);
                     return 0;
@@ -11602,18 +11838,22 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return 0;
             }
             if (g_app.edit_tool == EDIT_TOOL_TEXT) {
-                int ix, iy;
+                int ix, iy, ok;
                 wchar_t txt[256];
                 screen_to_img_clamped(x, y, &ix, &iy);
-                if (img_edit_text_dialog(hwnd, txt, 256, &g_app.edit_font_px)) {
+                modal_begin(hwnd);
+                ok = img_edit_text_dialog(hwnd, txt, 256, &g_app.edit_font_px);
+                modal_end(hwnd);
+                if (ok) {
                     edit_push_undo();
                     img_edit_draw_text(&g_app.loaded, ix, iy, txt, g_app.edit_color, g_app.edit_font_px);
                     edit_finish(L"\u6587\u5B57\u3092\u8FFD\u52A0\u3057\u307E\u3057\u305F (Ctrl+Z\u3067\u623B\u3059)", 0);
                 }
                 return 0;
             }
-            if (g_app.edit_tool == EDIT_TOOL_LINE || g_app.edit_tool == EDIT_TOOL_PEN ||
-                g_app.edit_tool == EDIT_TOOL_FILL_RECT) {
+            if (g_app.edit_tool == EDIT_TOOL_LINE || g_app.edit_tool == EDIT_TOOL_ARROW ||
+                g_app.edit_tool == EDIT_TOOL_PEN ||
+                g_app.edit_tool == EDIT_TOOL_FILL_RECT || g_app.edit_tool == EDIT_TOOL_MOSAIC) {
                 g_app.edit_dragging = 1;
                 g_app.edit_p0.x = x; g_app.edit_p0.y = y;
                 g_app.edit_p1.x = x; g_app.edit_p1.y = y;
@@ -11624,6 +11864,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     g_app.edit_last_img.x = ix;
                     g_app.edit_last_img.y = iy;
                     img_edit_draw_line(&g_app.loaded, ix, iy, ix, iy, g_app.edit_color, g_app.edit_thickness);
+                    g_app.img_ver++;
                     rebuild_fx_buffer();
                 }
                 SetCapture(hwnd);
@@ -11947,9 +12188,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 edit_push_undo();
                 img_edit_draw_line(&g_app.loaded, ix0, iy0, ix1, iy1, g_app.edit_color, g_app.edit_thickness);
                 edit_finish(NULL, 0);
+            } else if (g_app.edit_tool == EDIT_TOOL_ARROW) {
+                edit_push_undo();
+                img_edit_draw_arrow(&g_app.loaded, ix0, iy0, ix1, iy1, g_app.edit_color, g_app.edit_thickness);
+                edit_finish(NULL, 0);
             } else if (g_app.edit_tool == EDIT_TOOL_FILL_RECT) {
                 edit_push_undo();
                 img_edit_fill_rect(&g_app.loaded, ix0, iy0, ix1, iy1, g_app.edit_color);
+                edit_finish(NULL, 0);
+            } else if (g_app.edit_tool == EDIT_TOOL_MOSAIC) {
+                int blk = g_app.edit_thickness + 8;
+                if (g_app.edit_thickness >= 14) blk = g_app.edit_thickness + 12;
+                edit_push_undo();
+                img_edit_mosaic_rect(&g_app.loaded, ix0, iy0, ix1, iy1, blk);
                 edit_finish(NULL, 0);
             } else if (g_app.edit_tool == EDIT_TOOL_PEN) {
                 edit_finish(NULL, 0);
@@ -12520,6 +12771,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             wake_hud();
             InvalidateRect(hwnd, NULL, FALSE);
             break;
+        case IDM_STRIP_DOCK:
+            g_app.filmstrip_dock_zoom = !g_app.filmstrip_dock_zoom;
+            save_settings();
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
         case IDM_BACKDROP:
             cycle_backdrop_mode(hwnd);
             break;
@@ -12768,10 +13024,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             if (wParam == VK_ESCAPE) { edit_cmp_exit(0); return 0; }
             if (wParam == VK_RETURN) { edit_cmp_exit(1); return 0; }
-            if (wParam == 'Z' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_undo(); return 0; }
+            if (wParam == 'Z' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+                if (GetKeyState(VK_SHIFT) & 0x8000) edit_redo();
+                else edit_undo();
+                return 0;
+            }
             if (wParam == 'S' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_save_as_dialog(); return 0; }
             if (wParam == 'U' && (GetKeyState(VK_SHIFT) & 0x8000)) { edit_cmp_handle_btn(hwnd, 0); return 0; }
-            if (wParam == 'Y' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_set_tool(EDIT_TOOL_CROP); return 0; }
+            if (wParam == 'Y' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_redo(); return 0; }
             if (wParam == 'T' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_start_straighten(); return 0; }
             if (wParam == 'R' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_resize_prompt(); return 0; }
             if (wParam == 'D' && (GetKeyState(VK_CONTROL) & 0x8000)) { edit_set_tool(EDIT_TOOL_LINE); return 0; }
@@ -13314,7 +13574,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case VK_ADD:
         case 'Z': {
             if (GetKeyState(VK_CONTROL) & 0x8000) {
-                edit_undo();
+                if (GetKeyState(VK_SHIFT) & 0x8000) edit_redo();
+                else edit_undo();
                 return 0;
             }
             RECT rc; GetClientRect(hwnd, &rc);
@@ -13395,7 +13656,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         case 'Y':
             if (GetKeyState(VK_CONTROL) & 0x8000) {
-                edit_crop_to_view();
+                if (g_app.redo_cnt > 0 || g_app.edit_tool != EDIT_TOOL_NONE)
+                    edit_redo();
+                else
+                    edit_crop_to_view();
                 return 0;
             }
             return 0;
@@ -14398,14 +14662,12 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     free_dir_list();
     close_active_zip();
     img_loader_free(&g_app.flip_prev);
-    img_loader_free(&g_app.undo_img);
+    edit_clear_undo();
     free(g_app.fx_bgr);
     pic_thunder_free(&g_app.thunder);
     img_loader_free_anim(&g_app.anim);
     img_loader_free(&g_app.loaded);
-    img_loader_free(&g_app.undo_img);
     edit_cmp_clear();
-    g_app.has_undo = 0;
     g_app.straighten_mode = 0;
     g_app.straighten_dragging = 0;
     g_app.edit_tool = EDIT_TOOL_NONE;
