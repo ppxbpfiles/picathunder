@@ -64,6 +64,7 @@ typedef struct LibRawProcessedImage {
 } LibRawProcessedImage;
 
 typedef void *(*lr_init_fn)(unsigned int flags);
+typedef int   (*lr_open_wfile_fn)(void *lr, const wchar_t *fname);
 typedef int   (*lr_open_buffer_fn)(void *lr, const void *buf, size_t size);
 typedef int   (*lr_unpack_fn)(void *lr);
 typedef int   (*lr_unpack_thumb_fn)(void *lr);
@@ -79,6 +80,7 @@ typedef struct LibRawApi {
     int                  loaded;
     HMODULE              mod;
     lr_init_fn           init;
+    lr_open_wfile_fn     open_wfile;
     lr_open_buffer_fn    open_buffer;
     lr_unpack_fn         unpack;
     lr_unpack_thumb_fn   unpack_thumb;
@@ -169,6 +171,7 @@ static int ensure_libraw(void)
     if (m) {
         g_libraw.mod            = m;
         g_libraw.init           = (lr_init_fn)GetProcAddress(m, "libraw_init");
+        g_libraw.open_wfile     = (lr_open_wfile_fn)GetProcAddress(m, "libraw_open_wfile");
         g_libraw.open_buffer    = (lr_open_buffer_fn)GetProcAddress(m, "libraw_open_buffer");
         g_libraw.unpack         = (lr_unpack_fn)GetProcAddress(m, "libraw_unpack");
         g_libraw.unpack_thumb   = (lr_unpack_thumb_fn)GetProcAddress(m, "libraw_unpack_thumb");
@@ -1146,7 +1149,7 @@ static int load_via_libjpeg_turbo(const wchar_t *path, int max_dim, LoadedImage 
     if (max_dim > 0 && (out->w > max_dim || out->h > max_dim))
         resize_bgr24(out, max_dim);
 
-    if (color_mgmt_get_enabled() && !(max_dim > 0 && max_dim <= 256)) {
+    if (color_mgmt_get_enabled() && !(max_dim > 0 && max_dim <= 768)) {
         uint8_t *icc = NULL;
         size_t icc_sz = 0;
         color_mgmt_extract_jpeg_icc(file_buf, (size_t)fsize.QuadPart, &icc, &icc_sz);
@@ -1219,7 +1222,7 @@ static int decode_jpeg_mem(const uint8_t *data, size_t size, int max_dim, const 
     if (max_dim > 0 && (out->w > max_dim || out->h > max_dim))
         resize_bgr24(out, max_dim);
 
-    if (color_mgmt_get_enabled() && !(max_dim > 0 && max_dim <= 256)) {
+    if (color_mgmt_get_enabled() && !(max_dim > 0 && max_dim <= 768)) {
         uint8_t *icc = NULL;
         size_t icc_sz = 0;
         color_mgmt_extract_jpeg_icc(data, size, &icc, &icc_sz);
@@ -1551,6 +1554,325 @@ static int convert_libraw_bitmap(
     return 1;
 }
 
+#define RAW_MAX_CANDS 24
+
+typedef struct RawJpegCand {
+    uint64_t offset;
+    uint64_t length;
+    int      w;
+    int      h;
+} RawJpegCand;
+
+static uint16_t raw_rd16(const uint8_t *p, int be)
+{
+    return be ? (uint16_t)(((uint16_t)p[0] << 8) | p[1])
+              : (uint16_t)(((uint16_t)p[1] << 8) | p[0]);
+}
+
+static uint32_t raw_rd32(const uint8_t *p, int be)
+{
+    return be ? (((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3])
+              : (((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0]);
+}
+
+static uint64_t raw_rd64be(const uint8_t *p)
+{
+    return ((uint64_t)raw_rd32(p, 1) << 32) | (uint64_t)raw_rd32(p + 4, 1);
+}
+
+static DWORD raw_read_at(HANDLE h, uint64_t file_size, uint64_t off, void *dst, DWORD len)
+{
+    LARGE_INTEGER li;
+    DWORD total = 0;
+    if (off >= file_size || len == 0)
+        return 0;
+    if (off + len > file_size)
+        len = (DWORD)(file_size - off);
+    li.QuadPart = (LONGLONG)off;
+    if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN))
+        return 0;
+    while (total < len) {
+        DWORD rd = 0;
+        if (!ReadFile(h, (uint8_t *)dst + total, len - total, &rd, NULL) || rd == 0)
+            break;
+        total += rd;
+    }
+    return total;
+}
+
+static void raw_add_candidate(
+    HANDLE h,
+    uint64_t file_size,
+    tjhandle tj,
+    uint8_t *peek_buf,
+    DWORD peek_cap,
+    RawJpegCand *cands,
+    int *ncands,
+    uint64_t off,
+    uint64_t len)
+{
+    int i, w = 0, hgt = 0, subsamp = 0, cs = 0;
+    DWORD plen, rd;
+
+    if (*ncands >= RAW_MAX_CANDS || off >= file_size)
+        return;
+    if (len == 0) {
+        uint64_t rem = file_size - off;
+        len = (rem > (24u << 20)) ? (24u << 20) : rem;
+    }
+    if (len < 512 || off + len > file_size) {
+        if (off + 512 > file_size) return;
+        len = file_size - off;
+    }
+    for (i = 0; i < *ncands; i++) {
+        if (cands[i].offset == off) {
+            if (len > cands[i].length) cands[i].length = len;
+            return;
+        }
+    }
+
+    plen = (len < (uint64_t)peek_cap) ? (DWORD)len : peek_cap;
+    rd = raw_read_at(h, file_size, off, peek_buf, plen);
+    if (rd < 16 || peek_buf[0] != 0xFF || peek_buf[1] != 0xD8 || peek_buf[2] != 0xFF)
+        return;
+
+    if (tjDecompressHeader3(tj, peek_buf, (unsigned long)rd, &w, &hgt, &subsamp, &cs) == 0 &&
+        w >= 64 && hgt >= 64 && w <= 16384 && hgt <= 16384) {
+        cands[*ncands].offset = off;
+        cands[*ncands].length = len;
+        cands[*ncands].w = w;
+        cands[*ncands].h = hgt;
+        (*ncands)++;
+    }
+}
+
+static uint32_t raw_ifd_val_u32(const uint8_t *ent, int be)
+{
+    uint16_t type = raw_rd16(ent + 2, be);
+    uint32_t count = raw_rd32(ent + 4, be);
+    if (count == 1 && type == 3)
+        return (uint32_t)raw_rd16(ent + 8, be);
+    return raw_rd32(ent + 8, be);
+}
+
+static void raw_scan_tiff_ifd(
+    HANDLE h,
+    uint64_t file_size,
+    tjhandle tj,
+    uint8_t *peek_buf,
+    DWORD peek_cap,
+    uint64_t tiff_base,
+    int be,
+    uint64_t ifd_rel_off,
+    int depth,
+    uint64_t *visited,
+    int *nvisited,
+    RawJpegCand *cands,
+    int *ncands)
+{
+    int chain = 0;
+    while (ifd_rel_off > 0 && chain < 8 && depth <= 4 && *nvisited < 32 && *ncands < RAW_MAX_CANDS) {
+        uint64_t abs_off = tiff_base + ifd_rel_off;
+        uint8_t cnt_b[2];
+        uint16_t nent;
+        uint8_t *dir_buf;
+        DWORD dir_bytes;
+        uint64_t jpg_off = 0, jpg_len = 0;
+        uint64_t strip_off = 0, strip_len = 0;
+        uint64_t exif_ifd = 0;
+        uint64_t sub_ifds[8];
+        int nsub = 0;
+        uint64_t mk_off = 0, mk_len = 0;
+        int i;
+
+        if (abs_off + 2 > file_size)
+            break;
+        for (i = 0; i < *nvisited; i++) {
+            if (visited[i] == abs_off)
+                return;
+        }
+        visited[(*nvisited)++] = abs_off;
+
+        if (raw_read_at(h, file_size, abs_off, cnt_b, 2) != 2)
+            break;
+        nent = raw_rd16(cnt_b, be);
+        if (nent == 0 || nent > 256)
+            break;
+
+        dir_bytes = (DWORD)nent * 12u + 4u;
+        dir_buf = (uint8_t *)malloc(dir_bytes);
+        if (!dir_buf)
+            break;
+        if (raw_read_at(h, file_size, abs_off + 2, dir_buf, dir_bytes) < (DWORD)nent * 12u) {
+            free(dir_buf);
+            break;
+        }
+
+        for (i = 0; i < (int)nent; i++) {
+            const uint8_t *e = dir_buf + (size_t)i * 12u;
+            uint16_t tag = raw_rd16(e, be);
+            uint16_t type = raw_rd16(e + 2, be);
+            uint32_t count = raw_rd32(e + 4, be);
+            uint32_t val = raw_ifd_val_u32(e, be);
+
+            if (tag == 0x0201) {
+                jpg_off = (uint64_t)val;
+            } else if (tag == 0x0202) {
+                jpg_len = (uint64_t)val;
+            } else if (tag == 0x0111) {
+                if (count == 1) {
+                    strip_off = (uint64_t)val;
+                } else if (count > 1 && (type == 3 || type == 4)) {
+                    uint8_t tmp[4];
+                    DWORD nb = (type == 3) ? 2 : 4;
+                    if (raw_read_at(h, file_size, tiff_base + val, tmp, nb) == nb)
+                        strip_off = (type == 3) ? raw_rd16(tmp, be) : raw_rd32(tmp, be);
+                }
+            } else if (tag == 0x0117) {
+                if (count == 1) {
+                    strip_len = (uint64_t)val;
+                } else if (count > 1 && (type == 3 || type == 4)) {
+                    uint8_t tmp[4];
+                    DWORD nb = (type == 3) ? 2 : 4;
+                    if (raw_read_at(h, file_size, tiff_base + val, tmp, nb) == nb)
+                        strip_len = (type == 3) ? raw_rd16(tmp, be) : raw_rd32(tmp, be);
+                }
+            } else if (tag == 0x002E && count >= 512) {
+                /* Panasonic RW2 embedded JPEG (JpgFromRaw) */
+                raw_add_candidate(h, file_size, tj, peek_buf, peek_cap, cands, ncands,
+                                  tiff_base + raw_rd32(e + 8, be), count);
+            } else if (tag == 0x014A && count >= 1) {
+                if (count == 1) {
+                    if (nsub < 8) sub_ifds[nsub++] = val;
+                } else {
+                    int k, lim = (count > 8) ? 8 : (int)count;
+                    uint8_t sbuf[32];
+                    if (raw_read_at(h, file_size, tiff_base + raw_rd32(e + 8, be), sbuf, (DWORD)(lim * 4)) == (DWORD)(lim * 4)) {
+                        for (k = 0; k < lim && nsub < 8; k++)
+                            sub_ifds[nsub++] = raw_rd32(sbuf + k * 4, be);
+                    }
+                }
+            } else if (tag == 0x8769 && count == 1) {
+                exif_ifd = val;
+            } else if (tag == 0x927C && count >= 18) {
+                mk_off = tiff_base + raw_rd32(e + 8, be);
+                mk_len = count;
+            } else if (tag == 0x0011 && count == 1 && depth > 0) {
+                /* Nikon MakerNote PreviewIFD */
+                if (nsub < 8) sub_ifds[nsub++] = val;
+            }
+        }
+
+        if (jpg_off > 0 && jpg_len >= 512) {
+            raw_add_candidate(h, file_size, tj, peek_buf, peek_cap, cands, ncands,
+                              tiff_base + jpg_off, jpg_len);
+        }
+        if (strip_off > 0 && strip_len >= 512) {
+            raw_add_candidate(h, file_size, tj, peek_buf, peek_cap, cands, ncands,
+                              tiff_base + strip_off, strip_len);
+        }
+
+        for (i = 0; i < nsub; i++) {
+            raw_scan_tiff_ifd(h, file_size, tj, peek_buf, peek_cap, tiff_base, be,
+                              sub_ifds[i], depth + 1, visited, nvisited, cands, ncands);
+        }
+        if (exif_ifd > 0) {
+            raw_scan_tiff_ifd(h, file_size, tj, peek_buf, peek_cap, tiff_base, be,
+                              exif_ifd, depth + 1, visited, nvisited, cands, ncands);
+        }
+        if (mk_off > 0 && mk_len >= 18 && depth < 3) {
+            uint8_t mkh[18];
+            if (raw_read_at(h, file_size, mk_off, mkh, 18) == 18 &&
+                memcmp(mkh, "Nikon\0", 6) == 0 &&
+                ((mkh[10] == 'I' && mkh[11] == 'I') || (mkh[10] == 'M' && mkh[11] == 'M'))) {
+                int mbe = (mkh[10] == 'M');
+                uint32_t mifd = raw_rd32(mkh + 14, mbe);
+                raw_scan_tiff_ifd(h, file_size, tj, peek_buf, peek_cap, mk_off + 10, mbe,
+                                  mifd, depth + 1, visited, nvisited, cands, ncands);
+            }
+        }
+
+        ifd_rel_off = raw_rd32(dir_buf + (size_t)nent * 12u, be);
+        free(dir_buf);
+        chain++;
+    }
+}
+
+static void raw_scan_cr3_moov(
+    HANDLE h,
+    uint64_t file_size,
+    tjhandle tj,
+    uint8_t *peek_buf,
+    DWORD peek_cap,
+    const uint8_t *buf,
+    size_t len,
+    uint64_t buf_file_off,
+    int depth,
+    uint64_t *trak_off,
+    uint64_t *trak_sz,
+    RawJpegCand *cands,
+    int *ncands)
+{
+    size_t pos = 0;
+    if (depth > 8) return;
+
+    while (pos + 8 <= len && *ncands < RAW_MAX_CANDS) {
+        uint64_t bsz = raw_rd32(buf + pos, 1);
+        const uint8_t *typ = buf + pos + 4;
+        size_t hdr = 8;
+        if (bsz == 1) {
+            if (pos + 16 > len) break;
+            bsz = raw_rd64be(buf + pos + 8);
+            hdr = 16;
+        } else if (bsz == 0) {
+            bsz = len - pos;
+        }
+        if (bsz < hdr || pos + bsz > len) break;
+
+        if (memcmp(typ, "PRVW", 4) == 0 || memcmp(typ, "THMB", 4) == 0) {
+            size_t k, lim = (bsz > 48) ? 48 : (size_t)bsz;
+            for (k = hdr; k + 3 < lim; k++) {
+                if (buf[pos + k] == 0xFF && buf[pos + k + 1] == 0xD8 && buf[pos + k + 2] == 0xFF) {
+                    raw_add_candidate(h, file_size, tj, peek_buf, peek_cap, cands, ncands,
+                                      buf_file_off + pos + k, bsz - k);
+                    break;
+                }
+            }
+        } else if (memcmp(typ, "uuid", 4) == 0 && bsz > hdr + 16) {
+            raw_scan_cr3_moov(h, file_size, tj, peek_buf, peek_cap,
+                              buf + pos + hdr + 16, (size_t)(bsz - hdr - 16),
+                              buf_file_off + pos + hdr + 16, depth + 1,
+                              trak_off, trak_sz, cands, ncands);
+        } else if (memcmp(typ, "trak", 4) == 0) {
+            uint64_t toff = 0, tsz = 0;
+            raw_scan_cr3_moov(h, file_size, tj, peek_buf, peek_cap,
+                              buf + pos + hdr, (size_t)(bsz - hdr),
+                              buf_file_off + pos + hdr, depth + 1,
+                              &toff, &tsz, cands, ncands);
+            if (toff > 0 && tsz >= 512) {
+                raw_add_candidate(h, file_size, tj, peek_buf, peek_cap, cands, ncands, toff, tsz);
+            }
+        } else if (memcmp(typ, "mdia", 4) == 0 || memcmp(typ, "minf", 4) == 0 || memcmp(typ, "stbl", 4) == 0) {
+            raw_scan_cr3_moov(h, file_size, tj, peek_buf, peek_cap,
+                              buf + pos + hdr, (size_t)(bsz - hdr),
+                              buf_file_off + pos + hdr, depth + 1,
+                              trak_off, trak_sz, cands, ncands);
+        } else if (memcmp(typ, "stsz", 4) == 0 && trak_sz && bsz >= hdr + 12) {
+            uint32_t ssz = raw_rd32(buf + pos + hdr + 4, 1);
+            uint32_t scnt = raw_rd32(buf + pos + hdr + 8, 1);
+            if (ssz > 0) *trak_sz = ssz;
+            else if (scnt >= 1 && bsz >= hdr + 16) *trak_sz = raw_rd32(buf + pos + hdr + 12, 1);
+        } else if (memcmp(typ, "stco", 4) == 0 && trak_off && bsz >= hdr + 12) {
+            uint32_t cnt = raw_rd32(buf + pos + hdr + 4, 1);
+            if (cnt >= 1) *trak_off = raw_rd32(buf + pos + hdr + 8, 1);
+        } else if (memcmp(typ, "co64", 4) == 0 && trak_off && bsz >= hdr + 16) {
+            uint32_t cnt = raw_rd32(buf + pos + hdr + 4, 1);
+            if (cnt >= 1) *trak_off = raw_rd64be(buf + pos + hdr + 8);
+        }
+        pos += (size_t)bsz;
+    }
+}
+
 static int load_raw_embedded_jpeg_mem(
     const uint8_t *buf,
     size_t sz,
@@ -1558,27 +1880,34 @@ static int load_raw_embedded_jpeg_mem(
     LoadedImage *out)
 {
     tjhandle tj = tjInitDecompress();
-    size_t i, best_pos = 0;
+    const uint8_t *p = buf;
+    const uint8_t *end = (sz > 16) ? (buf + sz - 16) : buf;
+    size_t best_pos = 0;
     uint64_t best_area = 0;
 
     if (!tj)
         return 0;
 
-    for (i = 0; i + 16 < sz; i++) {
-        if (buf[i] == 0xFF && buf[i + 1] == 0xD8 && buf[i + 2] == 0xFF) {
-            uint8_t m = buf[i + 3];
+    while (p < end) {
+        const uint8_t *hit = (const uint8_t *)memchr(p, 0xFF, (size_t)(end - p));
+        if (!hit)
+            break;
+        if (hit[1] == 0xD8 && hit[2] == 0xFF) {
+            uint8_t m = hit[3];
             if ((m >= 0xE0 && m <= 0xEF) || m == 0xDB || m == 0xC0 || m == 0xC4) {
                 int w = 0, h = 0, subsamp = 0, cs = 0;
-                if (tjDecompressHeader3(tj, buf + i, (unsigned long)(sz - i),
+                size_t off = (size_t)(hit - buf);
+                if (tjDecompressHeader3(tj, hit, (unsigned long)(sz - off),
                                         &w, &h, &subsamp, &cs) == 0) {
                     uint64_t area = (uint64_t)w * (uint64_t)h;
                     if (w >= 64 && h >= 64 && area > best_area) {
                         best_area = area;
-                        best_pos = i;
+                        best_pos = off;
                     }
                 }
             }
         }
+        p = hit + 1;
     }
     tjDestroy(tj);
 
@@ -1587,37 +1916,202 @@ static int load_raw_embedded_jpeg_mem(
     return decode_jpeg_mem(buf + best_pos, sz - best_pos, max_dim, L"RAW(Preview)", out);
 }
 
+/* Fast zero-full-file-read RAW preview extractor:
+   Parses TIFF/EXIF IFDs (CR2/NEF/ARW/DNG/ORF/RW2/PEF/SRW), Fujifilm RAF, and Canon CR3
+   boxes to seek directly to the embedded JPEG without reading tens of MB of Bayer data. */
+static int load_raw_fast_file(const wchar_t *path, int max_dim, LoadedImage *out)
+{
+    HANDLE h;
+    LARGE_INTEGER fsz_li;
+    uint64_t file_size;
+    uint8_t hdr[128];
+    DWORD rd;
+    tjhandle tj;
+    uint8_t *peek_buf;
+    const DWORD peek_cap = 65536u;
+    RawJpegCand cands[RAW_MAX_CANDS];
+    int ncands = 0;
+    int is_thumb = (max_dim > 0 && max_dim <= 768);
+    int ok = 0;
+
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return 0;
+    if (!GetFileSizeEx(h, &fsz_li) || fsz_li.QuadPart < 64) {
+        CloseHandle(h);
+        return 0;
+    }
+    file_size = (uint64_t)fsz_li.QuadPart;
+
+    rd = raw_read_at(h, file_size, 0, hdr, sizeof(hdr));
+    if (rd < 16) {
+        CloseHandle(h);
+        return 0;
+    }
+
+    tj = tjInitDecompress();
+    peek_buf = (uint8_t *)malloc(peek_cap);
+    if (!tj || !peek_buf) {
+        if (tj) tjDestroy(tj);
+        free(peek_buf);
+        CloseHandle(h);
+        return 0;
+    }
+
+    if (rd >= 92 && memcmp(hdr, "FUJIFILMCCD-RAW ", 16) == 0) {
+        /* Fujifilm RAF: big-endian JPEG offset at 0x54, length at 0x58 */
+        uint32_t joff = raw_rd32(hdr + 0x54, 1);
+        uint32_t jlen = raw_rd32(hdr + 0x58, 1);
+        if (joff > 0 && jlen >= 512)
+            raw_add_candidate(h, file_size, tj, peek_buf, peek_cap, cands, &ncands, joff, jlen);
+    } else if (rd >= 12 && memcmp(hdr + 4, "ftyp", 4) == 0) {
+        /* Canon CR3 (ISO Base Media File Format): walk top-level boxes, skip mdat */
+        uint64_t pos = 0;
+        int steps = 0;
+        while (pos + 8 <= file_size && steps < 64 && ncands < RAW_MAX_CANDS) {
+            uint8_t bh[16];
+            uint64_t bsz;
+            uint64_t bhdr = 8;
+            if (raw_read_at(h, file_size, pos, bh, 16) < 8)
+                break;
+            bsz = raw_rd32(bh, 1);
+            if (bsz == 1) {
+                bsz = raw_rd64be(bh + 8);
+                bhdr = 16;
+            } else if (bsz == 0) {
+                bsz = file_size - pos;
+            }
+            if (bsz < bhdr || pos + bsz > file_size)
+                break;
+            if (memcmp(bh + 4, "moov", 4) == 0 && bsz <= (8u << 20)) {
+                size_t mlen = (size_t)(bsz - bhdr);
+                uint8_t *mbuf = (uint8_t *)malloc(mlen);
+                if (mbuf) {
+                    if (raw_read_at(h, file_size, pos + bhdr, mbuf, (DWORD)mlen) == (DWORD)mlen) {
+                        raw_scan_cr3_moov(h, file_size, tj, peek_buf, peek_cap,
+                                          mbuf, mlen, pos + bhdr, 0, NULL, NULL, cands, &ncands);
+                    }
+                    free(mbuf);
+                }
+            } else if (memcmp(bh + 4, "uuid", 4) == 0 && bsz <= (4u << 20) && bsz > bhdr + 16) {
+                size_t ulen = (size_t)(bsz - bhdr - 16);
+                uint8_t *ubuf = (uint8_t *)malloc(ulen);
+                if (ubuf) {
+                    if (raw_read_at(h, file_size, pos + bhdr + 16, ubuf, (DWORD)ulen) == (DWORD)ulen) {
+                        raw_scan_cr3_moov(h, file_size, tj, peek_buf, peek_cap,
+                                          ubuf, ulen, pos + bhdr + 16, 0, NULL, NULL, cands, &ncands);
+                    }
+                    free(ubuf);
+                }
+            }
+            pos += bsz;
+            steps++;
+        }
+    } else if ((hdr[0] == 'I' && hdr[1] == 'I') || (hdr[0] == 'M' && hdr[1] == 'M')) {
+        /* Standard TIFF / EXIF / Olympus ORF (0x4F52) / Panasonic RW2 (0x0055) */
+        int be = (hdr[0] == 'M');
+        uint16_t magic = raw_rd16(hdr + 2, be);
+        if (magic == 42 || magic == 0x4F52 || magic == 0x5352 || magic == 0x0055) {
+            uint64_t visited[32];
+            int nvisited = 0;
+            uint32_t ifd0 = raw_rd32(hdr + 4, be);
+            raw_scan_tiff_ifd(h, file_size, tj, peek_buf, peek_cap, 0, be,
+                              ifd0, 0, visited, &nvisited, cands, &ncands);
+        }
+    }
+
+    tjDestroy(tj);
+    free(peek_buf);
+
+    if (ncands > 0) {
+        int best = -1, i;
+        if (is_thumb) {
+            /* Pick smallest embedded JPEG that still meets max_dim (avoids reading multi-MB full preview for gallery) */
+            uint64_t best_fit_area = UINT64_MAX;
+            uint64_t best_any_area = 0;
+            int best_fit = -1, best_any = -1;
+            for (i = 0; i < ncands; i++) {
+                uint64_t area = (uint64_t)cands[i].w * (uint64_t)cands[i].h;
+                int long_side = (cands[i].w > cands[i].h) ? cands[i].w : cands[i].h;
+                if (long_side >= max_dim && area < best_fit_area) {
+                    best_fit_area = area;
+                    best_fit = i;
+                }
+                if (area > best_any_area) {
+                    best_any_area = area;
+                    best_any = i;
+                }
+            }
+            best = (best_fit >= 0) ? best_fit : best_any;
+        } else {
+            uint64_t best_area = 0;
+            for (i = 0; i < ncands; i++) {
+                uint64_t area = (uint64_t)cands[i].w * (uint64_t)cands[i].h;
+                if (area > best_area) {
+                    best_area = area;
+                    best = i;
+                }
+            }
+        }
+
+        if (best >= 0 && cands[best].length <= (32u << 20)) {
+            DWORD jlen = (DWORD)cands[best].length;
+            uint8_t *jbuf = (uint8_t *)malloc(jlen);
+            if (jbuf) {
+                DWORD got = raw_read_at(h, file_size, cands[best].offset, jbuf, jlen);
+                if (got >= 512) {
+                    ok = decode_jpeg_mem(jbuf, got, max_dim, L"RAW(Preview)", out);
+                }
+                free(jbuf);
+            }
+        }
+    }
+
+    if (!ok) {
+        /* Prefix fallback: scan only the first 4MB before giving up on fast path */
+        DWORD pre_len = (file_size < (4u << 20)) ? (DWORD)file_size : (4u << 20);
+        uint8_t *pre_buf = (uint8_t *)malloc(pre_len);
+        if (pre_buf) {
+            DWORD got = raw_read_at(h, file_size, 0, pre_buf, pre_len);
+            if (got >= 512)
+                ok = load_raw_embedded_jpeg_mem(pre_buf, got, max_dim, out);
+            free(pre_buf);
+        }
+    }
+
+    CloseHandle(h);
+    return ok;
+}
+
 static int load_via_raw(const wchar_t *path, int max_dim, LoadedImage *out)
 {
     uint8_t *buf = NULL;
     size_t sz = 0;
     int develop = img_loader_get_raw_develop();
-    int is_thumb = (max_dim > 0 && max_dim <= 256);
+    int is_thumb = (max_dim > 0 && max_dim <= 768);
     int ok = 0;
 
     if (!is_raw_ext_w(path))
         return 0;
 
-    if (!read_file_bytes(path, 128u << 20, &buf, &sz))
-        return 0;
+    /* Fast path: seek directly to embedded JPEG preview without reading full RAW file */
+    if (!develop || is_thumb) {
+        if (load_raw_fast_file(path, max_dim, out))
+            return 1;
+    }
 
     if (ensure_libraw()) {
         void *lr = g_libraw.init(0);
         if (lr) {
-            if (g_libraw.open_buffer(lr, buf, sz) == 0) {
-                if (develop && !is_thumb) {
-                    if (g_libraw.set_output_bps)   g_libraw.set_output_bps(lr, 8);
-                    if (g_libraw.set_output_color) g_libraw.set_output_color(lr, 1);
-                    if (g_libraw.unpack(lr) == 0 && g_libraw.dcraw_process(lr) == 0) {
-                        int errc = 0;
-                        LibRawProcessedImage *pimg = g_libraw.make_mem_image(lr, &errc);
-                        if (pimg) {
-                            if (pimg->type == LR_IMAGE_BITMAP)
-                                ok = convert_libraw_bitmap(pimg, max_dim, L"LibRaw(RAW)", out);
-                            g_libraw.clear_mem(pimg);
-                        }
-                    }
-                } else if (g_libraw.unpack_thumb && g_libraw.make_mem_thumb) {
+            int opened = 0;
+            if (g_libraw.open_wfile) {
+                opened = (g_libraw.open_wfile(lr, path) == 0);
+            } else if (read_file_bytes(path, 128u << 20, &buf, &sz)) {
+                opened = (g_libraw.open_buffer(lr, buf, sz) == 0);
+            }
+            if (opened) {
+                if ((!develop || is_thumb) && g_libraw.unpack_thumb && g_libraw.make_mem_thumb) {
                     if (g_libraw.unpack_thumb(lr) == 0) {
                         int errc = 0;
                         LibRawProcessedImage *pimg = g_libraw.make_mem_thumb(lr, &errc);
@@ -1630,13 +2124,31 @@ static int load_via_raw(const wchar_t *path, int max_dim, LoadedImage *out)
                         }
                     }
                 }
+                if (!ok) {
+                    /* Full demosaic: when RAW Develop mode is ON, or as automatic fallback when no embedded preview exists */
+                    if (g_libraw.set_output_bps)   g_libraw.set_output_bps(lr, 8);
+                    if (g_libraw.set_output_color) g_libraw.set_output_color(lr, 1);
+                    if (g_libraw.unpack(lr) == 0 && g_libraw.dcraw_process(lr) == 0) {
+                        int errc = 0;
+                        LibRawProcessedImage *pimg = g_libraw.make_mem_image(lr, &errc);
+                        if (pimg) {
+                            if (pimg->type == LR_IMAGE_BITMAP)
+                                ok = convert_libraw_bitmap(pimg, max_dim, L"LibRaw(RAW)", out);
+                            g_libraw.clear_mem(pimg);
+                        }
+                    }
+                }
             }
             g_libraw.close(lr);
         }
     }
 
-    if (!ok)
-        ok = load_raw_embedded_jpeg_mem(buf, sz, max_dim, out);
+    if (!ok) {
+        if (!buf)
+            read_file_bytes(path, 128u << 20, &buf, &sz);
+        if (buf && sz > 0)
+            ok = load_raw_embedded_jpeg_mem(buf, sz, max_dim, out);
+    }
 
     free(buf);
     return ok;
