@@ -41,6 +41,8 @@ enum {
     IDC_CMB_COLORS     = 1121,
     IDC_CMB_SPEED      = 1122,
     IDC_CHK_PSEUDO4    = 1123,
+    IDC_EDIT_CURVE     = 1127,
+    IDC_BTN_CURVE      = 1128,
 
     IDC_EDIT_SELECT    = 1130,
     IDC_BTN_SELECT     = 1131,
@@ -209,9 +211,12 @@ static void sm_populate_list(HWND hDlg, SusieMgrState *st)
     if (st->sel >= st->count) st->sel = st->count - 1;
     if (st->sel < 0 && st->count > 0) st->sel = 0;
     if (st->sel >= 0) {
+        const wchar_t *shown = st->items[st->sel].custom_exts[0]
+                             ? st->items[st->sel].custom_exts
+                             : st->items[st->sel].default_exts;
         ListView_SetItemState(hList, st->sel, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_EnsureVisible(hList, st->sel, FALSE);
-        SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, st->items[st->sel].custom_exts);
+        SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, shown);
     } else {
         SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, L"");
     }
@@ -223,10 +228,20 @@ static void sm_commit_cur_ext_edit(HWND hDlg, SusieMgrState *st)
     if (st->sel >= 0 && st->sel < st->count) {
         wchar_t buf[160];
         wchar_t ext_col[200];
+        wchar_t *s, *e;
         HWND hList = GetDlgItem(hDlg, IDC_SM_LIST);
         GetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, buf, 160);
-        wcsncpy(st->items[st->sel].custom_exts, buf, 159);
-        st->items[st->sel].custom_exts[159] = L'\0';
+        s = buf;
+        while (*s == L' ' || *s == L'\t') s++;
+        e = s + wcslen(s);
+        while (e > s && (e[-1] == L' ' || e[-1] == L'\t')) e--;
+        *e = L'\0';
+        if (!s[0] || (st->items[st->sel].default_exts[0] && _wcsicmp(s, st->items[st->sel].default_exts) == 0)) {
+            st->items[st->sel].custom_exts[0] = L'\0';
+        } else {
+            wcsncpy(st->items[st->sel].custom_exts, s, 159);
+            st->items[st->sel].custom_exts[159] = L'\0';
+        }
         sm_format_ext_col(&st->items[st->sel], ext_col, 200);
         ListView_SetItemText(hList, st->sel, 1, ext_col);
     }
@@ -282,8 +297,12 @@ static INT_PTR CALLBACK susie_mgr_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, L
                 if ((nm->uNewState & LVIS_SELECTED) && !(nm->uOldState & LVIS_SELECTED)) {
                     sm_commit_cur_ext_edit(hDlg, st);
                     st->sel = nm->iItem;
-                    if (st->sel >= 0 && st->sel < st->count)
-                        SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, st->items[st->sel].custom_exts);
+                    if (st->sel >= 0 && st->sel < st->count) {
+                        const wchar_t *shown = st->items[st->sel].custom_exts[0]
+                                             ? st->items[st->sel].custom_exts
+                                             : st->items[st->sel].default_exts;
+                        SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, shown);
+                    }
                 }
                 if ((nm->uChanged & LVIF_STATE) &&
                     ((nm->uNewState & LVIS_STATEIMAGEMASK) != (nm->uOldState & LVIS_STATEIMAGEMASK))) {
@@ -338,7 +357,11 @@ static INT_PTR CALLBACK susie_mgr_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, L
             sm_commit_cur_ext_edit(hDlg, st);
             return TRUE;
         case IDC_SM_EXT_RESET:
-            SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, L"");
+            if (st->sel >= 0 && st->sel < st->count) {
+                SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, st->items[st->sel].default_exts);
+            } else {
+                SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, L"");
+            }
             sm_commit_cur_ext_edit(hDlg, st);
             return TRUE;
         case IDOK: {
@@ -822,6 +845,9 @@ static void init_settings_tooltips(HWND hDlg)
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_PSEUDO4,
         L_(L"\u30C8\u30FC\u30F3\u30AB\u30FC\u30D6\u3092\u4F7F\u3063\u305F\u7591\u4F3C4\u8272\u5857\u308A\u30D5\u30A3\u30EB\u30BF\u3092\u9069\u7528\u3057\u307E\u3059\uFF08G\u30AD\u30FC\u3067\u5207\u66FF\uFF09\u3002",
            L"Apply the pseudo 4-color tone-curve filter (toggle with G)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_CURVE,
+        L_(L"\u7591\u4F3C4\u8272\u5857\u308A(G)\u3067\u4F7F\u3046\u30C8\u30FC\u30F3\u30AB\u30FC\u30D6\u30D5\u30A1\u30A4\u30EB\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002\n\u5BFE\u5FDC\u5F62\u5F0F: GIMP / GiCoCu (.cur)\u3001Photoshop (.amp)\u3002\n\u7A7A\u6B04\u6642\u306F\u540C\u30D5\u30A9\u30EB\u30C0\u306E 4color4.cur \u3092\u81EA\u52D5\u691C\u51FA\u3057\u3001\u7121\u3051\u308C\u3070\u5185\u8535\u30AB\u30FC\u30D6\u3092\u4F7F\u7528\u3057\u307E\u3059\u3002",
+           L"Tone curve file for Pseudo 4-Color (G).\nSupported formats: GIMP / GiCoCu (.cur), Photoshop (.amp).\nWhen empty, auto-detects 4color4.cur in the app folder or uses the built-in curve."));
     add_dlg_tooltip(hTT, hDlg, IDC_CMB_COLORS,
         L_(L"\u7A32\u59BB\u30A8\u30D5\u30A7\u30AF\u30C8\u6642\u306E\u6E1B\u8272\u6570\u3092\u9078\u3073\u307E\u3059\u3002",
            L"Color quantization palette used during the lightning reveal effect."));
@@ -1004,6 +1030,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
 
         SetDlgItemTextW(hDlg, IDC_EDIT_SELECT, s->select_folder);
         SetDlgItemTextW(hDlg, IDC_EDIT_SUSIE,  s->susie_dir);
+        SetDlgItemTextW(hDlg, IDC_EDIT_CURVE,  s->curve_file);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT1,   s->ext_app[0]);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT2,   s->ext_app[1]);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT3,   s->ext_app[2]);
@@ -1062,6 +1089,24 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
             SetWindowPos(hDlg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             if (browse_exe_dialog(hDlg, exe, MAX_PATH))
                 SetDlgItemTextW(hDlg, edit_id, exe);
+            SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            return TRUE;
+        }
+        case IDC_BTN_CURVE: {
+            OPENFILENAMEW ofn;
+            wchar_t buf[MAX_PATH];
+            buf[0] = L'\0';
+            GetDlgItemTextW(hDlg, IDC_EDIT_CURVE, buf, MAX_PATH);
+            memset(&ofn, 0, sizeof(ofn));
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = hDlg;
+            ofn.lpstrFile = buf;
+            ofn.nMaxFile = MAX_PATH;
+            ofn.lpstrFilter = L"Curve Files (*.cur;*.amp)\0*.cur;*.amp\0All Files (*.*)\0*.*\0";
+            ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+            SetWindowPos(hDlg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (GetOpenFileNameW(&ofn))
+                SetDlgItemTextW(hDlg, IDC_EDIT_CURVE, buf);
             SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             return TRUE;
         }
@@ -1178,6 +1223,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 GetDlgItemTextW(hDlg, IDC_EDIT_SELECT, s->select_folder, MAX_PATH);
                 if (!s->select_folder[0]) wcscpy(s->select_folder, L"_selected");
                 GetDlgItemTextW(hDlg, IDC_EDIT_SUSIE,  s->susie_dir, MAX_PATH);
+                GetDlgItemTextW(hDlg, IDC_EDIT_CURVE,  s->curve_file, MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT1,   s->ext_app[0], MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT2,   s->ext_app[1], MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT3,   s->ext_app[2], MAX_PATH);
@@ -1253,13 +1299,16 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 94, y + 53, 44, 13, IDC_EDIT_FLIP_MS, ATOM_EDIT, L""); item_count++;
 
     y = 200;
-    db_add_item(&b, BS_GROUPBOX, 8, y, 250, 44, 0xFFFF, ATOM_BUTTON, L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8", L"Effects")); item_count++;
+    db_add_item(&b, BS_GROUPBOX, 8, y, 250, 60, 0xFFFF, ATOM_BUTTON, L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8", L"Effects")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 16,  y + 12, 116, 12, IDC_CHK_THUNDER, ATOM_BUTTON, L_(L"\u7A32\u59BB\u5E38\u6642ON (E)", L"Thunder Always ON (E)")); item_count++;
     db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 136, y + 12, 116, 12, IDC_CHK_PSEUDO4, ATOM_BUTTON, L_(L"\u7591\u4F3C4\u8272\u5857\u308A (G)", L"Pseudo 4-Color (G)")); item_count++;
     db_add_item(&b, SS_LEFT, 16, y + 28, 34, 10, 0xFFFF, ATOM_STATIC, L_(L"\u6E1B\u8272\u6570:", L"Colors:")); item_count++;
     db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 52, y + 26, 74, 80, IDC_CMB_COLORS, ATOM_COMBO, L""); item_count++;
     db_add_item(&b, SS_LEFT, 136, y + 28, 42, 10, 0xFFFF, ATOM_STATIC, L_(L"\u7A32\u59BB\u901F\u5EA6:", L"Speed:")); item_count++;
     db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 180, y + 26, 44, 80, IDC_CMB_SPEED, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 16, y + 44, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u30AB\u30FC\u30D6 (.cur):", L"Curve (.cur):")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 76, y + 42, 140, 13, IDC_EDIT_CURVE, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 220, y + 42, 32, 13, IDC_BTN_CURVE, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
     /* Language selector (bottom-left) */
     db_add_item(&b, SS_LEFT, 12, 270, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;

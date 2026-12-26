@@ -304,7 +304,7 @@ static void scan_susie_dir(const wchar_t *dir)
             ibuf[0] = '\0';
             if (info_a(1, ibuf, sizeof(ibuf)) > 0 && ibuf[0])
                 MultiByteToWideChar(CP_ACP, 0, ibuf, -1, p->info, 159);
-            for (ext_idx = 2; ext_idx <= 12; ext_idx += 2) {
+            for (ext_idx = 2; ext_idx <= 32; ext_idx += 2) {
                 wchar_t wext[160];
                 ibuf[0] = '\0';
                 if (info_a(ext_idx, ibuf, sizeof(ibuf)) <= 0 || !ibuf[0])

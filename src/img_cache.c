@@ -47,7 +47,8 @@ static int              g_q_count = 0;
 static uint64_t         g_q_gen = 0;
 static uint64_t         g_clear_gen = 0;
 static volatile LONG    g_ui_loading = 0;
-static int              g_zip_worker_busy = 0;
+#define ZIP_MAX_WORKERS 3
+static int              g_zip_workers_active = 0;
 
 static wchar_t         *g_tqueue[THUMB_MAX_Q];
 static int              g_tq_count = 0;
@@ -653,8 +654,8 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
         while (g_q_count > 0) {
             wchar_t *cand = g_queue[0];
             int cand_zip = (wcsncmp(cand, L"zip://", 6) == 0);
-            if (cand_zip && g_zip_worker_busy) {
-                /* Only 1 worker decodes from archive at a time to avoid z->cs lock pile-up */
+            if (cand_zip && g_zip_workers_active >= ZIP_MAX_WORKERS) {
+                /* Limit concurrent archive decoders to avoid lock contention while allowing multi-core AVIF/WebP decode */
                 break;
             }
             memmove(&g_queue[0], &g_queue[1], (size_t)(g_q_count - 1) * sizeof(wchar_t *));
@@ -669,7 +670,7 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
             clear_gen = g_clear_gen;
             is_thumb_job = 0;
             is_zip_job = cand_zip;
-            if (is_zip_job) g_zip_worker_busy = 1;
+            if (is_zip_job) g_zip_workers_active++;
             g_inflight[worker_id] = job_path;
             break;
         }
@@ -677,7 +678,7 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
             while (g_tq_count > 0) {
                 wchar_t *cand = g_tqueue[0];
                 int cand_zip = (wcsncmp(cand, L"zip://", 6) == 0);
-                if (cand_zip && g_zip_worker_busy)
+                if (cand_zip && g_zip_workers_active >= ZIP_MAX_WORKERS)
                     break;
                 memmove(&g_tqueue[0], &g_tqueue[1], (size_t)(g_tq_count - 1) * sizeof(wchar_t *));
                 g_tqueue[g_tq_count - 1] = NULL;
@@ -691,7 +692,7 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
                 clear_gen = g_clear_gen;
                 is_thumb_job = 1;
                 is_zip_job = cand_zip;
-                if (is_zip_job) g_zip_worker_busy = 1;
+                if (is_zip_job) g_zip_workers_active++;
                 g_inflight[worker_id] = job_path;
                 g_tactive_cnt++;
                 {
@@ -761,7 +762,7 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
         EnterCriticalSection(&g_cs);
         g_inflight[worker_id] = NULL;
         if (is_zip_job) {
-            g_zip_worker_busy = 0;
+            if (g_zip_workers_active > 0) g_zip_workers_active--;
             if (g_sem_work && (g_q_count > 0 || g_tq_count > 0))
                 ReleaseSemaphore(g_sem_work, 1, NULL);
         }

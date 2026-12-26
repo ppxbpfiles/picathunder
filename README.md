@@ -198,15 +198,24 @@ ExternalApp1Name=外部ソフト1
 | `DiskThumbCache` | `1` | `1`: SQLite 自前サムネイルキャッシュ DB（`thumbcache.db`）有効、`0`: 無効 |
 | `RamCacheMB` | `192` | メイン画像 RAM キャッシュ上限（MB、`32`〜`2048`） |
 | `DiskCacheMB` | `256` | SQLite サムネイルキャッシュ DB 上限（MB、`32`〜`4096`） |
-| `CurveFile` | 空欄 | 外部トーンカーブファイル（`.cur` / `.amp`）。空欄時は同フォルダの `4color4.cur` を自動検出し、無ければ内蔵カーブを使用 |
+| `CurveFile` | 空欄 | 疑似 4 色塗り（`G`）用トーンカーブファイル。**GIMP / GiCoCu 形式（`.cur`）** および **Photoshop 形式（`.amp`、768/1024/1280 バイト）** に対応（設定画面の「エフェクト → カーブ」から指定可。空欄時は同フォルダの `4color4.cur` を自動検出し、無ければ内蔵カーブを使用） |
 | `SelectFolder` | `_selected` | `K` / `F10` キーや `[選定(F10)]` ボタンでの移動先フォルダ名（相対パス指定時は元画像と同じフォルダ配下に作成、絶対パス指定も可） |
 | `SusiePluginDir` | 空欄 | 追加の Susie プラグイン（`*.sph`）および `7z.dll` 読み込みフォルダ（空欄時は実行フォルダ・`spi\`・`plugins\` のみ走査） |
 | `DecoderOrder` | `0` | デコーダー優先順（`0`: 内蔵JPEG→WIC→Susie、`1`: WIC→Susie、`2`: Susie→内蔵JPEG→WIC、`3`: Susie→WIC、`4`: WICのみ、`5`: Susieのみ、`6`: 内蔵JPEG→Susie→WIC） |
 | `SusiePriority` | 空欄 | 優先して使う Susie プラグイン名（カンマ区切り、GUI「プラグイン管理」で設定可） |
 | `SusieExclude` | 空欄 | 無効にする Susie プラグイン名（カンマ区切り、GUI「プラグイン管理」で設定可） |
 | `OnExitCommand` | 空欄 | 終了時に実行するコマンド（ファイラー連携用）。コマンド内の `%s`（または `%1`）が最後に見ていたファイルのフルパスに置換されます（書庫閲覧時は書庫本体）。コマンドライン引数 `--on-exit "<コマンド>"` でも指定可 |
-| `SusieExtRules` | 空欄 | プラグインごとの対象拡張子指定（例: `ifwebp.sph=*.webp;*.avif\|ifcover.sph=*.zip;*.rar`、GUI「プラグイン管理」で設定可） |
+| `SusieExtRules` | 空欄 | プラグインごとの対象拡張子指定（例: `ifwebp.sph=*.webp;*.avif\|ifcover.sph=*.epub;*.mobi;*.azw;*.azw3`、GUI「プラグイン管理」で設定可） |
 | `ExternalApp1`〜`3` | 空欄 | 外部ソフトの実行ファイル名またはパス（表示名は `ExternalApp1Name`〜`3`） |
+
+### `ifcover.sph` と同じフォルダで使う場合の設定
+
+PPx 向けに導入した `ifcover.sph` が同じフォルダ（または `spi\`）にある場合、PICathunder 本体は ZIP / CBZ / RAR / CBR / 7z / CB7 / PDF を自前で開けるため、設定画面の「プラグイン管理」で次のように設定すると書庫閲覧と干渉せずに使えます。
+
+- **EPUB / MOBI などの表紙表示が不要な場合**:
+  - 「プラグイン管理」で `ifcover.sph` のチェックを外して **無効** にします（PPx 側の `ifcover.sph` の動作には影響しません）。
+- **EPUB / MOBI / AZW3 などの表紙も PICathunder で見たい場合**:
+  - `ifcover.sph` を有効にしたまま選択し、下の「対象拡張子」欄を `*.epub;*.mobi;*.azw;*.azw3` に絞って「適用」します（ZIP / RAR / 7z / PDF は PICathunder 本体側で処理されます）。
 
 ### 外部ファイラーとの連携（終了時コマンドの用途と設定例）
 

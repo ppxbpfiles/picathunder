@@ -152,7 +152,7 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `DiskThumbCache` | `1` | `1`: SQLite disk thumbnail cache (`thumbcache.db`) enabled, `0`: Off |
 | `RamCacheMB` | `192` | Main image RAM cache cap in MB (`32`–`2048`) |
 | `DiskCacheMB` | `256` | SQLite thumbnail cache DB cap in MB (`32`–`4096`) |
-| `CurveFile` | *(empty)* | External tone curve file (`.cur`/`.amp`; auto-detects `4color4.cur` if empty) |
+| `CurveFile` | *(empty)* | Tone curve file for Pseudo 4-Color (`G`). Supports **GIMP / GiCoCu text format (`.cur`)** and **Photoshop binary format (`.amp`, 768/1024/1280 bytes)** (configurable in Settings -> Effects; auto-detects `4color4.cur` if empty) |
 | `SelectFolder` | `_selected` | Destination folder for `K` / `F10` pick move (relative or absolute) |
 | `OnExitCommand` | *(empty)* | Command to execute on exit for filer integration. `%s` (or `%1`) is replaced with the full path of the last viewed file (or archive). Also configurable via CLI `--on-exit "<command>"` |
 | `SusiePluginDir` | *(empty)* | Additional folder for `*.sph` Susie plugins and `7z.dll` |
@@ -161,6 +161,15 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `SusieExclude` | *(empty)* | Comma-separated disabled Susie plugin filenames |
 | `SusieExtRules` | *(empty)* | Per-plugin extension rules (e.g. `ifwebp.sph=*.webp;*.avif`) |
 | `ExternalApp1`–`3` | *(empty)* | External application executables (labels: `ExternalApp1Name`–`3`) |
+
+### Using Alongside `ifcover.sph`
+
+If `ifcover.sph` (for PPx) is placed in the same folder or `spi\`, PICathunder already handles ZIP / CBZ / RAR / CBR / 7z / CB7 / PDF natively. In Settings -> `Plugin Manager`:
+
+- **If you do not need EPUB / MOBI cover previews in PICathunder**:
+  - Uncheck `ifcover.sph` to disable it inside PICathunder (this does not affect `ifcover.sph` in PPx).
+- **If you want EPUB / MOBI / AZW3 cover previews in PICathunder**:
+  - Keep `ifcover.sph` checked, select it, and restrict its target extensions to `*.epub;*.mobi;*.azw;*.azw3` so ZIP / RAR / 7z / PDF remain handled natively by PICathunder.
 
 ### External Filer Integration (On-Exit Command: Purpose & Examples)
 

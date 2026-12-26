@@ -1200,11 +1200,16 @@ static void free_dir_list(void)
 
 static void schedule_prefetch(void)
 {
-    const wchar_t *jobs[7];
+    const wchar_t *jobs[9];
     int nj = 0;
-    static const int fwd_offsets[6] = { 1, 2, 3, 4, 5, -1 };
-    static const int bwd_offsets[6] = { -1, -2, -3, -4, -5, 1 };
-    const int *offsets = (g_app.last_nav_dir < 0) ? bwd_offsets : fwd_offsets;
+    static const int fwd_single[6] = { 1, 2, 3, 4, 5, -1 };
+    static const int bwd_single[6] = { -1, -2, -3, -4, -5, 1 };
+    static const int fwd_spread[8] = { 2, 3, 4, 5, 6, 7, -2, -1 };
+    static const int bwd_spread[8] = { -2, -1, -4, -3, -6, -5, 2, 3 };
+    const int *offsets = g_app.spread_showing_two
+        ? ((g_app.last_nav_dir < 0) ? bwd_spread : fwd_spread)
+        : ((g_app.last_nav_dir < 0) ? bwd_single : fwd_single);
+    int n_off = g_app.spread_showing_two ? 8 : 6;
     int is_7z = zip_reader_is_7z(g_app.zip_arc);
     int k;
 
@@ -1217,7 +1222,7 @@ static void schedule_prefetch(void)
         return;
     }
 
-    for (k = 0; k < 6 && nj < 7; k++) {
+    for (k = 0; k < n_off && nj < 9; k++) {
         int idx;
         if (g_app.zip_arc) {
             /* Do not wrap around to the last page in archives (avoids full solid-archive scan) */
@@ -9556,6 +9561,7 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(old_ext,            g_app.susie_ext_rules, 2047); old_ext[2047] = L'\0';
     wcsncpy(ps.select_folder, g_app.select_folder, MAX_PATH - 1);
     wcsncpy(ps.susie_dir,     g_app.susie_dir,     MAX_PATH - 1);
+    wcsncpy(ps.curve_file,    g_app.curve_file,    MAX_PATH - 1);
     wcsncpy(old_susie,        g_app.susie_dir,     MAX_PATH - 1);
     old_susie[MAX_PATH - 1] = L'\0';
     wcsncpy(ps.ext_app[0], g_app.ext_app[0], MAX_PATH - 1);
@@ -9634,6 +9640,11 @@ static void open_settings_dialog(HWND hwnd)
     g_app.select_folder[MAX_PATH - 1] = L'\0';
     wcsncpy(g_app.susie_dir, ps.susie_dir, MAX_PATH - 1);
     g_app.susie_dir[MAX_PATH - 1] = L'\0';
+    if (_wcsicmp(g_app.curve_file, ps.curve_file) != 0) {
+        wcsncpy(g_app.curve_file, ps.curve_file, MAX_PATH - 1);
+        g_app.curve_file[MAX_PATH - 1] = L'\0';
+        init_curve_lut();
+    }
     wcsncpy(g_app.ext_app[0], ps.ext_app[0], MAX_PATH - 1);
     wcsncpy(g_app.ext_app[1], ps.ext_app[1], MAX_PATH - 1);
     wcsncpy(g_app.ext_app[2], ps.ext_app[2], MAX_PATH - 1);
