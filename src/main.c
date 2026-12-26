@@ -13,6 +13,7 @@
 #include "settings_dlg.h"
 #include <math.h>
 #include <commdlg.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,7 @@
 
 #define TIMER_ID_ANIM 1
 #define MAX_IMAGE_DIM 2048
+#define WM_APP_DIR_SCAN_READY (WM_APP + 11)
 
 /* Sort modes (Explorer-independent) */
 enum {
@@ -272,6 +274,7 @@ typedef struct AppState {
     int         fitwin_topmost;   /* 1=always-on-top when opened with -fitwin (default 1) */
     int         always_on_top;    /* 1=current window pinned HWND_TOPMOST */
     int         cli_fitwin;       /* 1=temporary window override via CLI (--fitwin / --tile-right) */
+    int         startup_defer_dir;/* 1=defer full folder scan to background thread on initial open */
     int         saved_windowed_mode;
     int         saved_fit_window;
     int         filmstrip_enabled;/* 1=show filmstrip above bottom bar */
@@ -1029,6 +1032,10 @@ static void capture_monitor_backdrop(void)
     h = g_app.mon_rect.bottom - g_app.mon_rect.top;
     if (w <= 0 || h <= 0) return;
 
+    /* Skip full-screen desktop capture unless Capture Dim backdrop is actually active */
+    if (g_app.windowed_mode || g_app.backdrop_mode != BACKDROP_CAPTURE)
+        return;
+
     hdcScreen = GetDC(NULL);
     hdcMem = CreateCompatibleDC(hdcScreen);
     memset(&bmi, 0, sizeof(bmi));
@@ -1184,7 +1191,9 @@ static void gal_free_buffers(void)
     g_app.gal_hover = -1;
 }
 
-static void free_dir_list(void)
+static void cancel_async_dir_scan(void);
+
+static void free_dir_entries_only(void)
 {
     int i;
     for (i = 0; i < g_app.dir_count; i++) {
@@ -1196,6 +1205,12 @@ static void free_dir_list(void)
     g_app.dir_count = 0;
     g_app.dir_index = -1;
     gal_free_buffers();
+}
+
+static void free_dir_list(void)
+{
+    cancel_async_dir_scan();
+    free_dir_entries_only();
 }
 
 static void schedule_prefetch(void)
@@ -1298,12 +1313,101 @@ static void resort_dir_list(void)
     schedule_prefetch();
 }
 
-static void scan_dir_recursive(
+/* -------------------------------------------------------------------------
+ * Startup parallel image preload & deferred background folder scan
+ * ------------------------------------------------------------------------- */
+
+typedef struct StartupPreload {
+    wchar_t     path[MAX_PATH * 2];
+    LoadedImage img;
+    int         ok;
+    int         active;
+    HANDLE      thread;
+} StartupPreload;
+
+static StartupPreload g_startup_preload;
+
+static DWORD WINAPI startup_preload_thread(LPVOID param)
+{
+    StartupPreload *p = (StartupPreload *)param;
+    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
+    p->ok = img_loader_load(p->path, MAX_IMAGE_DIM, &p->img);
+    if (SUCCEEDED(hr))
+        CoUninitialize();
+    return 0;
+}
+
+static void startup_preload_begin(const wchar_t *path)
+{
+    if (!path || !path[0] || g_startup_preload.active)
+        return;
+    memset(&g_startup_preload, 0, sizeof(g_startup_preload));
+    wcsncpy(g_startup_preload.path, path, MAX_PATH * 2 - 1);
+    g_startup_preload.path[MAX_PATH * 2 - 1] = L'\0';
+    g_startup_preload.thread = CreateThread(NULL, 0, startup_preload_thread, &g_startup_preload, 0, NULL);
+    if (g_startup_preload.thread)
+        g_startup_preload.active = 1;
+}
+
+static int startup_preload_take(const wchar_t *path, LoadedImage *out)
+{
+    int matched = 0;
+    if (!g_startup_preload.active)
+        return 0;
+    if (g_startup_preload.thread) {
+        WaitForSingleObject(g_startup_preload.thread, INFINITE);
+        CloseHandle(g_startup_preload.thread);
+        g_startup_preload.thread = NULL;
+    }
+    g_startup_preload.active = 0;
+    if (g_startup_preload.ok && path && _wcsicmp(g_startup_preload.path, path) == 0) {
+        *out = g_startup_preload.img;
+        memset(&g_startup_preload.img, 0, sizeof(g_startup_preload.img));
+        matched = 1;
+    } else {
+        img_loader_free(&g_startup_preload.img);
+    }
+    g_startup_preload.ok = 0;
+    g_startup_preload.path[0] = L'\0';
+    return matched;
+}
+
+static void startup_preload_cleanup(void)
+{
+    LoadedImage dummy;
+    memset(&dummy, 0, sizeof(dummy));
+    if (startup_preload_take(NULL, &dummy))
+        img_loader_free(&dummy);
+}
+
+typedef struct AsyncDirScan {
+    wchar_t       file_path[MAX_PATH * 2];
+    wchar_t       root_dir[MAX_PATH * 2];
+    wchar_t       select_folder[128];
+    int           include_subfolders;
+    HWND          notify_hwnd;
+    DirEntry     *entries;
+    int           count;
+    HANDLE        thread;
+    volatile LONG done;
+    volatile LONG cancel;
+} AsyncDirScan;
+
+static AsyncDirScan *g_async_dir_scan = NULL;
+static void update_title(void);
+static void build_dir_list(const wchar_t *file_path);
+
+static void scan_dir_recursive_into(
+    DirEntry **entries_ptr,
+    int *count_ptr,
+    int *cap_ptr,
+    int include_subfolders,
+    const wchar_t *select_folder,
+    volatile LONG *cancel_flag,
     const wchar_t *root_dir,
     const wchar_t *rel_prefix,
     const wchar_t *cur_file_path,
     int depth,
-    int *cap,
     uint32_t *seed)
 {
     wchar_t pattern[MAX_PATH * 2];
@@ -1312,7 +1416,9 @@ static void scan_dir_recursive(
     const int MAX_SCAN_ENTRIES = 50000;
     const int MAX_SCAN_DEPTH   = 16;
 
-    if (g_app.dir_count >= MAX_SCAN_ENTRIES)
+    if (*count_ptr >= MAX_SCAN_ENTRIES)
+        return;
+    if (cancel_flag && InterlockedCompareExchange(cancel_flag, 0, 0))
         return;
 
     _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls%ls*", root_dir, rel_prefix);
@@ -1323,17 +1429,19 @@ static void scan_dir_recursive(
         return;
 
     do {
-        if (g_app.dir_count >= MAX_SCAN_ENTRIES)
+        if (*count_ptr >= MAX_SCAN_ENTRIES)
+            break;
+        if (cancel_flag && InterlockedCompareExchange(cancel_flag, 0, 0))
             break;
 
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-            if (!g_app.include_subfolders || depth >= MAX_SCAN_DEPTH)
+            if (!include_subfolders || depth >= MAX_SCAN_DEPTH)
                 continue;
             if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
                 continue;
             if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_REPARSE_POINT))
                 continue;
-            if (g_app.select_folder[0] && _wcsicmp(fd.cFileName, g_app.select_folder) == 0)
+            if (select_folder && select_folder[0] && _wcsicmp(fd.cFileName, select_folder) == 0)
                 continue;
             {
                 wchar_t next_rel[MAX_PATH * 2];
@@ -1341,7 +1449,9 @@ static void scan_dir_recursive(
                 if (need < MAX_PATH * 2) {
                     _snwprintf(next_rel, MAX_PATH * 2 - 1, L"%ls%ls\\", rel_prefix, fd.cFileName);
                     next_rel[MAX_PATH * 2 - 1] = L'\0';
-                    scan_dir_recursive(root_dir, next_rel, cur_file_path, depth + 1, cap, seed);
+                    scan_dir_recursive_into(entries_ptr, count_ptr, cap_ptr,
+                                            include_subfolders, select_folder, cancel_flag,
+                                            root_dir, next_rel, cur_file_path, depth + 1, seed);
                 }
             }
             continue;
@@ -1361,16 +1471,16 @@ static void scan_dir_recursive(
             _snwprintf(rel_name, MAX_PATH * 2 - 1, L"%ls%ls", rel_prefix, fd.cFileName);
             rel_name[MAX_PATH * 2 - 1] = L'\0';
 
-            if (g_app.dir_count >= *cap) {
-                int new_cap = (*cap) * 2;
-                DirEntry *ne = (DirEntry *)realloc(g_app.dir_entries, (size_t)new_cap * sizeof(DirEntry));
+            if (*count_ptr >= *cap_ptr) {
+                int new_cap = (*cap_ptr) * 2;
+                DirEntry *ne = (DirEntry *)realloc(*entries_ptr, (size_t)new_cap * sizeof(DirEntry));
                 if (!ne) break;
-                g_app.dir_entries = ne;
-                *cap = new_cap;
+                *entries_ptr = ne;
+                *cap_ptr = new_cap;
             }
             *seed = (*seed) * 1664525u + 1013904223u;
             {
-                DirEntry *e = &g_app.dir_entries[g_app.dir_count];
+                DirEntry *e = &(*entries_ptr)[*count_ptr];
                 e->path = _wcsdup(full);
                 e->name = _wcsdup(rel_name);
                 e->size = ((uint64_t)fd.nFileSizeHigh << 32) | (uint64_t)fd.nFileSizeLow;
@@ -1378,7 +1488,7 @@ static void scan_dir_recursive(
                            (uint64_t)fd.ftLastWriteTime.dwLowDateTime;
                 e->rand_key = *seed;
                 if (e->path && e->name)
-                    g_app.dir_count++;
+                    (*count_ptr)++;
                 else {
                     free(e->path);
                     free(e->name);
@@ -1388,6 +1498,161 @@ static void scan_dir_recursive(
     } while (FindNextFileW(hFind, &fd));
 
     FindClose(hFind);
+}
+
+static void free_scan_entries(DirEntry *entries, int count)
+{
+    int i;
+    for (i = 0; i < count; i++) {
+        free(entries[i].path);
+        free(entries[i].name);
+    }
+    free(entries);
+}
+
+static void cancel_async_dir_scan(void)
+{
+    AsyncDirScan *scan = g_async_dir_scan;
+    if (!scan)
+        return;
+    g_async_dir_scan = NULL;
+    InterlockedExchange(&scan->cancel, 1);
+    if (scan->thread) {
+        WaitForSingleObject(scan->thread, INFINITE);
+        CloseHandle(scan->thread);
+    }
+    free_scan_entries(scan->entries, scan->count);
+    free(scan);
+}
+
+static DWORD WINAPI async_dir_scan_thread(LPVOID param)
+{
+    AsyncDirScan *scan = (AsyncDirScan *)param;
+    int cap = 128;
+    uint32_t seed = (uint32_t)GetTickCount();
+
+    scan->entries = (DirEntry *)malloc((size_t)cap * sizeof(DirEntry));
+    scan->count = 0;
+    if (scan->entries) {
+        scan_dir_recursive_into(&scan->entries, &scan->count, &cap,
+                                scan->include_subfolders, scan->select_folder,
+                                &scan->cancel, scan->root_dir, L"", scan->file_path,
+                                0, &seed);
+    }
+    InterlockedExchange(&scan->done, 1);
+    if (!InterlockedCompareExchange(&scan->cancel, 0, 0) && scan->notify_hwnd && IsWindow(scan->notify_hwnd))
+        PostMessageW(scan->notify_hwnd, WM_APP_DIR_SCAN_READY, 0, 0);
+    return 0;
+}
+
+static void seed_single_dir_entry(const wchar_t *file_path)
+{
+    wchar_t dir[MAX_PATH * 2];
+    const wchar_t *base;
+    size_t dlen;
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+
+    free_dir_list();
+
+    base = basename_w(file_path);
+    dlen = (size_t)(base - file_path);
+    if (dlen >= MAX_PATH * 2 - 4)
+        return;
+    memcpy(dir, file_path, dlen * sizeof(wchar_t));
+    dir[dlen] = L'\0';
+
+    wcsncpy(g_app.scan_root, dir, MAX_PATH * 2 - 1);
+    g_app.scan_root[MAX_PATH * 2 - 1] = L'\0';
+
+    g_app.dir_entries = (DirEntry *)calloc(1, sizeof(DirEntry));
+    if (!g_app.dir_entries)
+        return;
+    g_app.dir_entries[0].path = _wcsdup(file_path);
+    g_app.dir_entries[0].name = _wcsdup(base);
+    if (GetFileAttributesExW(file_path, GetFileExInfoStandard, &fad)) {
+        g_app.dir_entries[0].size = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
+        g_app.dir_entries[0].mtime = ((uint64_t)fad.ftLastWriteTime.dwHighDateTime << 32) |
+                                     (uint64_t)fad.ftLastWriteTime.dwLowDateTime;
+    }
+    g_app.dir_entries[0].rand_key = (uint32_t)GetTickCount();
+    if (g_app.dir_entries[0].path && g_app.dir_entries[0].name) {
+        g_app.dir_count = 1;
+        g_app.dir_index = 0;
+    } else {
+        free_dir_entries_only();
+    }
+}
+
+static void start_async_dir_scan(const wchar_t *file_path)
+{
+    AsyncDirScan *scan;
+    const wchar_t *base;
+    size_t dlen;
+
+    cancel_async_dir_scan();
+
+    base = basename_w(file_path);
+    dlen = (size_t)(base - file_path);
+    if (dlen >= MAX_PATH * 2 - 4)
+        return;
+
+    scan = (AsyncDirScan *)calloc(1, sizeof(AsyncDirScan));
+    if (!scan)
+        return;
+    wcsncpy(scan->file_path, file_path, MAX_PATH * 2 - 1);
+    memcpy(scan->root_dir, file_path, dlen * sizeof(wchar_t));
+    scan->root_dir[dlen] = L'\0';
+    wcsncpy(scan->select_folder, g_app.select_folder, 127);
+    scan->include_subfolders = g_app.include_subfolders;
+    scan->notify_hwnd = g_app.hwnd;
+
+    g_async_dir_scan = scan;
+    scan->thread = CreateThread(NULL, 0, async_dir_scan_thread, scan, 0, NULL);
+    if (!scan->thread) {
+        g_async_dir_scan = NULL;
+        free(scan);
+        build_dir_list(file_path);
+    }
+}
+
+static int apply_async_dir_scan(int wait_if_running)
+{
+    AsyncDirScan *scan = g_async_dir_scan;
+    if (!scan)
+        return 0;
+    if (!wait_if_running && !InterlockedCompareExchange(&scan->done, 0, 0))
+        return 0;
+
+    g_async_dir_scan = NULL;
+    if (scan->thread) {
+        WaitForSingleObject(scan->thread, INFINITE);
+        CloseHandle(scan->thread);
+    }
+
+    if (!InterlockedCompareExchange(&scan->cancel, 0, 0) &&
+        !g_app.zip_arc &&
+        _wcsicmp(g_app.scan_root, scan->root_dir) == 0 &&
+        scan->entries && scan->count > 0) {
+        free_dir_entries_only();
+        g_app.dir_entries = scan->entries;
+        g_app.dir_count = scan->count;
+        scan->entries = NULL;
+        scan->count = 0;
+        resort_dir_list();
+        if (g_app.dir_count == 1) {
+            g_app.dir_index = 0;
+            schedule_prefetch();
+        }
+        update_title();
+        if (g_app.hwnd && IsWindow(g_app.hwnd))
+            InvalidateRect(g_app.hwnd, NULL, FALSE);
+        free(scan);
+        return 1;
+    }
+
+    free_scan_entries(scan->entries, scan->count);
+    free(scan);
+    return 0;
 }
 
 static void build_dir_list(const wchar_t *file_path)
@@ -1414,7 +1679,9 @@ static void build_dir_list(const wchar_t *file_path)
     if (!g_app.dir_entries)
         return;
 
-    scan_dir_recursive(dir, L"", file_path, 0, &cap, &seed);
+    scan_dir_recursive_into(&g_app.dir_entries, &g_app.dir_count, &cap,
+                            g_app.include_subfolders, g_app.select_folder, NULL,
+                            dir, L"", file_path, 0, &seed);
 
     wcsncpy(g_app.cur_path, file_path, MAX_PATH * 2 - 1);
     g_app.cur_path[MAX_PATH * 2 - 1] = L'\0';
@@ -2126,6 +2393,10 @@ static int load_image_file(const wchar_t *path, int rebuild_dir)
         }
     }
 
+    if (startup_preload_take(load_path, &tmp)) {
+        goto loaded_image_ok;
+    }
+
     if (!img_cache_get(load_path, &tmp)) {
         if (g_app.hwnd && IsWindow(g_app.hwnd) && g_app.has_image) {
             wcsncpy(g_app.loading_msg, L_(L"\u8AAD\u307F\u8FBC\u307F\u4E2D...", L"Loading..."), 95);
@@ -2140,8 +2411,15 @@ static int load_image_file(const wchar_t *path, int rebuild_dir)
     }
 
 loaded_image_ok:
-    if (rebuild_dir)
-        build_dir_list(load_path);
+    if (rebuild_dir) {
+        if (g_app.startup_defer_dir && !g_app.spread_mode && !g_app.zip_arc &&
+            wcsncmp(load_path, L"zip://", 6) != 0) {
+            seed_single_dir_entry(load_path);
+            start_async_dir_scan(load_path);
+        } else {
+            build_dir_list(load_path);
+        }
+    }
 
     /* Ensure cur_path & dir_index are aligned before checking spread partner */
     wcsncpy(g_app.cur_path, load_path, MAX_PATH * 2 - 1);
@@ -2426,6 +2704,8 @@ static void navigate_dir_ex(int delta, int force_single)
     int step = 1;
     int target;
     int tried = 0;
+
+    apply_async_dir_scan(1);
 
     if (g_app.dir_count <= 1 || g_app.dir_index < 0) {
         if (g_app.zip_arc)
@@ -4994,6 +5274,7 @@ static void tour_move_all_survivors(void)
 static void tour_start_from(int start_idx)
 {
     int i;
+    apply_async_dir_scan(1);
     if (g_app.dir_count < 2) {
         show_toast(L"\u6BD4\u8F03\u3059\u308B\u753B\u50CF\u304C2\u679A\u4EE5\u4E0A\u5FC5\u8981\u3067\u3059");
         return;
@@ -6064,6 +6345,7 @@ static void gal_open(void)
 {
     RECT rc;
     int i;
+    apply_async_dir_scan(1);
     if (g_app.dir_count <= 0) {
         show_toast(L"\u8868\u793A\u3059\u308B\u753B\u50CF\u304C\u3042\u308A\u307E\u305B\u3093");
         return;
@@ -10203,6 +10485,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         break;
     }
 
+    case WM_APP_DIR_SCAN_READY:
+        apply_async_dir_scan(0);
+        return 0;
+
     case WM_APP_THUMB_READY:
         if (g_app.loaded_is_preview && g_app.pending_full_path[0] &&
             _wcsicmp(g_app.cur_path, g_app.pending_full_path) == 0) {
@@ -13628,11 +13914,79 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     }
     }
 
-    init_curve_lut();
-
     img_loader_init();
 
-    /* Capture desktop BEFORE creating our overlay window for translucent backdrop */
+    int start_filer = 0, tile_right = 0;
+    const wchar_t **cli_paths = NULL;
+    int cli_pcnt = 0;
+    argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (argv && argc >= 2) {
+        int ai;
+        cli_paths = (const wchar_t **)malloc((size_t)argc * sizeof(const wchar_t *));
+        for (ai = 1; ai < argc; ai++) {
+            if (_wcsicmp(argv[ai], L"--opaque") == 0 || _wcsicmp(argv[ai], L"-opaque") == 0 || _wcsicmp(argv[ai], L"/opaque") == 0) {
+                g_app.backdrop_mode = BACKDROP_OPAQUE;
+                continue;
+            }
+            if (_wcsicmp(argv[ai], L"--d2d") == 0 || _wcsicmp(argv[ai], L"-d2d") == 0 || _wcsicmp(argv[ai], L"/d2d") == 0) {
+                g_app.use_d2d = 1;
+                continue;
+            }
+            if (_wcsicmp(argv[ai], L"--fitwin") == 0 || _wcsicmp(argv[ai], L"-fitwin") == 0 || _wcsicmp(argv[ai], L"/fitwin") == 0) {
+                g_app.fit_window_to_image = 1;
+                g_app.windowed_mode = 1;
+                g_app.cli_fitwin = 1;
+                if (g_app.fitwin_topmost) g_app.always_on_top = 1;
+                continue;
+            }
+            if (_wcsicmp(argv[ai], L"--topmost") == 0 || _wcsicmp(argv[ai], L"-topmost") == 0 || _wcsicmp(argv[ai], L"/topmost") == 0) {
+                g_app.always_on_top = 1;
+                continue;
+            }
+            if (_wcsicmp(argv[ai], L"--new-window") == 0 || _wcsicmp(argv[ai], L"-new-window") == 0 || _wcsicmp(argv[ai], L"/new-window") == 0) {
+                continue;
+            }
+            if (_wcsicmp(argv[ai], L"--filer") == 0 || _wcsicmp(argv[ai], L"-filer") == 0 || _wcsicmp(argv[ai], L"/filer") == 0) {
+                start_filer = 1;
+                continue;
+            }
+            if (_wcsicmp(argv[ai], L"--tile-right") == 0 || _wcsicmp(argv[ai], L"-tile-right") == 0 || _wcsicmp(argv[ai], L"/tile-right") == 0) {
+                tile_right = 1;
+                g_app.windowed_mode = 1;
+                g_app.cli_fitwin = 1;
+                continue;
+            }
+            if (_wcsicmp(argv[ai], L"--on-exit") == 0 || _wcsicmp(argv[ai], L"-on-exit") == 0 || _wcsicmp(argv[ai], L"/on-exit") == 0) {
+                if (ai + 1 < argc && argv[ai + 1][0]) {
+                    wcsncpy(g_app.cli_on_exit_cmd, argv[++ai], MAX_PATH * 4 - 1);
+                    g_app.cli_on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
+                }
+                continue;
+            }
+            if (_wcsnicmp(argv[ai], L"--on-exit=", 10) == 0) {
+                wcsncpy(g_app.cli_on_exit_cmd, argv[ai] + 10, MAX_PATH * 4 - 1);
+                g_app.cli_on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
+                continue;
+            }
+            if (_wcsnicmp(argv[ai], L"-on-exit=", 9) == 0 || _wcsnicmp(argv[ai], L"/on-exit=", 9) == 0) {
+                wcsncpy(g_app.cli_on_exit_cmd, argv[ai] + 9, MAX_PATH * 4 - 1);
+                g_app.cli_on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
+                continue;
+            }
+            if (cli_paths && argv[ai][0])
+                cli_paths[cli_pcnt++] = argv[ai];
+        }
+    }
+
+    /* Begin decoding the initial image in parallel with window/font/cache setup */
+    if (!start_filer && cli_pcnt == 1 && cli_paths &&
+        cli_paths[0][0] != L'@' && !is_list_file_ext_w(cli_paths[0]) && !is_zip_ext_w(cli_paths[0])) {
+        startup_preload_begin(cli_paths[0]);
+    }
+
+    init_curve_lut();
+
+    /* Capture desktop BEFORE creating our overlay window (skipped unless Capture Dim is active) */
     capture_monitor_backdrop();
 
     g_app.hfont_ui = CreateFontW(15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -13655,6 +14009,9 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
     wc.lpszClassName = L"PicathunderWndClass";
     if (!RegisterClassExW(&wc)) {
+        startup_preload_cleanup();
+        free(cli_paths);
+        if (argv) LocalFree(argv);
         img_loader_shutdown();
         return 1;
     }
@@ -13669,49 +14026,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
         wcd.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
         wcd.lpszClassName = L"PicathunderDimClass";
         RegisterClassExW(&wcd);
-    }
-
-    int start_filer = 0, tile_right = 0;
-    argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    {
-        /* Pre-scan CLI flags such as --opaque / --fitwin / --filer / --tile-right */
-        int ai;
-        if (argv) {
-            for (ai = 1; ai < argc; ai++) {
-                if (_wcsicmp(argv[ai], L"--opaque") == 0 || _wcsicmp(argv[ai], L"-opaque") == 0 || _wcsicmp(argv[ai], L"/opaque") == 0)
-                    g_app.backdrop_mode = BACKDROP_OPAQUE;
-                if (_wcsicmp(argv[ai], L"--d2d") == 0 || _wcsicmp(argv[ai], L"-d2d") == 0 || _wcsicmp(argv[ai], L"/d2d") == 0)
-                    g_app.use_d2d = 1;
-                if (_wcsicmp(argv[ai], L"--fitwin") == 0 || _wcsicmp(argv[ai], L"-fitwin") == 0 || _wcsicmp(argv[ai], L"/fitwin") == 0) {
-                    g_app.fit_window_to_image = 1;
-                    g_app.windowed_mode = 1;
-                    g_app.cli_fitwin = 1;
-                    if (g_app.fitwin_topmost) g_app.always_on_top = 1;
-                }
-                if (_wcsicmp(argv[ai], L"--topmost") == 0 || _wcsicmp(argv[ai], L"-topmost") == 0 || _wcsicmp(argv[ai], L"/topmost") == 0) {
-                    g_app.always_on_top = 1;
-                }
-                if (_wcsicmp(argv[ai], L"--filer") == 0 || _wcsicmp(argv[ai], L"-filer") == 0 || _wcsicmp(argv[ai], L"/filer") == 0)
-                    start_filer = 1;
-                if (_wcsicmp(argv[ai], L"--tile-right") == 0 || _wcsicmp(argv[ai], L"-tile-right") == 0 || _wcsicmp(argv[ai], L"/tile-right") == 0) {
-                    tile_right = 1;
-                    g_app.windowed_mode = 1;
-                    g_app.cli_fitwin = 1;
-                }
-                if (_wcsicmp(argv[ai], L"--on-exit") == 0 || _wcsicmp(argv[ai], L"-on-exit") == 0 || _wcsicmp(argv[ai], L"/on-exit") == 0) {
-                    if (ai + 1 < argc && argv[ai + 1][0]) {
-                        wcsncpy(g_app.cli_on_exit_cmd, argv[++ai], MAX_PATH * 4 - 1);
-                        g_app.cli_on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
-                    }
-                } else if (_wcsnicmp(argv[ai], L"--on-exit=", 10) == 0) {
-                    wcsncpy(g_app.cli_on_exit_cmd, argv[ai] + 10, MAX_PATH * 4 - 1);
-                    g_app.cli_on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
-                } else if (_wcsnicmp(argv[ai], L"-on-exit=", 9) == 0 || _wcsnicmp(argv[ai], L"/on-exit=", 9) == 0) {
-                    wcsncpy(g_app.cli_on_exit_cmd, argv[ai] + 9, MAX_PATH * 4 - 1);
-                    g_app.cli_on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
-                }
-            }
-        }
     }
 
     if (g_app.windowed_mode) {
@@ -13743,6 +14057,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     }
 
     if (!g_app.hwnd) {
+        startup_preload_cleanup();
+        free(cli_paths);
         if (argv) LocalFree(argv);
         img_loader_shutdown();
         return 1;
@@ -13750,49 +14066,28 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
 
     img_cache_init(MAX_IMAGE_DIM, g_app.hwnd);
 
-    if (argv && argc >= 2) {
-        const wchar_t **paths = (const wchar_t **)malloc((size_t)argc * sizeof(const wchar_t *));
-        int pcnt = 0, ai;
-        if (paths) {
-            for (ai = 1; ai < argc; ai++) {
-                if (_wcsicmp(argv[ai], L"--opaque") == 0 || _wcsicmp(argv[ai], L"-opaque") == 0 || _wcsicmp(argv[ai], L"/opaque") == 0 ||
-                    _wcsicmp(argv[ai], L"--d2d") == 0 || _wcsicmp(argv[ai], L"-d2d") == 0 || _wcsicmp(argv[ai], L"/d2d") == 0 ||
-                    _wcsicmp(argv[ai], L"--fitwin") == 0 || _wcsicmp(argv[ai], L"-fitwin") == 0 || _wcsicmp(argv[ai], L"/fitwin") == 0 ||
-                    _wcsicmp(argv[ai], L"--topmost") == 0 || _wcsicmp(argv[ai], L"-topmost") == 0 || _wcsicmp(argv[ai], L"/topmost") == 0 ||
-                    _wcsicmp(argv[ai], L"--new-window") == 0 || _wcsicmp(argv[ai], L"-new-window") == 0 || _wcsicmp(argv[ai], L"/new-window") == 0 ||
-                    _wcsicmp(argv[ai], L"--filer") == 0 || _wcsicmp(argv[ai], L"-filer") == 0 || _wcsicmp(argv[ai], L"/filer") == 0 ||
-                    _wcsicmp(argv[ai], L"--tile-right") == 0 || _wcsicmp(argv[ai], L"-tile-right") == 0 || _wcsicmp(argv[ai], L"/tile-right") == 0)
-                    continue;
-                if (_wcsicmp(argv[ai], L"--on-exit") == 0 || _wcsicmp(argv[ai], L"-on-exit") == 0 || _wcsicmp(argv[ai], L"/on-exit") == 0) {
-                    if (ai + 1 < argc) ai++;
-                    continue;
-                }
-                if (_wcsnicmp(argv[ai], L"--on-exit=", 10) == 0 || _wcsnicmp(argv[ai], L"-on-exit=", 9) == 0 || _wcsnicmp(argv[ai], L"/on-exit=", 9) == 0)
-                    continue;
-                if (argv[ai][0])
-                    paths[pcnt++] = argv[ai];
-            }
-            if (start_filer) {
-                filer_ensure_init();
-                if (pcnt >= 1)
-                    filer_set_dir(&g_app.filer, paths[0], NULL);
-                else
-                    filer_refresh(&g_app.filer);
-                filer_query_partner_dir(&g_app.filer, g_app.hwnd);
-                g_app.filer_active = 1;
-                apply_tree_visibility_for_mode(g_app.hwnd, APP_MODE_FILER);
-                tree_sync_to_current(g_app.hwnd);
-            } else if (pcnt == 1) {
-                open_path_or_list(paths[0]);
-            } else if (pcnt >= 2) {
-                if (paths[0][0] == L'@')
-                    open_path_or_list(paths[0]);
-                else
-                    load_custom_path_list(paths, pcnt);
-            }
-            free(paths);
-        }
+    if (start_filer) {
+        filer_ensure_init();
+        if (cli_pcnt >= 1 && cli_paths)
+            filer_set_dir(&g_app.filer, cli_paths[0], NULL);
+        else
+            filer_refresh(&g_app.filer);
+        filer_query_partner_dir(&g_app.filer, g_app.hwnd);
+        g_app.filer_active = 1;
+        apply_tree_visibility_for_mode(g_app.hwnd, APP_MODE_FILER);
+        tree_sync_to_current(g_app.hwnd);
+    } else if (cli_pcnt == 1 && cli_paths) {
+        g_app.startup_defer_dir = 1;
+        open_path_or_list(cli_paths[0]);
+        g_app.startup_defer_dir = 0;
+    } else if (cli_pcnt >= 2 && cli_paths) {
+        if (cli_paths[0][0] == L'@')
+            open_path_or_list(cli_paths[0]);
+        else
+            load_custom_path_list(cli_paths, cli_pcnt);
     }
+    startup_preload_cleanup();
+    free(cli_paths);
     if (argv) LocalFree(argv);
 
     apply_backdrop_window_state(g_app.hwnd);
