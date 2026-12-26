@@ -3123,7 +3123,6 @@ static void hide_dim_window(HWND hwnd)
 
 static void sync_dim_window_zorder(HWND hwnd)
 {
-    int dim_was_vis;
     if (g_in_sync_dim) return;
     if (!g_app.alpha_layer_active || !g_app.hwnd_dim || !IsWindow(g_app.hwnd_dim))
         return;
@@ -3132,19 +3131,12 @@ static void sync_dim_window_zorder(HWND hwnd)
         hide_dim_window(hwnd);
         return;
     }
-    dim_was_vis = IsWindowVisible(g_app.hwnd_dim) ? 1 : 0;
     g_in_sync_dim = 1;
     SetWindowPos(g_app.hwnd_dim, hwnd,
         g_app.mon_rect.left, g_app.mon_rect.top,
         g_app.mon_rect.right - g_app.mon_rect.left,
         g_app.mon_rect.bottom - g_app.mon_rect.top,
         SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    if (!dim_was_vis) {
-        /* Force WM (Xfwm4/Wine) to map hwnd strictly AFTER newly shown hwnd_dim */
-        ShowWindow(hwnd, SW_HIDE);
-        ShowWindow(hwnd, SW_SHOW);
-        SetForegroundWindow(hwnd);
-    }
     g_in_sync_dim = 0;
 }
 
@@ -3181,8 +3173,6 @@ static void apply_backdrop_window_state(HWND hwnd)
         return;
 
     if (want_alpha) {
-        int was_vis = IsWindowVisible(hwnd);
-        int added_layered = 0;
         d2d_renderer_discard_target();
         if (!g_app.hwnd_dim || !IsWindow(g_app.hwnd_dim)) {
             g_app.hwnd_dim = CreateWindowExW(
@@ -3201,24 +3191,20 @@ static void apply_backdrop_window_state(HWND hwnd)
 
         ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         if (!(ex & WS_EX_LAYERED)) {
-            if (was_vis) ShowWindow(hwnd, SW_HIDE);
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-            added_layered = 1;
+            SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
 
         if (g_app.hwnd_dim &&
             SetLayeredWindowAttributes(g_app.hwnd_dim, 0, (BYTE)g_app.backdrop_alpha, LWA_ALPHA) &&
             SetLayeredWindowAttributes(hwnd, BACKDROP_COLORKEY, 255, LWA_COLORKEY)) {
             g_app.alpha_layer_active = 1;
-            if (added_layered && was_vis)
-                ShowWindow(hwnd, SW_SHOW);
-            RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW | RDW_FRAME);
             sync_dim_window_zorder(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
             return;
         }
 
-        if (added_layered && was_vis)
-            ShowWindow(hwnd, SW_SHOW);
         /* Fallback if layered windows are unsupported */
         want_alpha = 0;
     }
