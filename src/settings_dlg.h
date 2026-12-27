@@ -48,6 +48,7 @@ typedef struct PicaSettings {
     wchar_t ext_app[3][MAX_PATH];
     wchar_t ext_app_name[3][64];
     wchar_t on_exit_cmd[MAX_PATH * 4];
+    int     on_exit_condition;  /* 0=always, 1=only when target process running, 2=only when target process NOT running */
 } PicaSettings;
 
 /* Shows modal Settings dialog. Returns 1 if OK was clicked and *s was updated. */

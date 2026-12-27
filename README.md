@@ -210,6 +210,7 @@ ExternalApp1Name=外部ソフト1
 | `SusiePriority` | 空欄 | 優先して使う Susie プラグイン名（カンマ区切り、GUI「プラグイン管理」で設定可） |
 | `SusieExclude` | 空欄 | 無効にする Susie プラグイン名（カンマ区切り、GUI「プラグイン管理」で設定可） |
 | `OnExitCommand` | 空欄 | 終了時に実行するコマンド（ファイラー連携用）。コマンド内の `%s`（または `%1`）が最後に見ていたファイルのフルパスに置換されます（書庫閲覧時は書庫本体）。コマンドライン引数 `--on-exit "<コマンド>"` でも指定可 |
+| `OnExitCondition` | `0` | 終了時コマンドの実行条件（`0`: 常に実行、`1`: コマンド先頭の実行ファイルが起動中のときのみ、`2`: 未起動のときのみ） |
 | `SusieExtRules` | 空欄 | プラグインごとの対象拡張子指定（例: `ifwebp.sph=*.webp;*.avif\|ifcover.sph=*.epub;*.mobi;*.azw;*.azw3`、GUI「プラグイン管理」で設定可） |
 | `ExternalApp1`〜`3` | 空欄 | 外部ソフトの実行ファイル名またはパス（表示名は `ExternalApp1Name`〜`3`） |
 

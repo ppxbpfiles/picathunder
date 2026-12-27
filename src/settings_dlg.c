@@ -60,6 +60,7 @@ enum {
     IDC_EDIT_EXT2_NAME = 1151,
     IDC_EDIT_EXT3_NAME = 1152,
     IDC_EDIT_ON_EXIT   = 1147,
+    IDC_CMB_ON_EXIT_COND = 1154,
     IDC_BTN_REG_APP    = 1148,
     IDC_BTN_UNREG_APP  = 1149,
 
@@ -968,6 +969,9 @@ static HWND init_settings_tooltips(HWND hDlg)
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_ON_EXIT,
         L_(L"\u30D5\u30A1\u30A4\u30E9\u30FC\u304B\u3089\u753B\u50CF\u3092\u958B\u3044\u3066\u3081\u304F\u3063\u305F\u3042\u3068\u3001PICathunder\u3092\u9589\u3058\u305F\u30BF\u30A4\u30DF\u30F3\u30B0\u3067\n\u30D5\u30A1\u30A4\u30E9\u30FC\u5074\u306E\u30AB\u30FC\u30BD\u30EB\u3092\u300C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u753B\u50CF\u300D\u3078\u81EA\u52D5\u79FB\u52D5\u3059\u308B\u7B49\u306E\u9023\u643A\u306B\u4F7F\u3044\u307E\u3059\u3002\n\u30B3\u30DE\u30F3\u30C9\u5185\u306E %s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\nPaper Plane xUI (PPx) \u306E\u4F8B: ppcw.exe -r -k *jumppath \"%s\" -entry",
            L"Runs automatically when PICathunder closes, e.g. to move your external filer's cursor to the last viewed image after browsing.\n%s is replaced with the full path of the last viewed file (or archive).\nPaper Plane xUI (PPx) example: ppcw.exe -r -k *jumppath \"%s\" -entry"));
+    add_dlg_tooltip(hTT, hDlg, IDC_CMB_ON_EXIT_COND,
+        L_(L"\u7D42\u4E86\u6642\u30B3\u30DE\u30F3\u30C9\u306E\u5148\u982D\u306B\u3042\u308B\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u540D\uFF08ppcw.exe \u7B49\uFF09\u304C\u8D77\u52D5\u4E2D\u304B\u3069\u3046\u304B\u3067\u5B9F\u884C\u6761\u4EF6\u3092\u5207\u308A\u66FF\u3048\u307E\u3059\u3002",
+           L"Controls when On Exit Command runs by checking whether the target executable (e.g. ppcw.exe) is currently running."));
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_D2D,
         L_(L"GPU\u3092\u4F7F\u3063\u305FDirect2D\u63CF\u753B\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\uFF08\u65E2\u5B9AOFF\u3002Windows\u5B9F\u6A5F\u5411\u3051\uFF09\u3002\n\u4E0D\u900F\u660E(\u9ED2)\u30FB\u900F\u904E\u98A8\u30FB\u30C1\u30A7\u30C3\u30AF\u67C4\u3067Direct2D\u304C\u52D5\u4F5C\u3057\u3001\u534A\u900F\u660E(Picasa\u98A8)\u306E\u3068\u304D\u306E\u307FGDI\u63CF\u753B\u306B\u306A\u308A\u307E\u3059\u3002",
            L"Use Direct2D GPU rendering instead of GDI (default OFF, for native Windows).\nActive for Opaque Black, Capture Dim, and Checkerboard; Translucent (Picasa) automatically uses GDI."));
@@ -1154,6 +1158,14 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT2,   s->ext_app[1]);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT3,   s->ext_app[2]);
         SetDlgItemTextW(hDlg, IDC_EDIT_ON_EXIT, s->on_exit_cmd);
+        {
+            HWND hCond = GetDlgItem(hDlg, IDC_CMB_ON_EXIT_COND);
+            int csel = (s->on_exit_condition >= 0 && s->on_exit_condition <= 2) ? s->on_exit_condition : 0;
+            SendMessageW(hCond, CB_ADDSTRING, 0, (LPARAM)L_(L"\u5E38\u306B\u5B9F\u884C", L"Always run"));
+            SendMessageW(hCond, CB_ADDSTRING, 0, (LPARAM)L_(L"\u5BFE\u8C61\u30D7\u30ED\u30BB\u30B9\u304C\u8D77\u52D5\u4E2D\u306E\u3068\u304D\u306E\u307F", L"Only when target is running"));
+            SendMessageW(hCond, CB_ADDSTRING, 0, (LPARAM)L_(L"\u5BFE\u8C61\u30D7\u30ED\u30BB\u30B9\u304C\u672A\u8D77\u52D5\u306E\u3068\u304D\u306E\u307F", L"Only when target is NOT running"));
+            SendMessageW(hCond, CB_SETCURSEL, (WPARAM)csel, 0);
+        }
 
         hDec = GetDlgItem(hDlg, IDC_CMB_DECODER);
         dec_sel = 0;
@@ -1369,6 +1381,10 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT2,   s->ext_app[1], MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT3,   s->ext_app[2], MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_ON_EXIT, s->on_exit_cmd, MAX_PATH * 4);
+                {
+                    int csel = (int)SendMessageW(GetDlgItem(hDlg, IDC_CMB_ON_EXIT_COND), CB_GETCURSEL, 0, 0);
+                    s->on_exit_condition = (csel >= 0 && csel <= 2) ? csel : 0;
+                }
             }
             EndDialog(hDlg, IDOK);
             return TRUE;
@@ -1478,7 +1494,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 458, y + 81, 50, 13, IDC_EDIT_DISK_MB, ATOM_EDIT, L""); item_count++;
 
     y = 112;
-    db_add_item(&b, BS_GROUPBOX, 266, y, 250, 110, 0xFFFF, ATOM_BUTTON, L_(L"\u30D5\u30A9\u30EB\u30C0\u30FB\u5916\u90E8\u9023\u643A", L"Folders & External Apps")); item_count++;
+    db_add_item(&b, BS_GROUPBOX, 266, y, 250, 126, 0xFFFF, ATOM_BUTTON, L_(L"\u30D5\u30A9\u30EB\u30C0\u30FB\u5916\u90E8\u9023\u643A", L"Folders & External Apps")); item_count++;
 
     db_add_item(&b, SS_LEFT, 274, y + 14, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u9078\u5B9A\u79FB\u52D5\u5148:", L"Select Folder:")); item_count++;
     db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 12, 138, 13, IDC_EDIT_SELECT, ATOM_EDIT, L""); item_count++;
@@ -1506,10 +1522,13 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, SS_LEFT, 274, y + 94, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u7D42\u4E86\u6642\u30B3\u30DE\u30F3\u30C9:", L"On Exit Cmd:")); item_count++;
     db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 92, 174, 13, IDC_EDIT_ON_EXIT, ATOM_EDIT, L""); item_count++;
 
-    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 228, 240, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B (\u65E2\u5B9AOFF\u30FBWin\u5B9F\u6A5F\u5411\u3051)", L"Direct2D GPU Render (Default OFF, Windows)")); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 110, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5B9F\u884C\u6761\u4EF6:", L"Condition:")); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 334, y + 108, 174, 72, IDC_CMB_ON_EXIT_COND, ATOM_COMBO, L""); item_count++;
 
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 274, 245, 134, 15, IDC_BTN_REG_APP,   ATOM_BUTTON, L_(L"Windows\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u306B\u767B\u9332", L"Register as Default App")); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 414, 245,  94, 15, IDC_BTN_UNREG_APP, ATOM_BUTTON, L_(L"\u767B\u9332\u89E3\u9664", L"Unregister")); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 244, 240, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B (\u65E2\u5B9AOFF\u30FBWin\u5B9F\u6A5F\u5411\u3051)", L"Direct2D GPU Render (Default OFF, Windows)")); item_count++;
+
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 274, 261, 134, 15, IDC_BTN_REG_APP,   ATOM_BUTTON, L_(L"Windows\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u306B\u767B\u9332", L"Register as Default App")); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 414, 261,  94, 15, IDC_BTN_UNREG_APP, ATOM_BUTTON, L_(L"\u767B\u9332\u89E3\u9664", L"Unregister")); item_count++;
 
     /* OK / Cancel */
     db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 286, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;

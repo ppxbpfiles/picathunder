@@ -17,6 +17,7 @@
 #include <ole2.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -331,6 +332,7 @@ typedef struct AppState {
     wchar_t     ext_app[3][MAX_PATH];
     wchar_t     ext_app_name[3][64];
     wchar_t     on_exit_cmd[MAX_PATH * 4];     /* INI OnExitCommand (uses %s or %1 for last file path) */
+    int         on_exit_condition;             /* 0=always, 1=target running, 2=target NOT running */
     wchar_t     cli_on_exit_cmd[MAX_PATH * 4]; /* CLI --on-exit override */
 
     /* ZIP archive browsing state */
@@ -903,6 +905,8 @@ static void load_settings(void)
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp3", L"", g_app.ext_app[2], MAX_PATH, ini);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp3Name", L"", g_app.ext_app_name[2], 64, ini);
     GetPrivateProfileStringW(L"picathunder", L"OnExitCommand", L"", g_app.on_exit_cmd, MAX_PATH * 4, ini);
+    g_app.on_exit_condition = (int)GetPrivateProfileIntW(L"picathunder", L"OnExitCondition", 0, ini);
+    if (g_app.on_exit_condition < 0 || g_app.on_exit_condition > 2) g_app.on_exit_condition = 0;
 }
 
 static void init_curve_lut(void)
@@ -1066,6 +1070,8 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp3", g_app.ext_app[2], ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp3Name", g_app.ext_app_name[2], ini);
     WritePrivateProfileStringW(L"picathunder", L"OnExitCommand", g_app.on_exit_cmd, ini);
+    _snwprintf(num, 15, L"%d", g_app.on_exit_condition);
+    WritePrivateProfileStringW(L"picathunder", L"OnExitCondition", num, ini);
 }
 
 /* -------------------------------------------------------------------------
@@ -10994,6 +11000,7 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(ps.ext_app_name[1], g_app.ext_app_name[1], 63);
     wcsncpy(ps.ext_app_name[2], g_app.ext_app_name[2], 63);
     wcsncpy(ps.on_exit_cmd, g_app.on_exit_cmd, MAX_PATH * 4 - 1);
+    ps.on_exit_condition = g_app.on_exit_condition;
 
     {
         int dlg_ok;
@@ -11087,6 +11094,7 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(g_app.ext_app_name[2], ps.ext_app_name[2], 63); g_app.ext_app_name[2][63] = L'\0';
     wcsncpy(g_app.on_exit_cmd, ps.on_exit_cmd, MAX_PATH * 4 - 1);
     g_app.on_exit_cmd[MAX_PATH * 4 - 1] = L'\0';
+    g_app.on_exit_condition = ps.on_exit_condition;
 
     save_settings();
 
@@ -15416,7 +15424,58 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     /* Optional exit callback command for filer integration (--on-exit / OnExitCommand) */
     {
         const wchar_t *tmpl = g_app.cli_on_exit_cmd[0] ? g_app.cli_on_exit_cmd : g_app.on_exit_cmd;
-        if (tmpl && tmpl[0]) {
+        int cond = g_app.cli_on_exit_cmd[0] ? 0 : g_app.on_exit_condition;
+        int allow_run = 1;
+        if (tmpl && tmpl[0] && (cond == 1 || cond == 2)) {
+            /* Extract target executable basename from start of command line */
+            const wchar_t *p = tmpl;
+            wchar_t tok[MAX_PATH];
+            size_t ti = 0;
+            const wchar_t *base;
+            wchar_t exe_name[MAX_PATH];
+            int running = 0;
+            while (*p == L' ' || *p == L'\t') p++;
+            if (*p == L'"') {
+                p++;
+                while (*p && *p != L'"' && ti < MAX_PATH - 1) tok[ti++] = *p++;
+            } else {
+                while (*p && *p != L' ' && *p != L'\t' && ti < MAX_PATH - 1) tok[ti++] = *p++;
+            }
+            tok[ti] = L'\0';
+            base = tok;
+            {
+                const wchar_t *s1 = wcsrchr(tok, L'\\');
+                const wchar_t *s2 = wcsrchr(tok, L'/');
+                if (s1 && s1 + 1 > base) base = s1 + 1;
+                if (s2 && s2 + 1 > base) base = s2 + 1;
+            }
+            wcsncpy(exe_name, base, MAX_PATH - 5);
+            exe_name[MAX_PATH - 5] = L'\0';
+            if (exe_name[0]) {
+                size_t el = wcslen(exe_name);
+                if (el < 4 || _wcsicmp(exe_name + el - 4, L".exe") != 0)
+                    wcscat(exe_name, L".exe");
+                {
+                    HANDLE hSnap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                    if (hSnap != INVALID_HANDLE_VALUE) {
+                        PROCESSENTRY32W pe;
+                        pe.dwSize = sizeof(pe);
+                        if (Process32FirstW(hSnap, &pe)) {
+                            do {
+                                if (_wcsicmp(pe.szExeFile, exe_name) == 0) {
+                                    running = 1;
+                                    break;
+                                }
+                            } while (Process32NextW(hSnap, &pe));
+                        }
+                        CloseHandle(hSnap);
+                    }
+                }
+                if (cond == 1 && !running) allow_run = 0;
+                if (cond == 2 && running)  allow_run = 0;
+            }
+        }
+        if (tmpl && tmpl[0] && allow_run) {
             const wchar_t *last_path = NULL;
             if (g_app.tour_active) {
                 int li = -1, ri = -1, idx = -1;

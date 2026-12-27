@@ -160,6 +160,7 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `CurveFile` | *(empty)* | Tone curve file for Pseudo 4-Color (`G`). Supports **GIMP / GiCoCu text format (`.cur`)** and **Photoshop binary format (`.amp`, 768/1024/1280 bytes)** (configurable in Settings -> Effects; auto-detects `4color4.cur` if empty) |
 | `SelectFolder` | `_selected` | Destination folder for `K` / `F10` pick move (relative or absolute) |
 | `OnExitCommand` | *(empty)* | Command to execute on exit for filer integration. `%s` (or `%1`) is replaced with the full path of the last viewed file (or archive). Also configurable via CLI `--on-exit "<command>"` |
+| `OnExitCondition` | `0` | Execution condition for `OnExitCommand` (`0`: always, `1`: only when target executable is running, `2`: only when target executable is NOT running) |
 | `SusiePluginDir` | *(empty)* | Additional folder for `*.sph` Susie plugins and `7z.dll` |
 | `DecoderOrder` | `0` | `0`: JPEG→WIC→Susie, `1`: WIC→Susie, `2`: Susie→JPEG→WIC, `3`: Susie→WIC, `4`: WIC only, `5`: Susie only, `6`: JPEG→Susie→WIC |
 | `SusiePriority` | *(empty)* | Comma-separated prioritized Susie plugin filenames |
