@@ -128,7 +128,7 @@ static HMODULE try_load_libraw_dll(const wchar_t *dir)
             m = LoadLibraryExW(full, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
             if (!m) m = LoadLibraryW(full);
         } else {
-            m = LoadLibraryW(names[i]);
+            m = LoadLibraryExW(names[i], NULL, 0x00000200u | 0x00000800u);
         }
         if (m) return m;
     }

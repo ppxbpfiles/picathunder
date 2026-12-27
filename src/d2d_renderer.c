@@ -49,7 +49,9 @@ int d2d_renderer_init(void)
         return 1;
 
     if (!g_hD2D) {
-        g_hD2D = LoadLibraryW(L"d2d1.dll");
+        g_hD2D = LoadLibraryExW(L"d2d1.dll", NULL, 0x00000800u /* LOAD_LIBRARY_SEARCH_SYSTEM32 */);
+        if (!g_hD2D)
+            g_hD2D = LoadLibraryW(L"d2d1.dll");
         if (!g_hD2D)
             return 0;
     }

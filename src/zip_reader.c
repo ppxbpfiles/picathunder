@@ -467,7 +467,7 @@ static HMODULE z7_load_dll(void)
             if (m) return m;
         }
     }
-    return LoadLibraryW(L"7z.dll");
+    return LoadLibraryExW(L"7z.dll", NULL, 0x00000200u | 0x00000800u);
 }
 
 static int z7_ensure_loaded(void)
@@ -1542,7 +1542,7 @@ static HMODULE unrar_load_dll(void)
             if (m) return m;
         }
     }
-    return LoadLibraryW(L"UnRAR64.dll");
+    return LoadLibraryExW(L"UnRAR64.dll", NULL, 0x00000200u | 0x00000800u);
 }
 
 static int unrar_ensure_loaded(void)

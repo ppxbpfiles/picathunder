@@ -15104,6 +15104,22 @@ static int run_cli_batch_mode(int argc, LPWSTR *argv)
     return (ok_cnt > 0 || fcnt == 0) ? 0 : 1;
 }
 
+static void harden_dll_search_order(void)
+{
+    typedef BOOL (WINAPI *PFN_SetDefaultDllDirectories)(DWORD);
+    HMODULE hK32 = GetModuleHandleW(L"kernel32.dll");
+    /* Remove current working directory from DLL search path (prevents CWD DLL hijacking) */
+    SetDllDirectoryW(L"");
+    if (hK32) {
+        PFN_SetDefaultDllDirectories pSetDef =
+            (PFN_SetDefaultDllDirectories)(void *)GetProcAddress(hK32, "SetDefaultDllDirectories");
+        if (pSetDef) {
+            /* LOAD_LIBRARY_SEARCH_APPLICATION_DIR (0x200) | USER_DIRS (0x400) | SYSTEM32 (0x800) */
+            pSetDef(0x00000200u | 0x00000400u | 0x00000800u);
+        }
+    }
+}
+
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmdShow)
 {
     WNDCLASSEXW wc;
@@ -15115,6 +15131,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     (void)lpCmdLine;
     (void)nCmdShow;
 
+    harden_dll_search_order();
     memset(&g_app, 0, sizeof(g_app));
     QueryPerformanceFrequency(&g_app.qpc_freq);
     load_settings();
@@ -15495,6 +15512,17 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
                 last_path = g_app.cur_path;
             }
             if (last_path && last_path[0] && wcsncmp(last_path, L"zip://", 6) != 0) {
+                int path_safe = 1;
+                {
+                    const wchar_t *q;
+                    for (q = last_path; *q; q++) {
+                        if (*q < 0x20 || *q == L'"') {
+                            path_safe = 0;
+                            break;
+                        }
+                    }
+                }
+                if (path_safe) {
                 wchar_t cmd[MAX_PATH * 8];
                 size_t out = 0, cap = MAX_PATH * 8 - 1;
                 size_t plen = wcslen(last_path);
@@ -15530,6 +15558,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
                         CloseHandle(pi.hThread);
                         CloseHandle(pi.hProcess);
                     }
+                }
                 }
             }
         }
