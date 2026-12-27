@@ -1,1 +1,41 @@
+#include <winver.h>
+#include "version_info.h"
+
+#ifndef PICATHUNDER_VERSION
+#define PICATHUNDER_VERSION "v0.1.6"
+#endif
+#ifndef PICATHUNDER_BUILD_DATE
+#define PICATHUNDER_BUILD_DATE "unknown"
+#endif
+#ifndef PICATHUNDER_VER_NUM
+#define PICATHUNDER_VER_NUM 0,1,6,0
+#endif
+
 101 ICON "src/picathunder.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     PICATHUNDER_VER_NUM
+PRODUCTVERSION  PICATHUNDER_VER_NUM
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription",  "PICathunder - Lightweight Image Viewer\0"
+            VALUE "FileVersion",      PICATHUNDER_VERSION " (" PICATHUNDER_BUILD_DATE ")\0"
+            VALUE "InternalName",     "picathunder\0"
+            VALUE "OriginalFilename", "picathunder.exe\0"
+            VALUE "ProductName",      "PICathunder\0"
+            VALUE "ProductVersion",   PICATHUNDER_VERSION " (" PICATHUNDER_BUILD_DATE ")\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

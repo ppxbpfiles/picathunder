@@ -398,6 +398,7 @@ static Z7_CreateObject_fn g_z7_create = NULL;
 static Z7Format           g_z7_formats[Z7_MAX_FORMATS];
 static int                g_z7_num_formats = 0;
 static wchar_t            g_z7_custom_dir[MAX_PATH * 2] = L"";
+static wchar_t            g_z7_extra_dir[MAX_PATH * 2]  = L"";
 
 static volatile LONG        g_urar_init_state = 0;
 static int                  g_urar_ready      = 0;
@@ -409,6 +410,20 @@ void zip_reader_set_dll_dir(const wchar_t *dir)
         g_z7_custom_dir[MAX_PATH * 2 - 1] = L'\0';
     } else {
         g_z7_custom_dir[0] = L'\0';
+    }
+    if (!g_z7_ready && InterlockedCompareExchange(&g_z7_init_state, 0, 0) == 2)
+        InterlockedExchange(&g_z7_init_state, 0);
+    if (!g_urar_ready && InterlockedCompareExchange(&g_urar_init_state, 0, 0) == 2)
+        InterlockedExchange(&g_urar_init_state, 0);
+}
+
+void zip_reader_set_extra_dir(const wchar_t *dir)
+{
+    if (dir && dir[0]) {
+        wcsncpy(g_z7_extra_dir, dir, MAX_PATH * 2 - 1);
+        g_z7_extra_dir[MAX_PATH * 2 - 1] = L'\0';
+    } else {
+        g_z7_extra_dir[0] = L'\0';
     }
     if (!g_z7_ready && InterlockedCompareExchange(&g_z7_init_state, 0, 0) == 2)
         InterlockedExchange(&g_z7_init_state, 0);
@@ -436,6 +451,16 @@ static HMODULE z7_load_dll(void)
     wchar_t cand[MAX_PATH * 2];
     wchar_t *slash;
     HMODULE m = NULL;
+
+    if (g_z7_extra_dir[0]) {
+        size_t len = wcslen(g_z7_extra_dir);
+        _snwprintf(cand, MAX_PATH * 2 - 1, L"%ls%ls7z.dll",
+            g_z7_extra_dir,
+            (len > 0 && g_z7_extra_dir[len - 1] != L'\\' && g_z7_extra_dir[len - 1] != L'/') ? L"\\" : L"");
+        cand[MAX_PATH * 2 - 1] = L'\0';
+        m = LoadLibraryExW(cand, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (m) return m;
+    }
 
     if (g_z7_custom_dir[0]) {
         size_t len = wcslen(g_z7_custom_dir);
@@ -1511,6 +1536,16 @@ static HMODULE unrar_load_dll(void)
     wchar_t cand[MAX_PATH * 2];
     wchar_t *slash;
     HMODULE m = NULL;
+
+    if (g_z7_extra_dir[0]) {
+        size_t len = wcslen(g_z7_extra_dir);
+        _snwprintf(cand, MAX_PATH * 2 - 1, L"%ls%lsUnRAR64.dll",
+            g_z7_extra_dir,
+            (len > 0 && g_z7_extra_dir[len - 1] != L'\\' && g_z7_extra_dir[len - 1] != L'/') ? L"\\" : L"");
+        cand[MAX_PATH * 2 - 1] = L'\0';
+        m = LoadLibraryExW(cand, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+        if (m) return m;
+    }
 
     if (g_z7_custom_dir[0]) {
         size_t len = wcslen(g_z7_custom_dir);

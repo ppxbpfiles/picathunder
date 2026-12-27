@@ -246,6 +246,17 @@ enum {
     GAL_GRP_COUNT  = 5
 };
 
+#include "version_info.h"
+
+#ifndef PICATHUNDER_VERSION
+#define PICATHUNDER_VERSION "v0.1.6"
+#endif
+#ifndef PICATHUNDER_BUILD_DATE
+#define PICATHUNDER_BUILD_DATE "unknown"
+#endif
+#define PIC_W2(x) L##x
+#define PIC_W(x)  PIC_W2(x)
+
 #define BACKDROP_COLORKEY RGB(1, 0, 1)
 
 enum {
@@ -324,7 +335,8 @@ typedef struct AppState {
     int         worker_threads;   /* Background decode threads (0=auto, 1..16=fixed) */
     wchar_t     curve_file[MAX_PATH];
     wchar_t     select_folder[MAX_PATH]; /* Destination folder for Keep/Move (default "_selected") */
-    wchar_t     susie_dir[MAX_PATH];     /* Optional extra Susie plugin / 7z.dll folder */
+    wchar_t     susie_dir[MAX_PATH];     /* Optional extra Susie plugin folder */
+    wchar_t     extra_dir[MAX_PATH];     /* Optional extra files folder (7z/UnRAR/LibRaw/Migemo/curve) */
     int         decoder_order;           /* DECODER_ORDER_* */
     wchar_t     susie_priority[512];     /* Comma-separated preferred *.sph list */
     wchar_t     susie_exclude[512];      /* Comma-separated excluded *.sph list */
@@ -808,6 +820,10 @@ static void load_settings(void)
     g_app.filmstrip_size    = (int)GetPrivateProfileIntW(L"picathunder", L"FilmstripSize", 0, ini);
     if (g_app.filmstrip_size < 0 || g_app.filmstrip_size > 2) g_app.filmstrip_size = 0;
     g_app.filmstrip_dock_zoom = GetPrivateProfileIntW(L"picathunder", L"FilmstripDockZoom", 1, ini) ? 1 : 0;
+    g_app.gal_row_h         = (int)GetPrivateProfileIntW(L"picathunder", L"GalleryThumbSize", 180, ini);
+    if (g_app.gal_row_h < GAL_ROW_H_MIN) g_app.gal_row_h = GAL_ROW_H_MIN;
+    if (g_app.gal_row_h > GAL_ROW_H_MAX) g_app.gal_row_h = GAL_ROW_H_MAX;
+    g_app.gal_tile_mode     = GetPrivateProfileIntW(L"picathunder", L"GalleryTileMode", 0, ini) ? 1 : 0;
     g_app.seekbar_in_view   = GetPrivateProfileIntW(L"picathunder", L"SeekbarInView", 0, ini) ? 1 : 0;
     g_app.mode_bar_always   = GetPrivateProfileIntW(L"picathunder", L"ModeBarAlways", 0, ini) ? 1 : 0;
     g_app.top_bar_always    = GetPrivateProfileIntW(L"picathunder", L"TopBarAlways", 0, ini) ? 1 : 0;
@@ -889,6 +905,7 @@ static void load_settings(void)
     GetPrivateProfileStringW(L"picathunder", L"SelectFolder", L"_selected", g_app.select_folder, MAX_PATH, ini);
     if (!g_app.select_folder[0]) wcscpy(g_app.select_folder, L"_selected");
     GetPrivateProfileStringW(L"picathunder", L"SusiePluginDir", L"", g_app.susie_dir, MAX_PATH, ini);
+    GetPrivateProfileStringW(L"picathunder", L"ExtraFilesDir",  L"", g_app.extra_dir, MAX_PATH, ini);
     g_app.decoder_order = (int)GetPrivateProfileIntW(L"picathunder", L"DecoderOrder", 0, ini);
     if (g_app.decoder_order < 0 || g_app.decoder_order > DECODER_ORDER_MAX)
         g_app.decoder_order = 0;
@@ -896,8 +913,11 @@ static void load_settings(void)
     GetPrivateProfileStringW(L"picathunder", L"SusieExclude",  L"", g_app.susie_exclude,  512, ini);
     GetPrivateProfileStringW(L"picathunder", L"SusieExtRules", L"", g_app.susie_ext_rules, 2048, ini);
     img_loader_set_susie_dir(g_app.susie_dir);
+    img_loader_set_extra_dir(g_app.extra_dir);
     img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude, g_app.susie_ext_rules);
     zip_reader_set_dll_dir(g_app.susie_dir);
+    zip_reader_set_extra_dir(g_app.extra_dir);
+    migemo_search_set_extra_dir(g_app.extra_dir);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp1", L"", g_app.ext_app[0], MAX_PATH, ini);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp1Name", L"", g_app.ext_app_name[0], 64, ini);
     GetPrivateProfileStringW(L"picathunder", L"ExternalApp2", L"", g_app.ext_app[1], MAX_PATH, ini);
@@ -917,6 +937,17 @@ static void init_curve_lut(void)
     if (g_app.curve_file[0]) {
         if (fx_curve_load_file(g_app.curve_file, &g_app.curve_lut))
             return;
+        /* Try relative to extra files directory */
+        if (g_app.extra_dir[0]) {
+            size_t elen = wcslen(g_app.extra_dir);
+            _snwprintf(path, MAX_PATH * 2 - 1, L"%ls%ls%ls",
+                       g_app.extra_dir,
+                       (elen > 0 && g_app.extra_dir[elen - 1] != L'\\' && g_app.extra_dir[elen - 1] != L'/') ? L"\\" : L"",
+                       g_app.curve_file);
+            path[MAX_PATH * 2 - 1] = L'\0';
+            if (fx_curve_load_file(path, &g_app.curve_lut))
+                return;
+        }
         /* Also try relative to exe directory */
         len = GetModuleFileNameW(NULL, path, MAX_PATH * 2);
         if (len > 0 && len < MAX_PATH * 2) {
@@ -930,7 +961,16 @@ static void init_curve_lut(void)
         }
     }
 
-    /* Auto-detect optional 4color4.cur next to executable */
+    /* Auto-detect optional 4color4.cur in extra files directory first, then next to executable */
+    if (g_app.extra_dir[0]) {
+        size_t elen = wcslen(g_app.extra_dir);
+        _snwprintf(path, MAX_PATH * 2 - 1, L"%ls%ls4color4.cur",
+                   g_app.extra_dir,
+                   (elen > 0 && g_app.extra_dir[elen - 1] != L'\\' && g_app.extra_dir[elen - 1] != L'/') ? L"\\" : L"");
+        path[MAX_PATH * 2 - 1] = L'\0';
+        if (fx_curve_load_file(path, &g_app.curve_lut))
+            return;
+    }
     len = GetModuleFileNameW(NULL, path, MAX_PATH * 2);
     if (len > 0 && len < MAX_PATH * 2) {
         while (len > 0 && path[len - 1] != L'\\' && path[len - 1] != L'/') len--;
@@ -1006,6 +1046,9 @@ static void save_settings(void)
     _snwprintf(num, 15, L"%d", g_app.filmstrip_size);
     WritePrivateProfileStringW(L"picathunder", L"FilmstripSize", num, ini);
     WritePrivateProfileStringW(L"picathunder", L"FilmstripDockZoom", g_app.filmstrip_dock_zoom ? L"1" : L"0", ini);
+    _snwprintf(num, 15, L"%d", g_app.gal_row_h);
+    WritePrivateProfileStringW(L"picathunder", L"GalleryThumbSize", num, ini);
+    WritePrivateProfileStringW(L"picathunder", L"GalleryTileMode", g_app.gal_tile_mode ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"SeekbarInView", g_app.seekbar_in_view ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"ModeBarAlways", g_app.mode_bar_always ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"TopBarAlways", g_app.top_bar_always ? L"1" : L"0", ini);
@@ -1058,6 +1101,7 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"CurveFile", g_app.curve_file, ini);
     WritePrivateProfileStringW(L"picathunder", L"SelectFolder", g_app.select_folder, ini);
     WritePrivateProfileStringW(L"picathunder", L"SusiePluginDir", g_app.susie_dir, ini);
+    WritePrivateProfileStringW(L"picathunder", L"ExtraFilesDir",  g_app.extra_dir, ini);
     _snwprintf(num, 15, L"%d", g_app.decoder_order);
     WritePrivateProfileStringW(L"picathunder", L"DecoderOrder", num, ini);
     WritePrivateProfileStringW(L"picathunder", L"SusiePriority", g_app.susie_priority, ini);
@@ -7699,6 +7743,10 @@ static void draw_help_overlay(HDC hdc, int cw, int ch)
     SetTextColor(hdc, RGB(255, 255, 255));
     DrawTextW(hdc, L_(L"PICathunder  \u30AD\u30FC\u64CD\u4F5C\u4E00\u89A7", L"PICathunder  Keyboard Shortcuts"),
               -1, &hdr_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    SelectObject(hdc, g_app.hfont_small);
+    SetTextColor(hdc, RGB(160, 178, 208));
+    DrawTextW(hdc, PIC_W(PICATHUNDER_VERSION) L" (" PIC_W(PICATHUNDER_BUILD_DATE) L")",
+              -1, &hdr_r, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 
     SelectObject(hdc, g_app.hfont_small);
     for (i = 0; i < nl; i++) {
@@ -10946,7 +10994,7 @@ static void open_settings_dialog(HWND hwnd)
     int old_spread = g_app.spread_mode;
     int old_rtl = g_app.manga_rtl;
     int old_dec = g_app.decoder_order;
-    wchar_t old_susie[MAX_PATH];
+    wchar_t old_susie[MAX_PATH], old_extra[MAX_PATH];
     wchar_t old_pri[512], old_exc[512], old_ext[2048];
 
     memset(&ps, 0, sizeof(ps));
@@ -10990,9 +11038,12 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(old_ext,            g_app.susie_ext_rules, 2047); old_ext[2047] = L'\0';
     wcsncpy(ps.select_folder, g_app.select_folder, MAX_PATH - 1);
     wcsncpy(ps.susie_dir,     g_app.susie_dir,     MAX_PATH - 1);
+    wcsncpy(ps.extra_dir,     g_app.extra_dir,     MAX_PATH - 1);
     wcsncpy(ps.curve_file,    g_app.curve_file,    MAX_PATH - 1);
     wcsncpy(old_susie,        g_app.susie_dir,     MAX_PATH - 1);
     old_susie[MAX_PATH - 1] = L'\0';
+    wcsncpy(old_extra,        g_app.extra_dir,     MAX_PATH - 1);
+    old_extra[MAX_PATH - 1] = L'\0';
     wcsncpy(ps.ext_app[0], g_app.ext_app[0], MAX_PATH - 1);
     wcsncpy(ps.ext_app[1], g_app.ext_app[1], MAX_PATH - 1);
     wcsncpy(ps.ext_app[2], g_app.ext_app[2], MAX_PATH - 1);
@@ -11081,7 +11132,9 @@ static void open_settings_dialog(HWND hwnd)
     g_app.select_folder[MAX_PATH - 1] = L'\0';
     wcsncpy(g_app.susie_dir, ps.susie_dir, MAX_PATH - 1);
     g_app.susie_dir[MAX_PATH - 1] = L'\0';
-    if (_wcsicmp(g_app.curve_file, ps.curve_file) != 0) {
+    wcsncpy(g_app.extra_dir, ps.extra_dir, MAX_PATH - 1);
+    g_app.extra_dir[MAX_PATH - 1] = L'\0';
+    if (_wcsicmp(g_app.curve_file, ps.curve_file) != 0 || _wcsicmp(old_extra, g_app.extra_dir) != 0) {
         wcsncpy(g_app.curve_file, ps.curve_file, MAX_PATH - 1);
         g_app.curve_file[MAX_PATH - 1] = L'\0';
         init_curve_lut();
@@ -11107,6 +11160,11 @@ static void open_settings_dialog(HWND hwnd)
         if (_wcsicmp(old_susie, g_app.susie_dir) != 0) {
             img_loader_set_susie_dir(g_app.susie_dir);
             zip_reader_set_dll_dir(g_app.susie_dir);
+        }
+        if (_wcsicmp(old_extra, g_app.extra_dir) != 0) {
+            img_loader_set_extra_dir(g_app.extra_dir);
+            zip_reader_set_extra_dir(g_app.extra_dir);
+            migemo_search_set_extra_dir(g_app.extra_dir);
         }
         if (dec_changed) {
             img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude, g_app.susie_ext_rules);
@@ -12271,6 +12329,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 RECT rcg;
                 GetClientRect(hwnd, &rcg);
                 gal_schedule_prefetch(rcg.bottom - rcg.top);
+                save_settings();
             }
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
@@ -12673,6 +12732,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             if (!IsRectEmpty(&g_app.gal_mode_btn_rect) && PtInRect(&g_app.gal_mode_btn_rect, pt_g)) {
                 g_app.gal_tile_mode = !g_app.gal_tile_mode;
+                save_settings();
                 gal_rebuild_layout(rc_g.right - rc_g.left);
                 gal_ensure_visible(g_app.gal_focus, rc_g.bottom - rc_g.top);
                 gal_schedule_prefetch(rc_g.bottom - rc_g.top);
@@ -12914,6 +12974,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 RECT rcg;
                 GetClientRect(hwnd, &rcg);
                 gal_schedule_prefetch(rcg.bottom - rcg.top);
+                save_settings();
             }
             InvalidateRect(hwnd, NULL, FALSE);
             return 0;
@@ -13273,6 +13334,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 g_app.gal_row_h += (delta > 0) ? 24 : -24;
                 if (g_app.gal_row_h < GAL_ROW_H_MIN) g_app.gal_row_h = GAL_ROW_H_MIN;
                 if (g_app.gal_row_h > GAL_ROW_H_MAX) g_app.gal_row_h = GAL_ROW_H_MAX;
+                save_settings();
                 gal_rebuild_layout(rc_g.right - rc_g.left);
                 gal_ensure_visible(g_app.gal_focus, rc_g.bottom - rc_g.top);
             } else {
@@ -14032,6 +14094,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             case 'Z':
                 g_app.gal_row_h += 24;
                 if (g_app.gal_row_h > GAL_ROW_H_MAX) g_app.gal_row_h = GAL_ROW_H_MAX;
+                save_settings();
                 gal_rebuild_layout(rc_g.right - rc_g.left);
                 gal_ensure_visible(g_app.gal_focus, rc_g.bottom - rc_g.top);
                 gal_schedule_prefetch(rc_g.bottom - rc_g.top);
@@ -14042,6 +14105,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             case 'X':
                 g_app.gal_row_h -= 24;
                 if (g_app.gal_row_h < GAL_ROW_H_MIN) g_app.gal_row_h = GAL_ROW_H_MIN;
+                save_settings();
                 gal_rebuild_layout(rc_g.right - rc_g.left);
                 gal_ensure_visible(g_app.gal_focus, rc_g.bottom - rc_g.top);
                 gal_schedule_prefetch(rc_g.bottom - rc_g.top);

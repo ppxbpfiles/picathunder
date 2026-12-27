@@ -11,6 +11,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "version_info.h"
+
+#ifndef PICATHUNDER_VERSION
+#define PICATHUNDER_VERSION "v0.1.6"
+#endif
+#ifndef PICATHUNDER_BUILD_DATE
+#define PICATHUNDER_BUILD_DATE "unknown"
+#endif
+#define PIC_W2(x) L##x
+#define PIC_W(x)  PIC_W2(x)
 
 enum {
     IDC_CHK_WINDOWED   = 1101,
@@ -50,6 +60,8 @@ enum {
     IDC_BTN_SELECT     = 1131,
     IDC_EDIT_SUSIE     = 1132,
     IDC_BTN_SUSIE      = 1133,
+    IDC_EDIT_EXTRA_DIR = 1155,
+    IDC_BTN_EXTRA_DIR  = 1156,
     IDC_EDIT_EXT1      = 1134,
     IDC_BTN_EXT1       = 1135,
     IDC_EDIT_EXT2      = 1136,
@@ -832,7 +844,7 @@ static HWND init_settings_tooltips(HWND hDlg)
     if (!hTT) return NULL;
     SetWindowPos(hTT, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     SendMessageW(hTT, TTM_ACTIVATE, TRUE, 0);
-    SendMessageW(hTT, TTM_SETMAXTIPWIDTH, 0, 340);
+    SendMessageW(hTT, TTM_SETMAXTIPWIDTH, 0, 460);
     SendMessageW(hTT, TTM_SETDELAYTIME, TTDT_INITIAL, 350);
     SendMessageW(hTT, TTM_SETDELAYTIME, TTDT_AUTOPOP, 15000);
 
@@ -946,8 +958,11 @@ static HWND init_settings_tooltips(HWND hDlg)
         L_(L"K / F10\u30AD\u30FC\u3067\u9078\u5B9A\u3057\u305F\u753B\u50CF\u306E\u79FB\u52D5\u5148\u30D5\u30A9\u30EB\u30C0\u3067\u3059\u3002\u76F8\u5BFE\u540D\u306A\u3089\u5143\u753B\u50CF\u3068\u540C\u3058\u30D5\u30A9\u30EB\u30C0\u5185\u306B\u4F5C\u3089\u308C\u307E\u3059\u3002",
            L"Destination folder for K / F10 pick-move (relative to current folder or absolute path)."));
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_SUSIE,
-        L_(L"\u8FFD\u52A0\u306ESusie\u30D7\u30E9\u30B0\u30A4\u30F3(*.sph)\u30847z.dll\u3092\u8AAD\u307F\u8FBC\u3080\u30D5\u30A9\u30EB\u30C0\u3092\u6307\u5B9A\u3057\u307E\u3059\uFF08\u7A7A\u6B04\u6642\u306F\u65E2\u5B9A\u30D5\u30A9\u30EB\u30C0\u306E\u307F\uFF09\u3002",
-           L"Optional extra folder to load Susie plugins (*.sph) and 7z.dll."));
+        L_(L"\u8FFD\u52A0\u306ESusie\u30D7\u30E9\u30B0\u30A4\u30F3(*.sph)\u3092\u8AAD\u307F\u8FBC\u3080\u30D5\u30A9\u30EB\u30C0\u3092\u6307\u5B9A\u3057\u307E\u3059\uFF08\u7A7A\u6B04\u6642\u306F\u65E2\u5B9A\u30D5\u30A9\u30EB\u30C0\u306E\u307F\uFF09\u3002",
+           L"Optional folder to load Susie plugins (*.sph)."));
+    add_dlg_tooltip(hTT, hDlg, IDC_EDIT_EXTRA_DIR,
+        L_(L"picathunder.exe\u306E\u30D5\u30A9\u30EB\u30C0\u30FBSusie\u30D5\u30A9\u30EB\u30C0\u3068\u306F\u5225\u306B\u30017z.dll / UnRAR64.dll / libraw.dll / migemo.dll\u30FBdict / 4color4.cur \u306A\u3069\u306E\u8FFD\u52A0\u30D5\u30A1\u30A4\u30EB\u3092\u8AAD\u307F\u8FBC\u3080\u30D5\u30A9\u30EB\u30C0\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
+           L"Extra folder (separate from app folder and Susie folder) to load 7z.dll, UnRAR64.dll, libraw.dll, migemo.dll/dict, 4color4.cur, etc."));
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_EXT1_NAME,
         L_(L"\u5916\u90E8\u30BD\u30D5\u30C81\u306E\u30E1\u30CB\u30E5\u30FC\u8868\u793A\u540D\u3002\u7A7A\u6B04\u306E\u3068\u304D\u306F\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u540D\u3092\u81EA\u52D5\u8868\u793A\u3057\u307E\u3059\u3002",
            L"Menu label for External App 1. Leave blank to auto-display the executable name."));
@@ -967,14 +982,14 @@ static HWND init_settings_tooltips(HWND hDlg)
         L_(L"\u53F3\u30AF\u30EA\u30C3\u30AF\u30E1\u30CB\u30E5\u30FC\u304B\u3089\u73FE\u5728\u306E\u753B\u50CF\u3092\u6E21\u3057\u3066\u8D77\u52D5\u3059\u308B\u5916\u90E8\u30A2\u30D7\u30EA3\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
            L"Third external application launched from the context menu."));
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_ON_EXIT,
-        L_(L"\u30D5\u30A1\u30A4\u30E9\u30FC\u304B\u3089\u753B\u50CF\u3092\u958B\u3044\u3066\u3081\u304F\u3063\u305F\u3042\u3068\u3001PICathunder\u3092\u9589\u3058\u305F\u30BF\u30A4\u30DF\u30F3\u30B0\u3067\n\u30D5\u30A1\u30A4\u30E9\u30FC\u5074\u306E\u30AB\u30FC\u30BD\u30EB\u3092\u300C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u753B\u50CF\u300D\u3078\u81EA\u52D5\u79FB\u52D5\u3059\u308B\u7B49\u306E\u9023\u643A\u306B\u4F7F\u3044\u307E\u3059\u3002\n\u30B3\u30DE\u30F3\u30C9\u5185\u306E %s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\nPaper Plane xUI (PPx) \u306E\u4F8B: ppcw.exe -r -k *jumppath \"%s\" -entry",
-           L"Runs automatically when PICathunder closes, e.g. to move your external filer's cursor to the last viewed image after browsing.\n%s is replaced with the full path of the last viewed file (or archive).\nPaper Plane xUI (PPx) example: ppcw.exe -r -k *jumppath \"%s\" -entry"));
+        L_(L"\u30D5\u30A1\u30A4\u30E9\u30FC\u304B\u3089\u753B\u50CF\u3092\u958B\u3044\u3066\u3081\u304F\u3063\u305F\u3042\u3068\u3001PICathunder\u3092\u9589\u3058\u305F\u30BF\u30A4\u30DF\u30F3\u30B0\u3067\n\u30D5\u30A1\u30A4\u30E9\u30FC\u5074\u306E\u30AB\u30FC\u30BD\u30EB\u3092\u300C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u753B\u50CF\u300D\u3078\u81EA\u52D5\u79FB\u52D5\u3059\u308B\u7B49\u306E\u9023\u643A\u306B\u4F7F\u3044\u307E\u3059\u3002\n%s \u304C\u6700\u5F8C\u306B\u898B\u3066\u3044\u305F\u30D5\u30A1\u30A4\u30EB\u306E\u30D5\u30EB\u30D1\u30B9\u306B\u7F6E\u304D\u63DB\u308F\u308A\u307E\u3059\u3002\n\n[\u8A2D\u5B9A\u4F8B]\n\u30FBPaper Plane xUI (PPx): ppcw.exe -r -k *jumppath \"%s\" -entry\n\u30FBDirectory Opus: dopusrt.exe /cmd Go \"%s\" NEWTAB=findexisting\n\u30FB\u3042\u3075w: AFXW.EXE -L\"%s\"\n\u30FBTablacus Explorer: TE64.exe \"%s\"\n\u30FBXYplorer: XYplorer.exe /select=\"%s\"\n\u30FBExplorer: explorer.exe /select,\"%s\"",
+           L"Runs automatically when PICathunder closes (e.g. sync your filer's cursor to the last viewed image).\n%s is replaced with the full path of the last viewed file.\n\n[Examples]\n- Paper Plane xUI (PPx): ppcw.exe -r -k *jumppath \"%s\" -entry\n- Directory Opus: dopusrt.exe /cmd Go \"%s\" NEWTAB=findexisting\n- afxw: AFXW.EXE -L\"%s\"\n- Tablacus Explorer: TE64.exe \"%s\"\n- XYplorer: XYplorer.exe /select=\"%s\"\n- Explorer: explorer.exe /select,\"%s\""));
     add_dlg_tooltip(hTT, hDlg, IDC_CMB_ON_EXIT_COND,
         L_(L"\u7D42\u4E86\u6642\u30B3\u30DE\u30F3\u30C9\u306E\u5148\u982D\u306B\u3042\u308B\u5B9F\u884C\u30D5\u30A1\u30A4\u30EB\u540D\uFF08ppcw.exe \u7B49\uFF09\u304C\u8D77\u52D5\u4E2D\u304B\u3069\u3046\u304B\u3067\u5B9F\u884C\u6761\u4EF6\u3092\u5207\u308A\u66FF\u3048\u307E\u3059\u3002",
            L"Controls when On Exit Command runs by checking whether the target executable (e.g. ppcw.exe) is currently running."));
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_D2D,
-        L_(L"GPU\u3092\u4F7F\u3063\u305FDirect2D\u63CF\u753B\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\uFF08\u65E2\u5B9AOFF\u3002Windows\u5B9F\u6A5F\u5411\u3051\uFF09\u3002\n\u4E0D\u900F\u660E(\u9ED2)\u30FB\u900F\u904E\u98A8\u30FB\u30C1\u30A7\u30C3\u30AF\u67C4\u3067Direct2D\u304C\u52D5\u4F5C\u3057\u3001\u534A\u900F\u660E(Picasa\u98A8)\u306E\u3068\u304D\u306E\u307FGDI\u63CF\u753B\u306B\u306A\u308A\u307E\u3059\u3002",
-           L"Use Direct2D GPU rendering instead of GDI (default OFF, for native Windows).\nActive for Opaque Black, Capture Dim, and Checkerboard; Translucent (Picasa) automatically uses GDI."));
+        L_(L"GPU\u3092\u4F7F\u3063\u305FDirect2D\u63CF\u753B\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\u3002\n\u4E0D\u900F\u660E(\u9ED2)\u30FB\u900F\u904E\u98A8\u30FB\u30C1\u30A7\u30C3\u30AF\u67C4\u3067Direct2D\u304C\u52D5\u4F5C\u3057\u3001\u534A\u900F\u660E(Picasa\u98A8)\u306E\u3068\u304D\u306F\u81EA\u52D5\u3067GDI\u63CF\u753B\u306B\u306A\u308A\u307E\u3059\u3002",
+           L"Use Direct2D GPU rendering instead of GDI.\nActive for Opaque Black, Capture Dim, and Checkerboard; Translucent (Picasa) automatically uses GDI."));
     add_dlg_tooltip(hTT, hDlg, IDC_BTN_REG_APP,
         L_(L"\u73FE\u5728\u306E\u30E6\u30FC\u30B6\u30FC(HKCU)\u306B\u767B\u9332\u3057\u3001Windows\u306E\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u3084\u300C\u30D7\u30ED\u30B0\u30E9\u30E0\u304B\u3089\u958B\u304F\u300D\u306B\u8868\u793A\u3055\u308C\u308B\u3088\u3046\u306B\u3057\u307E\u3059\uFF08\u7BA1\u7406\u8005\u6A29\u9650\u4E0D\u8981\uFF09\u3002",
            L"Register PICathunder in HKCU so it appears in Windows 'Default apps' and 'Open with' (no admin rights required)."));
@@ -1150,6 +1165,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
 
         SetDlgItemTextW(hDlg, IDC_EDIT_SELECT, s->select_folder);
         SetDlgItemTextW(hDlg, IDC_EDIT_SUSIE,  s->susie_dir);
+        SetDlgItemTextW(hDlg, IDC_EDIT_EXTRA_DIR, s->extra_dir);
         SetDlgItemTextW(hDlg, IDC_EDIT_CURVE,  s->curve_file);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT1_NAME, s->ext_app_name[0]);
         SetDlgItemTextW(hDlg, IDC_EDIT_EXT2_NAME, s->ext_app_name[1]);
@@ -1211,6 +1227,14 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 SetDlgItemTextW(hDlg, IDC_EDIT_SUSIE, dir);
                 if (s) update_susie_status_label(hDlg, s);
             }
+            SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+            return TRUE;
+        }
+        case IDC_BTN_EXTRA_DIR: {
+            wchar_t dir[MAX_PATH];
+            SetWindowPos(hDlg, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (browse_folder_dialog(hDlg, L"\u8FFD\u52A0\u30D5\u30A1\u30A4\u30EB\u8AAD\u307F\u8FBC\u307F\u30D5\u30A9\u30EB\u30C0\u3092\u9078\u629E", dir, MAX_PATH))
+                SetDlgItemTextW(hDlg, IDC_EDIT_EXTRA_DIR, dir);
             SetWindowPos(hDlg, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
             return TRUE;
         }
@@ -1373,6 +1397,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 GetDlgItemTextW(hDlg, IDC_EDIT_SELECT, s->select_folder, MAX_PATH);
                 if (!s->select_folder[0]) wcscpy(s->select_folder, L"_selected");
                 GetDlgItemTextW(hDlg, IDC_EDIT_SUSIE,  s->susie_dir, MAX_PATH);
+                GetDlgItemTextW(hDlg, IDC_EDIT_EXTRA_DIR, s->extra_dir, MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_CURVE,  s->curve_file, MAX_PATH);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT1_NAME, s->ext_app_name[0], 64);
                 GetDlgItemTextW(hDlg, IDC_EDIT_EXT2_NAME, s->ext_app_name[1], 64);
@@ -1415,12 +1440,19 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     dt.style = DS_MODALFRAME | DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU;
     dt.cdit = 0;
     dt.cx = 524;
-    dt.cy = 310;
+    dt.cy = 326;
 
     db_write(&b, &dt, sizeof(dt));
     db_word(&b, 0); /* menu */
     db_word(&b, 0); /* class */
-    db_wstr(&b, L_(L"PICathunder \u8A2D\u5B9A", L"PICathunder Settings"));
+    {
+        wchar_t dlg_title[128];
+        _snwprintf(dlg_title, 127, L"%ls - %ls (%ls)",
+                   L_(L"PICathunder \u8A2D\u5B9A", L"PICathunder Settings"),
+                   PIC_W(PICATHUNDER_VERSION), PIC_W(PICATHUNDER_BUILD_DATE));
+        dlg_title[127] = L'\0';
+        db_wstr(&b, dlg_title);
+    }
     db_word(&b, 9);
     db_wstr(&b, L"Meiryo UI");
 
@@ -1472,8 +1504,8 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 220, y + 42, 32, 13, IDC_BTN_CURVE, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
     /* Language selector (bottom-left) */
-    db_add_item(&b, SS_LEFT, 12, 286, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
-    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 284, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 12, 302, 74, 10, 0xFFFF, ATOM_STATIC, L"\u8A00\u8A9E / Language:"); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 88, 300, 120, 72, IDC_CMB_LANG, ATOM_COMBO, L""); item_count++;
 
     /* Right Column (x=266, w=250): Decoder & Cache, Folders & External Apps */
     y = 8;
@@ -1494,7 +1526,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, ES_AUTOHSCROLL | ES_NUMBER | WS_BORDER | WS_TABSTOP, 458, y + 81, 50, 13, IDC_EDIT_DISK_MB, ATOM_EDIT, L""); item_count++;
 
     y = 112;
-    db_add_item(&b, BS_GROUPBOX, 266, y, 250, 126, 0xFFFF, ATOM_BUTTON, L_(L"\u30D5\u30A9\u30EB\u30C0\u30FB\u5916\u90E8\u9023\u643A", L"Folders & External Apps")); item_count++;
+    db_add_item(&b, BS_GROUPBOX, 266, y, 250, 142, 0xFFFF, ATOM_BUTTON, L_(L"\u30D5\u30A9\u30EB\u30C0\u30FB\u5916\u90E8\u9023\u643A", L"Folders & External Apps")); item_count++;
 
     db_add_item(&b, SS_LEFT, 274, y + 14, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u9078\u5B9A\u79FB\u52D5\u5148:", L"Select Folder:")); item_count++;
     db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 12, 138, 13, IDC_EDIT_SELECT, ATOM_EDIT, L""); item_count++;
@@ -1504,35 +1536,39 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 28, 138, 13, IDC_EDIT_SUSIE, ATOM_EDIT, L""); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 28, 32, 13, IDC_BTN_SUSIE, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
-    db_add_item(&b, SS_LEFT, 274, y + 46, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E81:", L"Ext 1:")); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 312, y + 44, 58, 13, IDC_EDIT_EXT1_NAME, ATOM_EDIT, L""); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 373, y + 44, 99, 13, IDC_EDIT_EXT1, ATOM_EDIT, L""); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 44, 32, 13, IDC_BTN_EXT1, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 46, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u8FFD\u52A0\u30D5\u30A1\u30A4\u30EB:", L"Extra Files:")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 44, 138, 13, IDC_EDIT_EXTRA_DIR, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 44, 32, 13, IDC_BTN_EXTRA_DIR, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
-    db_add_item(&b, SS_LEFT, 274, y + 62, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E82:", L"Ext 2:")); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 312, y + 60, 58, 13, IDC_EDIT_EXT2_NAME, ATOM_EDIT, L""); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 373, y + 60, 99, 13, IDC_EDIT_EXT2, ATOM_EDIT, L""); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 60, 32, 13, IDC_BTN_EXT2, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 62, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E81:", L"Ext 1:")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 312, y + 60, 58, 13, IDC_EDIT_EXT1_NAME, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 373, y + 60, 99, 13, IDC_EDIT_EXT1, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 60, 32, 13, IDC_BTN_EXT1, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
-    db_add_item(&b, SS_LEFT, 274, y + 78, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E83:", L"Ext 3:")); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 312, y + 76, 58, 13, IDC_EDIT_EXT3_NAME, ATOM_EDIT, L""); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 373, y + 76, 99, 13, IDC_EDIT_EXT3, ATOM_EDIT, L""); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 76, 32, 13, IDC_BTN_EXT3, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 78, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E82:", L"Ext 2:")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 312, y + 76, 58, 13, IDC_EDIT_EXT2_NAME, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 373, y + 76, 99, 13, IDC_EDIT_EXT2, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 76, 32, 13, IDC_BTN_EXT2, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
-    db_add_item(&b, SS_LEFT, 274, y + 94, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u7D42\u4E86\u6642\u30B3\u30DE\u30F3\u30C9:", L"On Exit Cmd:")); item_count++;
-    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 92, 174, 13, IDC_EDIT_ON_EXIT, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 94, 36, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5916\u90E83:", L"Ext 3:")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 312, y + 92, 58, 13, IDC_EDIT_EXT3_NAME, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 373, y + 92, 99, 13, IDC_EDIT_EXT3, ATOM_EDIT, L""); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 476, y + 92, 32, 13, IDC_BTN_EXT3, ATOM_BUTTON, L_(L"\u53C2\u7167", L"...")); item_count++;
 
-    db_add_item(&b, SS_LEFT, 274, y + 110, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5B9F\u884C\u6761\u4EF6:", L"Condition:")); item_count++;
-    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 334, y + 108, 174, 72, IDC_CMB_ON_EXIT_COND, ATOM_COMBO, L""); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 110, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u7D42\u4E86\u6642\u30B3\u30DE\u30F3\u30C9:", L"On Exit Cmd:")); item_count++;
+    db_add_item(&b, ES_AUTOHSCROLL | WS_BORDER | WS_TABSTOP, 334, y + 108, 174, 13, IDC_EDIT_ON_EXIT, ATOM_EDIT, L""); item_count++;
 
-    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 244, 240, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B (\u65E2\u5B9AOFF\u30FBWin\u5B9F\u6A5F\u5411\u3051)", L"Direct2D GPU Render (Default OFF, Windows)")); item_count++;
+    db_add_item(&b, SS_LEFT, 274, y + 126, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5B9F\u884C\u6761\u4EF6:", L"Condition:")); item_count++;
+    db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 334, y + 124, 174, 72, IDC_CMB_ON_EXIT_COND, ATOM_COMBO, L""); item_count++;
 
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 274, 261, 134, 15, IDC_BTN_REG_APP,   ATOM_BUTTON, L_(L"Windows\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u306B\u767B\u9332", L"Register as Default App")); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 414, 261,  94, 15, IDC_BTN_UNREG_APP, ATOM_BUTTON, L_(L"\u767B\u9332\u89E3\u9664", L"Unregister")); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 260, 240, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B", L"Direct2D GPU Rendering")); item_count++;
+
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 274, 277, 134, 15, IDC_BTN_REG_APP,   ATOM_BUTTON, L_(L"Windows\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u306B\u767B\u9332", L"Register as Default App")); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 414, 277,  94, 15, IDC_BTN_UNREG_APP, ATOM_BUTTON, L_(L"\u767B\u9332\u89E3\u9664", L"Unregister")); item_count++;
 
     /* OK / Cancel */
-    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 286, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 286, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
+    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 398, 302, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    460, 302, 56, 15, IDCANCEL, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel")); item_count++;
 
     ((DLGTEMPLATE *)b.data)->cdit = item_count;
     ret = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, parent, settings_dlg_proc, (LPARAM)s);

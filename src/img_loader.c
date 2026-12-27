@@ -135,7 +135,29 @@ static HMODULE try_load_libraw_dll(const wchar_t *dir)
     return NULL;
 }
 
+static wchar_t g_libraw_extra_dir[MAX_PATH * 2] = L"";
+
 static void get_exe_dir(wchar_t *buf, DWORD cap);
+
+void img_loader_set_extra_dir(const wchar_t *dir)
+{
+    if (g_susie_cs_init) EnterCriticalSection(&g_susie_cs);
+    if (dir && dir[0]) {
+        size_t len;
+        wcsncpy(g_libraw_extra_dir, dir, MAX_PATH * 2 - 2);
+        g_libraw_extra_dir[MAX_PATH * 2 - 2] = L'\0';
+        len = wcslen(g_libraw_extra_dir);
+        if (len > 0 && g_libraw_extra_dir[len - 1] != L'\\' && g_libraw_extra_dir[len - 1] != L'/') {
+            g_libraw_extra_dir[len] = L'\\';
+            g_libraw_extra_dir[len + 1] = L'\0';
+        }
+    } else {
+        g_libraw_extra_dir[0] = L'\0';
+    }
+    if (!g_libraw.loaded)
+        g_libraw.probed = 0;
+    if (g_susie_cs_init) LeaveCriticalSection(&g_susie_cs);
+}
 
 static int ensure_libraw(void)
 {
@@ -151,8 +173,11 @@ static int ensure_libraw(void)
     }
     g_libraw.probed = 1;
 
+    if (g_libraw_extra_dir[0])
+        m = try_load_libraw_dll(g_libraw_extra_dir);
+
     get_exe_dir(dir, MAX_PATH * 2);
-    if (dir[0]) {
+    if (!m && dir[0]) {
         m = try_load_libraw_dll(dir);
         if (!m) {
             _snwprintf(sub, MAX_PATH * 2 - 1, L"%lsplugins\\", dir);

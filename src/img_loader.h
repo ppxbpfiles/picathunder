@@ -54,6 +54,7 @@ typedef struct SusiePluginDesc {
 void img_loader_init(void);
 void img_loader_shutdown(void);
 void img_loader_set_susie_dir(const wchar_t *dir);
+void img_loader_set_extra_dir(const wchar_t *dir);
 void img_loader_set_decoder_config(int order, const wchar_t *susie_priority,
                                    const wchar_t *susie_exclude, const wchar_t *susie_ext_rules);
 int  img_loader_list_susie_plugins(SusiePluginDesc *out, int max_count);

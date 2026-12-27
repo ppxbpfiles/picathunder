@@ -2,63 +2,37 @@
 
 [日本語 README](README.md)
 
-PICathunder is a 64-bit Windows image viewer that recreates the classic X68000 PIC-style lightning-chain drawing effect (originally devised by Yanagisawa), combined with borderless translucent overlay display, thumbnail gallery, comic/archive reader, tournament photo culling, basic image editing, and a keyboard-driven filer mode.
+**A lightweight, single-executable Win32 C native 6-mode image viewer for 64-bit Windows.**  
+It combines **View**, **Thumbnails/Gallery**, **Book (Comic/Archive/PDF)**, **Edit**, **Tournament Photo Select**, and **Keyboard Filer** modes into one fast binary — featuring Picasa-style translucent overlay, statically linked `libjpeg-turbo`, multi-threaded prefetch + SQLite thumbnail cache, fast RAW preview, ICC color management, 64-bit Susie plugins (`*.sph`), and external filer sync (Paper Plane xUI, Directory Opus, etc.).
 
-It supports WIC, statically linked `libjpeg-turbo`, and 64-bit Susie image plugins (`*.sph`).
+As a playful nod to its name, it also includes optional retro effects: the classic **X68000 Yanagisawa PIC lightning-chain drawing effect** and **Pseudo 4-Color tone curve**.
 
 ## Requirements
 
-- Windows 64-bit or Wine
+- Windows 64-bit or Wine (Auto Japanese / English UI via `Language=auto` / `ja` / `en`)
 
 ## Features
 
-- **Japanese / English UI**: Automatically follows the OS display language (`Language=auto`), or can be manually switched to Japanese (`ja`) or English (`en`) in Settings (`Ctrl + ,`) or `picathunder.ini`.
-- **Top Mode Switcher Bar**: Houses a shared `Tree(N)` button on the far left, 6 mode tabs (`View(Ctrl+1)` / `Thumbnails(Ctrl+2)` / `Book(Ctrl+3)` / `Edit(Ctrl+4)` / `Select(Ctrl+5)` / `Filer(Ctrl+6)`), and a Fullscreen ⇔ Windowed toggle button on the top right. In View and Book modes, the bar auto-hides and appears when hovering near the top edge (configurable to always-visible via `ModeBarAlways` / `TopBarAlways`). Folder tree visibility is remembered per mode (`TreeVisibleModes`, default Filer-only).
-- **Filer Mode (`Ctrl + 6`)**: Keyboard-driven FD/MIEL-style filer supporting `C` (Copy), `M` (Move), `D` (Delete), `K` (New Folder), `R` (Rename), `L` (Drive), `A` (Attributes), `Space` (Mark), and `Tab` (Switch focus to partner window). Toggle between Detail List and Linked Thumbnails with `V`, and between Square Tile and Justified Gallery layout with `T`.
-  - Pressing `C` or `M` opens an in-window 2–3 column HF-style destination picker (`→`/double-click to open folder, `←`/`BackSpace` for parent, `L` for drives, `K` for new folder, `Tab` for direct path entry, `Enter` to execute).
-  - Dragging items from the list or thumbnails directly onto the left folder tree moves them (`Ctrl`+drop to copy).
-  - Opening two Filer windows links them automatically as partner windows for copy/move and `Tab` switching.
-  - Press `/` or `Ctrl + F` for incremental Romaji/Japanese Migemo filtering.
-- **Fit-to-Image Window (`-fitwin` / `--fitwin`)**: Opens an image-only window (mode bar hidden) sized to fit the image, automatically resizing the window when zooming in or out. Stays always-on-top by default (`FitWinTopmost=1`, toggleable via right-click menu) without overwriting normal `picathunder.ini` window settings. From Thumbnails mode, middle-click, `Shift + Enter`, or right-click → `Open in Fit Window (-fitwin)` opens the selected image in a separate `-fitwin` window.
-- **Borderless Translucent Overlay (Picasa-style)**: Dims only the fullscreen background with real-time translucency while keeping the image and UI opaque (`BackdropAlpha` adjustable). Press `T`, right-click, or open Settings to cycle `Translucent (Picasa) / Capture Dim / Checkerboard (Blue / Pink) / Opaque (Black)`. Use `--opaque` or `BackdropMode=0` to force opaque startup. Press `F` (or the top-right button) to toggle between borderless fullscreen and a normal window.
-- **Explorer-style Folder Tree (`N` / `Tree(N)` button)**: Collapsible left sidebar with Quick Access (Desktop, Pictures, Documents, Downloads) and all logical drives. Hold `Shift` while hovering over folders to switch folders rapidly (`Shift + Ctrl` auto-expands subfolders). Supports auto-sync (`[◎]`), drag-resizing, wheel scrolling, and drag-and-drop from Filer mode.
-- **Thumbnails / Gallery View (`Tab` / `Ctrl + 2`)**: Toggle between aspect-preserving Justified Grid and edge-to-edge Square Tiles (`T`). Includes a top sort menu, grouping (`G`: None / Month / Day / Year / Folder), thumbnail size slider (`Ctrl + Wheel` / `+` / `-`), click-header group selection, and non-blocking background progress indicator. Selected images can be sent directly to Tournament Select (`V`) or moved to the pick folder (`F10` / `K`).
-- **Multi-Touch & Gesture Support**: Two-finger pinch to zoom (or resize thumbnails in Gallery), horizontal swipe / left-right 25% edge tap to turn pages (respecting RTL/LTR order), center tap to toggle HUD/seekbar, one-finger pan while zoomed, and touch scrolling in Gallery and Folder Tree.
-- **Page Seekbar & Filmstrip**: Displays a touch-friendly page seekbar above the bottom HUD in archives and spread mode (optionally in View mode via `SeekbarInView=1`), with `[◀ Folder]` exit and `[Pin]` (`HudPinned=1`) buttons. In normal folders, hovering near the bottom edge reveals a full-width filmstrip centered on the current image.
-- **Standalone Sorting & Subfolder Scan**: Sort by Name (natural numeric order), Date Modified, File Size, or Random (ascending/descending) without Explorer integration. Archive internal sort order is managed independently (`ArchiveSortMode` / `ArchiveSortDesc`, default Name ascending). Press `U` to toggle recursive subfolder scanning (resets to OFF on startup; excludes hidden and pick folders).
-- **Performance, Caching & Optional Direct2D GPU Rendering**:
-  - Multi-threaded directional prefetch (3 background workers) with up to 64 full images in RAM (`RamCacheMB`, default 192 MB, configurable 32–2048 MB).
-  - Zero-stat RAM cache hits and thumbnail-first instant display with asynchronous full-resolution swap during rapid flipping.
-  - Persistent SQLite thumbnail cache (`thumbcache.db`, `DiskCacheMB`, default 256 MB, configurable 32–4096 MB) with LRU pruning and size/mtime validation.
-  - Statically linked `libjpeg-turbo` for fast JPEG decoding.
-  - Optional Direct2D GPU renderer (`UseDirect2D=1` / `--d2d` / Settings checkbox, default OFF = GDI) via dynamic `d2d1.dll` loading for Windows hardware acceleration.
-- **Susie Plugins (64-bit `00IN`) & Decoder Order**: Auto-detects `*.sph` plugins in the executable folder, `spi\`, `plugins\`, and a custom `SusiePluginDir`. Configure decoder priority (Built-in JPEG / WIC / Susie combinations) and per-plugin enable/order/extension rules via the GUI Plugin Manager in Settings.
-- **Short-Edge Fit (`Shift` hold) & Area Box Zoom**: Hold `Shift` in View mode to fit the image's short edge to the screen and pan with the mouse or `Shift + Arrow` keys. Drag with the right mouse button (or left button while fitted) to zoom into any boxed area repeatedly up to 3200%.
-- **Effects, Focus Peaking, RAW & Color Management**:
-  - **Thunder Effect (optional, default OFF)**: Quantizes the image (16 / 32 / 64 colors / 1-bit B&W / 4-level gray) and draws it with the X68000 PIC chain algorithm before revealing full color (`E` to toggle always-on, `P` to play once).
-  - **Pseudo 4-Color Tone Curve (`G`)**: Real-time 4-color manga tinting; supports external `.cur` / `.amp` curve files (`4color4.cur` or `CurveFile`).
-  - **Focus Peaking (`H`)**: Highlights sharp high-contrast edges in red in both View and Select modes.
-  - **RAW Fast Preview & `libraw.dll` Full Decode (`J`)**: Displays embedded preview JPEG instantly for `.cr2` / `.cr3` / `.nef` / `.arw` / `.raf` / `.orf` / `.rw2` / `.dng`, or switches to full RAW decoding when 64-bit `libraw.dll` is placed in the executable folder, `plugins\`, `spi\`, or `PATH`.
-  - **ICC Color Management (default ON)**: Uses Windows ICM (`mscms.dll`) to convert embedded AdobeRGB / Display P3 profiles to the monitor profile, with sRGB→sRGB no-op skipping and a 4-slot `HTRANSFORM` cache (`FAST_TRANSLATE`) for fast flipping.
-- **Image Info & RGB Histogram Overlay (`I`)**: Shows filename, index, resolution, zoom, size, mtime, decoder, cache count, JPEG EXIF (camera, date, exposure), and an RGB/luminance histogram.
-- **Multi-Compare (`F8`) & Tournament Photo Culling (`V` / `Ctrl + 5`)**:
-  - `F8`: Compare 2–4 photos side-by-side with per-panel `LOCK` (`Q`/`W`/`E`/`R`), synced 100% zoom (`Shift + Click` / `C`), and synced panning.
-  - `V`: Two-image elimination tournament (`←`/`1` or `→`/`2` or click to keep, `Space` keep both, `↓`/`Delete` drop both, `U`/`BackSpace` undo, `Q`/`W` lock card, `Shift`/right-button hold for synced zoom loupe 50%–400%, `Tab` to switch Knockout vs Round mode, `K`/`F10` to move to `_selected`, `Shift + K` to move all survivors).
-- **Slideshow (`F6`) & Folder Auto-Watch**: Timed slideshow (`SlideIntervalMs`, default 3000 ms) and automatic detection of newly added images in the current folder (tethered shooting, etc.).
-- **Comic & Archive Reader (`Ctrl + 3`)**:
-  - Two-page spread (`W`, landscape pages shown solo, center spine shadow), single-page cover (`CoverSinglePage=1`), auto-spread in archives (`AutoSpreadArchive=1`), RTL/LTR order (`M`), 1-page spread shift (`Shift + ←/→` or right-click menu), and page-turn animation (`A`).
-  - Built-in `.zip`/`.cbz` and image-embedded `.pdf` readers without temp files. Optional 64-bit `UnRAR64.dll` adds streaming `.rar`/`.cbr`, and 64-bit `7z.dll` adds `.7z`/`.cb7`/`.tar`/`.cbt`/`.lzh`/`.lha` and non-standard `.zip` compression.
-  - In-window confirmation overlay when moving to the next/previous archive (`Ctrl + ←/→` switches archives directly).
-- **Quick Image Editing & Before/After Mode (`Ctrl + 4`)**:
-  - Side-by-side Before/After comparison with `Shift`/right-button synced loupe, `[Save]` (`Ctrl+S`), `[Apply]` (`Enter`), and `[Discard]` (`Esc`).
-  - Interactive Crop (`Ctrl + Y`) with 8 handles, 4-corner 4x loupes, aspect/center lock, pixel coordinates dialog, 1px/10px arrow nudging, and rotated cropping (`Ctrl + Drag` / `Q`/`E`/`0`).
-  - Straighten (`Ctrl + T`), Drawing Tools (`Ctrl + D`: line, pen, filled rect, flood fill, text, color, width), Resize (`Ctrl + R`), Flip H/V, Auto-Level (`Shift + U`), Batch Auto-Level (`Ctrl + Shift + U` → `_autolevel`), Brightness/Contrast, Sharpen, Grayscale, Undo (`Ctrl + Z`), and Copy Image (`Ctrl + Shift + C`).
-- **Similar Image Search**: Right-click → `Find Similar Images...` uses 64-bit perceptual hashing (dHash) to group duplicates and resized variants in Gallery view.
-- **Response Files, External Apps & CLI Batch Processing**:
-  - Supports `@list.txt`, `.txt`/`.lst`/`.m3u`/`.m3u8`/`.flist`/`.rsp` (UTF-16LE/UTF-8/Shift-JIS auto-detected), multi-file CLI arguments, and multi-file drag-and-drop.
-  - Headless CLI batch convert/resize/auto-level: `picathunder.exe --format=jpg --resize=1920 --quality=90 --autolevel --outdir=_out @list.txt`.
-  - Copy path (`Ctrl + C`), Reveal in Explorer (`Ctrl + E`), and launch up to 3 external apps (`Alt + 1..3`).
-  - Multi-stage pick folder move (`K` / `F10`): moves to `_selected` (or `_selected2`, `_selected3`... when already inside a pick folder).
+### 6 Integrated Modes (Top Bar / `Ctrl + 1`..`6`)
+
+1. **View Mode (`Ctrl + 1`)**: Picasa-style borderless translucent overlay (`T` cycles Translucent / Capture Dim / Checkerboard Blue & Pink / Opaque; `F` toggles windowed mode), Fit-to-Image window (`-fitwin`), short-edge fit (`Shift` hold), repeatable box zoom up to 3200%, filmstrip, info & RGB histogram (`I`), slideshow (`F6`), folder auto-watch, and 2–4 image Multi-Compare (`F8`).
+2. **Thumbnails / Gallery Mode (`Ctrl + 2` / `Tab`)**: Aspect-preserving Justified Grid ⇔ Square Tiles (`T`), sorting, grouping (`G`: None / Month / Day / Year / Folder), persistent thumbnail size (`Ctrl + Wheel` / `+` / `-` / slider), header group selection, and 64-bit dHash Similar Image Search.
+3. **Book / Archive Reader (`Ctrl + 3`)**: Two-page spread (`W`), single-page cover (`CoverSinglePage=1`), auto-spread in archives, RTL/LTR (`M`), 1-page shift (`Shift + ←/→`), page-turn FX (`A`), auto margin trim, touch seekbar, and direct temp-free reading of `.zip`/`.cbz`/image-embedded `.pdf` (plus `.rar`/`.cbr`/`.7z`/`.tar`/`.lzh` via optional `UnRAR64.dll` / `7z.dll`).
+4. **Edit Mode (`Ctrl + 4`)**: Before/After split comparison with synced loupe, DIBAS32-style Crop (`Ctrl + Y`, 4-corner 4x loupes, aspect/center lock, pixel coords, rotated crop), Straighten (`Ctrl + T`), Draw Tools (`Ctrl + D`), Resize (`Ctrl + R`), Auto-Level (`Shift + U` / batch `Ctrl + Shift + U`), Flip, Sharpen, multi-level Undo/Redo, and Copy Image (`Ctrl + Shift + C`).
+5. **Tournament Photo Select (`Ctrl + 5` / `V`)**: Side-by-side knockout or round culling (`←`/`→`, `Shift`/right-button synced loupe 50%–400%, `Q`/`W` lock, `U` undo, `K`/`F10` multi-stage pick move to `_selected` → `_selected2`...).
+6. **Filer Mode (`Ctrl + 6`)**: FD/MIEL-style keyboard filer (`C`/`M`/`D`/`K`/`R`/`L`/`A`/`Space`, `Tab` partner window), Detail List ⇔ Linked Thumbnails (`V`), in-window HF-style destination picker, drag-and-drop to Folder Tree, and Migemo Romaji incremental filter (`/` / `Ctrl + F`).
+
+### Performance, Formats & Integration
+
+- **Speed & Caching**: Statically linked `libjpeg-turbo`, multi-threaded directional prefetch, configurable RAM cache (`RamCacheMB`, 32–2048 MB) and persistent SQLite thumbnail DB (`thumbcache.db`, `DiskCacheMB`, 32–4096 MB), plus optional Direct2D GPU rendering (`UseDirect2D=1`, default OFF).
+- **RAW, Color Management & Touch**: Instant embedded RAW preview (`.cr2`/`.cr3`/`.nef`/`.arw`/`.raf`/`.orf`/`.rw2`/`.dng`) with `libraw.dll` full decode toggle (`J`), Windows ICM ICC color management (default ON), Focus Peaking (`H`), native animated GIF/WebP, multi-touch gestures, and Explorer-style Folder Tree (`N`).
+- **3-Path Resource Loading & Susie (`*.sph`)**: Separate GUI-configurable paths for the executable folder, **Susie Folder** (`SusiePluginDir`), and **Extra Files Folder** (`ExtraFilesDir` for `7z.dll`, `UnRAR64.dll`, `libraw.dll`, `migemo.dll`/dict, `4color4.cur`, etc.), plus a GUI Susie Plugin Manager.
+- **External Filer Sync & CLI Batch**: Sync cursor on close (`OnExitCommand` / `OnExitCondition`) with **Paper Plane xUI (PPx)**, Directory Opus, afxw, Tablacus Explorer, XYplorer, or Explorer. Supports `@list.txt` response files, 3 external apps (`Alt + 1..3`), and headless CLI batch convert/resize (`--format` / `--resize` / `--autolevel`).
+
+### Optional Retro & Fun Effects
+
+- **Lightning Effect (`E` / `P`, default OFF)**: The namesake feature — quantizes the image (16/32/64 colors, 1-bit B&W, or 4-level gray) and draws it with the X68000 PIC chain algorithm before revealing full color.
+- **Pseudo 4-Color Tone Curve (`G`)**: Real-time 4-color manga tinting with built-in or external `.cur` / `.amp` curve files.
 
 ## Controls
 
@@ -161,7 +135,10 @@ Settings are saved automatically to `picathunder.ini` in the same folder as `pic
 | `SelectFolder` | `_selected` | Destination folder for `K` / `F10` pick move (relative or absolute) |
 | `OnExitCommand` | *(empty)* | Command to execute on exit for filer integration. `%s` (or `%1`) is replaced with the full path of the last viewed file (or archive). Also configurable via CLI `--on-exit "<command>"` |
 | `OnExitCondition` | `0` | Execution condition for `OnExitCommand` (`0`: always, `1`: only when target executable is running, `2`: only when target executable is NOT running) |
-| `SusiePluginDir` | *(empty)* | Additional folder for `*.sph` Susie plugins and `7z.dll` |
+| `SusiePluginDir` | *(empty)* | Additional folder for `*.sph` Susie plugins |
+| `ExtraFilesDir` | *(empty)* | Extra folder (separate from app/Susie folder) for `7z.dll`, `UnRAR64.dll`, `libraw.dll`, `migemo.dll`/dict, `4color4.cur`, etc. |
+| `GalleryThumbSize` | `180` | Gallery thumbnail size in px (`40`–`360`, saved automatically) |
+| `GalleryTileMode` | `0` | Gallery layout (`0`: Justified Grid, `1`: Square Tiles, saved automatically) |
 | `DecoderOrder` | `0` | `0`: JPEG→WIC→Susie, `1`: WIC→Susie, `2`: Susie→JPEG→WIC, `3`: Susie→WIC, `4`: WIC only, `5`: Susie only, `6`: JPEG→Susie→WIC |
 | `SusiePriority` | *(empty)* | Comma-separated prioritized Susie plugin filenames |
 | `SusieExclude` | *(empty)* | Comma-separated disabled Susie plugin filenames |

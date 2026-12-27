@@ -29,6 +29,25 @@ static pfn_migemo_query     g_fn_query     = NULL;
 static pfn_migemo_release   g_fn_release   = NULL;
 static pfn_migemo_is_enable g_fn_is_enable = NULL;
 static int                  g_migemo_inited = 0;
+static wchar_t              g_migemo_extra_dir[MAX_PATH * 2] = L"";
+
+void migemo_search_set_extra_dir(const wchar_t *dir)
+{
+    if (dir && dir[0]) {
+        size_t len;
+        wcsncpy(g_migemo_extra_dir, dir, MAX_PATH * 2 - 2);
+        g_migemo_extra_dir[MAX_PATH * 2 - 2] = L'\0';
+        len = wcslen(g_migemo_extra_dir);
+        if (len > 0 && g_migemo_extra_dir[len - 1] != L'\\' && g_migemo_extra_dir[len - 1] != L'/') {
+            g_migemo_extra_dir[len] = L'\\';
+            g_migemo_extra_dir[len + 1] = L'\0';
+        }
+    } else {
+        g_migemo_extra_dir[0] = L'\0';
+    }
+    if (!g_migemo_obj)
+        g_migemo_inited = 0;
+}
 
 static void get_exe_dir_w(wchar_t *out, DWORD cap)
 {
@@ -42,6 +61,8 @@ void migemo_search_init(void)
 {
     wchar_t dir[MAX_PATH * 2];
     wchar_t dll_path[MAX_PATH * 2];
+    const wchar_t *search_dirs[2];
+    int n_dirs = 0, di;
     static const wchar_t *dict_rel[4] = {
         L"dict\\UTF-8\\migemo-dict",
         L"dict\\utf-8\\migemo-dict",
@@ -53,16 +74,22 @@ void migemo_search_init(void)
     if (g_migemo_inited) return;
     g_migemo_inited = 1;
 
+    if (g_migemo_extra_dir[0])
+        search_dirs[n_dirs++] = g_migemo_extra_dir;
     get_exe_dir_w(dir, MAX_PATH * 2);
-    if (!dir[0]) return;
+    if (dir[0])
+        search_dirs[n_dirs++] = dir;
+    if (n_dirs == 0) return;
 
-    _snwprintf(dll_path, MAX_PATH * 2 - 1, L"%lsmigemo.DLL", dir);
-    dll_path[MAX_PATH * 2 - 1] = L'\0';
-    g_migemo_dll = LoadLibraryW(dll_path);
-    if (!g_migemo_dll) {
-        _snwprintf(dll_path, MAX_PATH * 2 - 1, L"%lsmigemo.dll", dir);
+    for (di = 0; di < n_dirs && !g_migemo_dll; di++) {
+        _snwprintf(dll_path, MAX_PATH * 2 - 1, L"%lsmigemo.DLL", search_dirs[di]);
         dll_path[MAX_PATH * 2 - 1] = L'\0';
         g_migemo_dll = LoadLibraryW(dll_path);
+        if (!g_migemo_dll) {
+            _snwprintf(dll_path, MAX_PATH * 2 - 1, L"%lsmigemo.dll", search_dirs[di]);
+            dll_path[MAX_PATH * 2 - 1] = L'\0';
+            g_migemo_dll = LoadLibraryW(dll_path);
+        }
     }
     if (!g_migemo_dll) return;
 
@@ -78,22 +105,24 @@ void migemo_search_init(void)
         return;
     }
 
-    for (int i = 0; i < 4; i++) {
-        wchar_t dpath_w[MAX_PATH * 2];
-        char dpath_a[MAX_PATH * 4];
-        _snwprintf(dpath_w, MAX_PATH * 2 - 1, L"%ls%ls", dir, dict_rel[i]);
-        dpath_w[MAX_PATH * 2 - 1] = L'\0';
-        if (GetFileAttributesW(dpath_w) == INVALID_FILE_ATTRIBUTES)
-            continue;
-        if (WideCharToMultiByte(CP_ACP, 0, dpath_w, -1, dpath_a, sizeof(dpath_a), NULL, NULL) > 0) {
-            void *obj = g_fn_open(dpath_a);
-            if (obj) {
-                if (!g_fn_is_enable || g_fn_is_enable(obj)) {
-                    g_migemo_obj = obj;
-                    g_migemo_cp = dict_cp[i];
-                    break;
+    for (di = 0; di < n_dirs && !g_migemo_obj; di++) {
+        for (int i = 0; i < 4; i++) {
+            wchar_t dpath_w[MAX_PATH * 2];
+            char dpath_a[MAX_PATH * 4];
+            _snwprintf(dpath_w, MAX_PATH * 2 - 1, L"%ls%ls", search_dirs[di], dict_rel[i]);
+            dpath_w[MAX_PATH * 2 - 1] = L'\0';
+            if (GetFileAttributesW(dpath_w) == INVALID_FILE_ATTRIBUTES)
+                continue;
+            if (WideCharToMultiByte(CP_ACP, 0, dpath_w, -1, dpath_a, sizeof(dpath_a), NULL, NULL) > 0) {
+                void *obj = g_fn_open(dpath_a);
+                if (obj) {
+                    if (!g_fn_is_enable || g_fn_is_enable(obj)) {
+                        g_migemo_obj = obj;
+                        g_migemo_cp = dict_cp[i];
+                        break;
+                    }
+                    g_fn_close(obj);
                 }
-                g_fn_close(obj);
             }
         }
     }

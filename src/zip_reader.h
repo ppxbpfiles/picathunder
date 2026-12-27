@@ -28,6 +28,7 @@ size_t      zip_reader_count(const ZipArchive *z);
 const ZipEntry *zip_reader_get(const ZipArchive *z, size_t index);
 int         zip_reader_is_7z(const ZipArchive *z);
 void        zip_reader_set_dll_dir(const wchar_t *dir);
+void        zip_reader_set_extra_dir(const wchar_t *dir);
 
 /* Thread-safe extraction (Store / Deflate) into newly malloc'd buffer. */
 int zip_reader_extract(

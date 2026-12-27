@@ -15,6 +15,7 @@
 
 typedef struct MigemoMatcher MigemoMatcher;
 
+void migemo_search_set_extra_dir(const wchar_t *dir);
 void migemo_search_init(void);
 void migemo_search_shutdown(void);
 int  migemo_search_has_dll(void);
