@@ -17,17 +17,23 @@ typedef int (WINAPI *SpiIsSupportedW_fn)(LPCWSTR, void *);
 typedef int (WINAPI *SpiIsSupportedA_fn)(LPCSTR, void *);
 typedef int (WINAPI *SpiGetPictureW_fn)(LPCWSTR, LONG_PTR, unsigned int, HLOCAL *, HLOCAL *, void *, LONG_PTR);
 typedef int (WINAPI *SpiGetPictureA_fn)(LPCSTR, LONG_PTR, unsigned int, HLOCAL *, HLOCAL *, void *, LONG_PTR);
+typedef int (WINAPI *SpiGetPictureInfoW_fn)(LPCWSTR, LONG_PTR, unsigned int, void *);
+typedef int (WINAPI *SpiGetPictureInfoA_fn)(LPCSTR, LONG_PTR, unsigned int, void *);
 typedef int (WINAPI *SpiGetPluginInfoA_fn)(int, LPSTR, int);
 
 typedef struct SusiePlugin {
-    HMODULE             mod;
-    wchar_t             name[128];
-    wchar_t             info[160];
-    wchar_t             default_exts[160];
-    SpiIsSupportedW_fn  is_sup_w;
-    SpiIsSupportedA_fn  is_sup_a;
-    SpiGetPictureW_fn   get_pic_w;
-    SpiGetPictureA_fn   get_pic_a;
+    HMODULE                mod;
+    wchar_t                name[128];
+    wchar_t                info[160];
+    wchar_t                default_exts[160];
+    SpiIsSupportedW_fn     is_sup_w;
+    SpiIsSupportedA_fn     is_sup_a;
+    SpiGetPictureW_fn      get_pic_w;
+    SpiGetPictureA_fn      get_pic_a;
+    SpiGetPictureW_fn      get_prev_w;
+    SpiGetPictureA_fn      get_prev_a;
+    SpiGetPictureInfoW_fn  get_info_w;
+    SpiGetPictureInfoA_fn  get_info_a;
 } SusiePlugin;
 
 #define MAX_SUSIE_PLUGINS 64
@@ -350,11 +356,16 @@ static void scan_susie_dir(const wchar_t *dir)
                         wcsncat(p->default_exts, wext, 158 - cur_len);
                 }
             }
-            p->is_sup_w  = (SpiIsSupportedW_fn)GetProcAddress(mod, "IsSupportedW");
-            p->is_sup_a  = (SpiIsSupportedA_fn)GetProcAddress(mod, "IsSupported");
-            p->get_pic_w = (SpiGetPictureW_fn)GetProcAddress(mod, "GetPictureW");
-            p->get_pic_a = (SpiGetPictureA_fn)GetProcAddress(mod, "GetPicture");
-            if ((p->is_sup_w && p->get_pic_w) || (p->is_sup_a && p->get_pic_a)) {
+            p->is_sup_w   = (SpiIsSupportedW_fn)GetProcAddress(mod, "IsSupportedW");
+            p->is_sup_a   = (SpiIsSupportedA_fn)GetProcAddress(mod, "IsSupported");
+            p->get_pic_w  = (SpiGetPictureW_fn)GetProcAddress(mod, "GetPictureW");
+            p->get_pic_a  = (SpiGetPictureA_fn)GetProcAddress(mod, "GetPicture");
+            p->get_prev_w = (SpiGetPictureW_fn)GetProcAddress(mod, "GetPreviewW");
+            p->get_prev_a = (SpiGetPictureA_fn)GetProcAddress(mod, "GetPreview");
+            p->get_info_w = (SpiGetPictureInfoW_fn)GetProcAddress(mod, "GetPictureInfoW");
+            p->get_info_a = (SpiGetPictureInfoA_fn)GetProcAddress(mod, "GetPictureInfo");
+            if ((p->is_sup_w && (p->get_pic_w || p->get_prev_w)) ||
+                (p->is_sup_a && (p->get_pic_a || p->get_prev_a))) {
                 g_num_plugins++;
             } else {
                 FreeLibrary(mod);
@@ -628,15 +639,37 @@ static int susie_rule_has_explicit_ext(const wchar_t *path, const wchar_t *rule)
     return 0;
 }
 
+static int is_native_comic_archive_ext(const wchar_t *path)
+{
+    static const wchar_t *const arc_exts[] = {
+        L"zip", L"cbz", L"rar", L"cbr", L"7z", L"cb7",
+        L"tar", L"cbt", L"lzh", L"lha", NULL
+    };
+    const wchar_t *dot = path ? wcsrchr(path, L'.') : NULL;
+    int i;
+    if (!dot || !dot[1]) return 0;
+    for (i = 0; arc_exts[i]; i++) {
+        if (_wcsicmp(dot + 1, arc_exts[i]) == 0) return 1;
+    }
+    return 0;
+}
+
 int img_loader_is_preview_only_ext(const wchar_t *path)
 {
     int i, res = 0;
     int core_img;
+    uint8_t hdr[2048];
+    DWORD got = 0;
+    int hdr_read = 0;
+    char ansi_path[MAX_PATH * 2];
+
     if (!path || !path[0] || wcsncmp(path, L"zip://", 6) == 0)
         return 0;
-    if (!g_susie_preview_only[0])
+    if (is_native_comic_archive_ext(path))
         return 0;
     core_img = is_core_builtin_image_ext(path);
+    ansi_path[0] = '\0';
+
     if (g_susie_cs_init)
         EnterCriticalSection(&g_susie_cs);
     ensure_susie_plugins();
@@ -645,9 +678,12 @@ int img_loader_is_preview_only_ext(const wchar_t *path)
         wchar_t custom[160];
         const wchar_t *rule;
         int is_po, matched;
+        int prev_only_export;
         if (susie_token_rank(p->name, g_susie_exclude) > 0)
             continue;
-        is_po = (susie_token_rank(p->name, g_susie_preview_only) > 0) ? 1 : 0;
+        is_po = (g_susie_preview_only[0] && susie_token_rank(p->name, g_susie_preview_only) > 0) ? 1 : 0;
+        prev_only_export = (!p->get_pic_w && !p->get_pic_a && (p->get_prev_w || p->get_prev_a)) ? 1 : 0;
+
         if (susie_find_ext_rule(p->name, custom, 160) && custom[0]) {
             rule = custom;
             matched = core_img ? susie_rule_has_explicit_ext(path, rule)
@@ -658,9 +694,84 @@ int img_loader_is_preview_only_ext(const wchar_t *path)
         } else {
             matched = 0;
         }
-        if (matched) {
-            res = is_po;
+        if (!matched)
+            continue;
+
+        /* 1. Explicit user setting in Picathunder Susie Manager */
+        if (is_po) {
+            res = 1;
             break;
+        }
+        /* Core photos are never auto-rerouted unless explicitly configured above */
+        if (core_img)
+            continue;
+
+        /* 2. Auto-detect preview-only SPI (exports only GetPreview, OR IsSupported=1 & GetPictureInfo!=0) */
+        if (prev_only_export || ((p->get_prev_w || p->get_prev_a) && (p->get_info_w || p->get_info_a))) {
+            int sup = 0;
+            if (!hdr_read) {
+                HANDLE hf = CreateFileW(path, GENERIC_READ,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+                memset(hdr, 0, sizeof(hdr));
+                if (hf != INVALID_HANDLE_VALUE) {
+                    ReadFile(hf, hdr, sizeof(hdr), &got, NULL);
+                    CloseHandle(hf);
+                }
+                WideCharToMultiByte(CP_ACP, 0, path, -1, ansi_path, sizeof(ansi_path), NULL, NULL);
+                hdr_read = 1;
+            }
+            if (got > 0) {
+                if (p->is_sup_w) sup = p->is_sup_w(path, hdr) ? 1 : 0;
+                else if (p->is_sup_a) sup = p->is_sup_a(ansi_path, hdr) ? 1 : 0;
+            }
+            if (!sup)
+                continue;
+            if (prev_only_export) {
+                res = 1;
+                break;
+            }
+            {
+                uint8_t pinfo[128];
+                int iret = 0;
+                memset(pinfo, 0, sizeof(pinfo));
+                if (p->get_info_w)
+                    iret = p->get_info_w(path, 0, 0, pinfo);
+                else if (p->get_info_a)
+                    iret = p->get_info_a(ansi_path, 0, 0, pinfo);
+                if (iret != 0) {
+                    /* SPI supports this file for GetPreview only (e.g. ifcover PreviewOnlyExts) */
+                    res = 1;
+                    break;
+                }
+            }
+        }
+        /* Matched a normal full-view Susie plugin */
+        res = 0;
+        break;
+    }
+    if (g_susie_cs_init)
+        LeaveCriticalSection(&g_susie_cs);
+    return res;
+}
+
+int img_loader_is_susie_previewable(const wchar_t *path)
+{
+    int i, res = 0;
+    if (!path || !path[0] || wcsncmp(path, L"zip://", 6) == 0)
+        return 0;
+    if (g_susie_cs_init)
+        EnterCriticalSection(&g_susie_cs);
+    ensure_susie_plugins();
+    for (i = 0; i < g_num_plugins; i++) {
+        SusiePlugin *p = &g_plugins[i];
+        wchar_t custom[160];
+        if (susie_token_rank(p->name, g_susie_exclude) > 0)
+            continue;
+        if (susie_find_ext_rule(p->name, custom, 160) && custom[0]) {
+            if (susie_rule_has_explicit_ext(path, custom)) { res = 1; break; }
+        } else if (p->default_exts[0]) {
+            if (susie_rule_has_explicit_ext(path, p->default_exts)) { res = 1; break; }
         }
     }
     if (g_susie_cs_init)
@@ -1131,14 +1242,50 @@ static int load_via_susie(const wchar_t *path, int max_dim, LoadedImage *out)
                 continue;
         }
 
-        if (p->is_sup_w && p->get_pic_w) {
-            if (!p->is_sup_w(path, hdr))
-                continue;
-            ret = p->get_pic_w(path, 0, 0, &hbi, &hbm, NULL, 0);
-        } else if (p->is_sup_a && p->get_pic_a) {
-            if (!p->is_sup_a(ansi_path, hdr))
-                continue;
-            ret = p->get_pic_a(ansi_path, 0, 0, &hbi, &hbm, NULL, 0);
+        {
+            int prefer_prev = ((max_dim > 0 && max_dim <= 640) ||
+                               susie_token_rank(p->name, g_susie_preview_only) > 0);
+            if (p->is_sup_w && (p->get_pic_w || p->get_prev_w)) {
+                if (!p->is_sup_w(path, hdr))
+                    continue;
+                if (prefer_prev && p->get_prev_w) {
+                    ret = p->get_prev_w(path, 0, 0, &hbi, &hbm, NULL, 0);
+                    if ((ret != 0 || !hbi || !hbm) && p->get_pic_w) {
+                        if (hbi) { LocalFree(hbi); hbi = NULL; }
+                        if (hbm) { LocalFree(hbm); hbm = NULL; }
+                        ret = p->get_pic_w(path, 0, 0, &hbi, &hbm, NULL, 0);
+                    }
+                } else if (p->get_pic_w) {
+                    ret = p->get_pic_w(path, 0, 0, &hbi, &hbm, NULL, 0);
+                    if ((ret != 0 || !hbi || !hbm) && p->get_prev_w) {
+                        if (hbi) { LocalFree(hbi); hbi = NULL; }
+                        if (hbm) { LocalFree(hbm); hbm = NULL; }
+                        ret = p->get_prev_w(path, 0, 0, &hbi, &hbm, NULL, 0);
+                    }
+                } else if (p->get_prev_w) {
+                    ret = p->get_prev_w(path, 0, 0, &hbi, &hbm, NULL, 0);
+                }
+            } else if (p->is_sup_a && (p->get_pic_a || p->get_prev_a)) {
+                if (!p->is_sup_a(ansi_path, hdr))
+                    continue;
+                if (prefer_prev && p->get_prev_a) {
+                    ret = p->get_prev_a(ansi_path, 0, 0, &hbi, &hbm, NULL, 0);
+                    if ((ret != 0 || !hbi || !hbm) && p->get_pic_a) {
+                        if (hbi) { LocalFree(hbi); hbi = NULL; }
+                        if (hbm) { LocalFree(hbm); hbm = NULL; }
+                        ret = p->get_pic_a(ansi_path, 0, 0, &hbi, &hbm, NULL, 0);
+                    }
+                } else if (p->get_pic_a) {
+                    ret = p->get_pic_a(ansi_path, 0, 0, &hbi, &hbm, NULL, 0);
+                    if ((ret != 0 || !hbi || !hbm) && p->get_prev_a) {
+                        if (hbi) { LocalFree(hbi); hbi = NULL; }
+                        if (hbm) { LocalFree(hbm); hbm = NULL; }
+                        ret = p->get_prev_a(ansi_path, 0, 0, &hbi, &hbm, NULL, 0);
+                    }
+                } else if (p->get_prev_a) {
+                    ret = p->get_prev_a(ansi_path, 0, 0, &hbi, &hbm, NULL, 0);
+                }
+            }
         }
 
         if (ret == 0 && hbi && hbm) {

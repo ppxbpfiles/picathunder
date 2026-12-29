@@ -7005,7 +7005,6 @@ static void gal_close_and_open_pos(int pos)
     int idx = (pos >= 0 && pos < g_app.gal_tile_cnt && g_app.gal_tiles)
         ? g_app.gal_tiles[pos].dir_idx : -1;
     if (idx >= 0 && idx < g_app.dir_count && !g_app.zip_arc &&
-        !is_zip_ext_w(g_app.dir_entries[idx].path) &&
         !(GetKeyState(VK_SHIFT) & 0x8000) &&
         img_loader_is_preview_only_ext(g_app.dir_entries[idx].path)) {
         ShellExecuteW(g_app.hwnd, L"open", g_app.dir_entries[idx].path, NULL, NULL, SW_SHOWNORMAL);

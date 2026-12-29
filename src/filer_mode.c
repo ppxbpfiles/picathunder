@@ -341,6 +341,12 @@ static void filer_clear_preview(FilerState *fs)
     fs->preview_err = 0;
 }
 
+static int filer_can_image_preview(const FilerEntry *e)
+{
+    if (!e || e->is_dir || e->is_parent) return 0;
+    return (e->is_image || e->is_archive || img_loader_is_susie_previewable(e->path)) ? 1 : 0;
+}
+
 static void filer_schedule_prefetch(const FilerState *fs)
 {
     const wchar_t *jobs[7];
@@ -348,7 +354,7 @@ static void filer_schedule_prefetch(const FilerState *fs)
     static const int offsets[7] = { 0, 1, -1, 2, -2, 3, -3 };
     for (int k = 0; k < 7; k++) {
         int idx = fs->cursor + offsets[k];
-        if (idx >= 0 && idx < fs->count && fs->entries[idx].is_image) {
+        if (idx >= 0 && idx < fs->count && filer_can_image_preview(&fs->entries[idx])) {
             jobs[nj++] = fs->entries[idx].path;
         }
     }
@@ -399,7 +405,7 @@ static void filer_update_preview(FilerState *fs)
     fs->preview_req_tick = GetTickCount64();
     fs->preview_err = 0;
 
-    if (e->is_image) {
+    if (filer_can_image_preview(e)) {
         LoadedImage tmp;
         memset(&tmp, 0, sizeof(tmp));
         /* 1. Instant RAM cache hit (0ms) */
@@ -454,7 +460,7 @@ int filer_poll_preview(FilerState *fs)
     if (!fs->preview_pending || !fs->preview_want_path[0])
         return 0;
 
-    if (fs->cursor >= 0 && fs->cursor < fs->count && fs->entries[fs->cursor].is_image) {
+    if (fs->cursor >= 0 && fs->cursor < fs->count && filer_can_image_preview(&fs->entries[fs->cursor])) {
         LoadedImage tmp;
         memset(&tmp, 0, sizeof(tmp));
         /* Check if background prefetch worker finished decoding it */
@@ -1301,8 +1307,12 @@ static int filer_enter_current(FilerState *fs, HWND hwnd, wchar_t *out_path, siz
         filer_set_dir(fs, target, NULL);
         return FILER_ACT_REDRAW;
     }
-    if (e->is_image || e->is_archive) {
-        if (!e->is_archive && !shift && img_loader_is_preview_only_ext(e->path)) {
+    if (e->is_image || e->is_archive || img_loader_is_susie_previewable(e->path)) {
+        if (!shift && img_loader_is_preview_only_ext(e->path)) {
+            ShellExecuteW(hwnd, L"open", e->path, NULL, fs->cur_dir, SW_SHOWNORMAL);
+            return FILER_ACT_NONE;
+        }
+        if (!e->is_image && !e->is_archive && !shift) {
             ShellExecuteW(hwnd, L"open", e->path, NULL, fs->cur_dir, SW_SHOWNORMAL);
             return FILER_ACT_NONE;
         }
@@ -1577,7 +1587,7 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
         int pf_cnt = 0;
 
         for (int i = 0; i < fs->count; i++) {
-            if (fs->entries[i].is_image)
+            if (filer_can_image_preview(&fs->entries[i]))
                 img_cnt++;
         }
 
@@ -1609,7 +1619,7 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
 
                 /* Collect image entry indices */
                 for (int i = 0; i < fs->count; i++) {
-                    if (!fs->entries[i].is_image) continue;
+                    if (!filer_can_image_preview(&fs->entries[i])) continue;
                     fs->thumb_rects[ord].entry_idx = i;
                     if (i == fs->cursor) cur_ord = ord;
                     ord++;
