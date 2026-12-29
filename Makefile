@@ -12,7 +12,7 @@ SQLITE_CFLAGS := -O2 -w -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQL
 LDFLAGS := -mwindows -static-libgcc
 LIBS := $(LJP_DIR)/lib64/libturbojpeg.a -lgdi32 -luser32 -lcomdlg32 -lcomctl32 -lshell32 -lole32 -loleaut32 -luuid -lwindowscodecs -lmsimg32 -lmscms
 
-SRCS := src/main.c src/lang.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c src/zip_reader.c src/pdf_reader.c src/folder_tree.c src/filer_mode.c src/migemo_search.c src/color_mgmt.c src/d2d_renderer.c src/img_edit.c src/settings_dlg.c
+SRCS := src/main.c src/lang.c src/img_loader.c src/img_cache.c src/pic_thunder.c src/fx_info.c src/zip_reader.c src/pdf_reader.c src/folder_tree.c src/filer_mode.c src/migemo_search.c src/color_mgmt.c src/d2d_renderer.c src/img_edit.c src/settings_dlg.c src/shell_menu.c
 SQLITE_OBJ := build/sqlite3.o
 RES_OBJ := build/picathunder_res.o
 TARGET := build/picathunder.exe
@@ -48,7 +48,7 @@ $(VER_HDR): FORCE | build
 $(RES_OBJ): src/picathunder.rc src/picathunder.ico $(VER_HDR) | build
 	$(WINDRES64) -Ibuild $< -O coff -o $@
 
-$(TARGET): $(SRCS) $(VER_HDR) $(SQLITE_OBJ) $(RES_OBJ) src/lang.h src/img_loader.h src/img_cache.h src/pic_thunder.h src/fx_info.h src/zip_reader.h src/pdf_reader.h src/folder_tree.h src/filer_mode.h src/migemo_search.h src/color_mgmt.h src/img_edit.h src/settings_dlg.h $(LJP_DIR)/lib64/libturbojpeg.a | build
+$(TARGET): $(SRCS) $(VER_HDR) $(SQLITE_OBJ) $(RES_OBJ) src/lang.h src/img_loader.h src/img_cache.h src/pic_thunder.h src/fx_info.h src/zip_reader.h src/pdf_reader.h src/folder_tree.h src/filer_mode.h src/migemo_search.h src/color_mgmt.h src/img_edit.h src/settings_dlg.h src/shell_menu.h $(LJP_DIR)/lib64/libturbojpeg.a | build
 	$(CC64) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) $(SQLITE_OBJ) $(RES_OBJ) $(LIBS)
 	x86_64-w64-mingw32-strip --strip-unneeded $@
 

@@ -39,6 +39,7 @@ static int g_decoder_order = DECODER_ORDER_DEFAULT;
 static wchar_t g_susie_priority[512] = L"";
 static wchar_t g_susie_exclude[512] = L"";
 static wchar_t g_susie_ext_rules[2048] = L"";
+static wchar_t g_susie_preview_only[512] = L"";
 static CRITICAL_SECTION g_susie_cs;
 static int g_susie_cs_init = 0;
 static ZipArchive *g_active_zip = NULL;
@@ -566,6 +567,107 @@ void img_loader_set_decoder_config(int order, const wchar_t *susie_priority,
         LeaveCriticalSection(&g_susie_cs);
 }
 
+void img_loader_set_susie_preview_only(const wchar_t *susie_preview_only)
+{
+    if (g_susie_cs_init)
+        EnterCriticalSection(&g_susie_cs);
+    if (susie_preview_only && susie_preview_only[0]) {
+        wcsncpy(g_susie_preview_only, susie_preview_only, 511);
+        g_susie_preview_only[511] = L'\0';
+    } else {
+        g_susie_preview_only[0] = L'\0';
+    }
+    if (g_susie_cs_init)
+        LeaveCriticalSection(&g_susie_cs);
+}
+
+static int is_core_builtin_image_ext(const wchar_t *path)
+{
+    static const wchar_t *const core_exts[] = {
+        L"jpg", L"jpeg", L"jpe", L"jfif",
+        L"png", L"bmp", L"dib", L"gif",
+        L"webp", L"ico", L"tif", L"tiff",
+        L"avif", L"heic", L"heif", L"jxl", L"qoi",
+        NULL
+    };
+    const wchar_t *dot = path ? wcsrchr(path, L'.') : NULL;
+    int i;
+    if (!dot || !dot[1]) return 0;
+    for (i = 0; core_exts[i]; i++) {
+        if (_wcsicmp(dot + 1, core_exts[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+static int susie_rule_has_explicit_ext(const wchar_t *path, const wchar_t *rule)
+{
+    const wchar_t *dot, *ext, *p;
+    if (!path || !rule || !rule[0]) return 0;
+    dot = wcsrchr(path, L'.');
+    if (!dot || !dot[1]) return 0;
+    ext = dot + 1;
+    p = rule;
+    while (*p) {
+        const wchar_t *s, *e;
+        wchar_t tok[64];
+        size_t len;
+        while (*p == L' ' || *p == L'\t' || *p == L';' || *p == L',') p++;
+        if (!*p) break;
+        s = p;
+        while (*p && *p != L';' && *p != L',' && *p != L' ' && *p != L'\t') p++;
+        e = p;
+        while (s < e && (*s == L'*' || *s == L'.')) s++;
+        if (s == e) continue; /* skip wildcard like *.* */
+        len = (size_t)(e - s);
+        if (len >= 63) len = 63;
+        memcpy(tok, s, len * sizeof(wchar_t));
+        tok[len] = L'\0';
+        if (_wcsicmp(ext, tok) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+int img_loader_is_preview_only_ext(const wchar_t *path)
+{
+    int i, res = 0;
+    int core_img;
+    if (!path || !path[0] || wcsncmp(path, L"zip://", 6) == 0)
+        return 0;
+    if (!g_susie_preview_only[0])
+        return 0;
+    core_img = is_core_builtin_image_ext(path);
+    if (g_susie_cs_init)
+        EnterCriticalSection(&g_susie_cs);
+    ensure_susie_plugins();
+    for (i = 0; i < g_num_plugins; i++) {
+        SusiePlugin *p = &g_plugins[i];
+        wchar_t custom[160];
+        const wchar_t *rule;
+        int is_po, matched;
+        if (susie_token_rank(p->name, g_susie_exclude) > 0)
+            continue;
+        is_po = (susie_token_rank(p->name, g_susie_preview_only) > 0) ? 1 : 0;
+        if (susie_find_ext_rule(p->name, custom, 160) && custom[0]) {
+            rule = custom;
+            matched = core_img ? susie_rule_has_explicit_ext(path, rule)
+                               : susie_ext_matches_rule(path, rule);
+        } else if (p->default_exts[0]) {
+            rule = p->default_exts;
+            matched = core_img ? 0 : susie_ext_matches_rule(path, rule);
+        } else {
+            matched = 0;
+        }
+        if (matched) {
+            res = is_po;
+            break;
+        }
+    }
+    if (g_susie_cs_init)
+        LeaveCriticalSection(&g_susie_cs);
+    return res;
+}
+
 int img_loader_list_susie_plugins(SusiePluginDesc *out, int max_count)
 {
     int i, n = 0;
@@ -581,6 +683,7 @@ int img_loader_list_susie_plugins(SusiePluginDesc *out, int max_count)
         wcsncpy(d->default_exts, p->default_exts, 159);
         susie_find_ext_rule(p->name, d->custom_exts, 160);
         d->enabled = (susie_token_rank(p->name, g_susie_exclude) == 0) ? 1 : 0;
+        d->preview_only = (susie_token_rank(p->name, g_susie_preview_only) > 0) ? 1 : 0;
     }
     if (g_susie_cs_init)
         LeaveCriticalSection(&g_susie_cs);

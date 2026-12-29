@@ -91,7 +91,8 @@ enum {
     IDC_SM_ALL_OFF     = 1205,
     IDC_SM_EXT_EDIT    = 1206,
     IDC_SM_EXT_APPLY   = 1207,
-    IDC_SM_EXT_RESET   = 1208
+    IDC_SM_EXT_RESET   = 1208,
+    IDC_SM_PREVIEW_ONLY = 1209
 };
 
 typedef struct DlgBuf {
@@ -195,14 +196,15 @@ typedef struct SusieMgrState {
 
 static void sm_format_ext_col(const SusiePluginDesc *d, wchar_t *buf, int cap)
 {
+    const wchar_t *po = d->preview_only ? L"[\u30D7\u30EC\u30D3\u30E5\u30FC\u5C02\u7528] " : L"";
     if (d->custom_exts[0]) {
-        wcsncpy(buf, d->custom_exts, (size_t)(cap - 1));
+        _snwprintf(buf, (size_t)(cap - 1), L"%ls%ls", po, d->custom_exts);
         buf[cap - 1] = L'\0';
     } else if (d->default_exts[0]) {
-        _snwprintf(buf, (size_t)(cap - 1), L"(\u6A19\u6E96) %ls", d->default_exts);
+        _snwprintf(buf, (size_t)(cap - 1), L"%ls(\u6A19\u6E96) %ls", po, d->default_exts);
         buf[cap - 1] = L'\0';
     } else {
-        wcsncpy(buf, L"(\u6A19\u6E96)", (size_t)(cap - 1));
+        _snwprintf(buf, (size_t)(cap - 1), L"%ls(\u6A19\u6E96)", po);
         buf[cap - 1] = L'\0';
     }
 }
@@ -235,8 +237,10 @@ static void sm_populate_list(HWND hDlg, SusieMgrState *st)
         ListView_SetItemState(hList, st->sel, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_EnsureVisible(hList, st->sel, FALSE);
         SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, shown);
+        CheckDlgButton(hDlg, IDC_SM_PREVIEW_ONLY, st->items[st->sel].preview_only ? BST_CHECKED : BST_UNCHECKED);
     } else {
         SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, L"");
+        CheckDlgButton(hDlg, IDC_SM_PREVIEW_ONLY, BST_UNCHECKED);
     }
     st->updating_ui = 0;
 }
@@ -320,6 +324,8 @@ static INT_PTR CALLBACK susie_mgr_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, L
                                              ? st->items[st->sel].custom_exts
                                              : st->items[st->sel].default_exts;
                         SetDlgItemTextW(hDlg, IDC_SM_EXT_EDIT, shown);
+                        CheckDlgButton(hDlg, IDC_SM_PREVIEW_ONLY,
+                                       st->items[st->sel].preview_only ? BST_CHECKED : BST_UNCHECKED);
                     }
                 }
                 if ((nm->uChanged & LVIF_STATE) &&
@@ -371,6 +377,16 @@ static INT_PTR CALLBACK susie_mgr_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, L
             st->updating_ui = 0;
             return TRUE;
         }
+        case IDC_SM_PREVIEW_ONLY:
+            if (st->sel >= 0 && st->sel < st->count) {
+                wchar_t ext_col[200];
+                HWND hList = GetDlgItem(hDlg, IDC_SM_LIST);
+                st->items[st->sel].preview_only =
+                    (IsDlgButtonChecked(hDlg, IDC_SM_PREVIEW_ONLY) == BST_CHECKED) ? 1 : 0;
+                sm_format_ext_col(&st->items[st->sel], ext_col, 200);
+                ListView_SetItemText(hList, st->sel, 1, ext_col);
+            }
+            return TRUE;
         case IDC_SM_EXT_APPLY:
             sm_commit_cur_ext_edit(hDlg, st);
             return TRUE;
@@ -387,9 +403,10 @@ static INT_PTR CALLBACK susie_mgr_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, L
             PicaSettings *ps = st->settings;
             sm_commit_cur_ext_edit(hDlg, st);
             sm_sync_checks_from_list(hDlg, st);
-            ps->susie_priority[0]  = L'\0';
-            ps->susie_exclude[0]   = L'\0';
-            ps->susie_ext_rules[0] = L'\0';
+            ps->susie_priority[0]     = L'\0';
+            ps->susie_exclude[0]      = L'\0';
+            ps->susie_ext_rules[0]    = L'\0';
+            ps->susie_preview_only[0] = L'\0';
             for (i = 0; i < st->count; i++) {
                 size_t len = wcslen(ps->susie_priority);
                 if (len > 0 && len + 2 < 511) wcscat(ps->susie_priority, L",");
@@ -401,6 +418,13 @@ static INT_PTR CALLBACK susie_mgr_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, L
                     if (len > 0 && len + 2 < 511) wcscat(ps->susie_exclude, L",");
                     if (wcslen(ps->susie_exclude) + wcslen(st->items[i].name) + 1 < 511)
                         wcscat(ps->susie_exclude, st->items[i].name);
+                }
+
+                if (st->items[i].preview_only) {
+                    len = wcslen(ps->susie_preview_only);
+                    if (len > 0 && len + 2 < 511) wcscat(ps->susie_preview_only, L",");
+                    if (wcslen(ps->susie_preview_only) + wcslen(st->items[i].name) + 1 < 511)
+                        wcscat(ps->susie_preview_only, st->items[i].name);
                 }
 
                 if (st->items[i].custom_exts[0]) {
@@ -445,6 +469,7 @@ static int susie_mgr_dlg_show(HWND parent, PicaSettings *s, const wchar_t *cur_s
     /* Apply current folder & rules so newly selected folder/rules are reflected immediately */
     img_loader_set_susie_dir(cur_susie_dir ? cur_susie_dir : L"");
     img_loader_set_decoder_config(s->decoder_order, s->susie_priority, s->susie_exclude, s->susie_ext_rules);
+    img_loader_set_susie_preview_only(s->susie_preview_only);
 
     memset(&st, 0, sizeof(st));
     st.settings = s;
@@ -462,7 +487,7 @@ static int susie_mgr_dlg_show(HWND parent, PicaSettings *s, const wchar_t *cur_s
     memset(&dt, 0, sizeof(dt));
     dt.style = DS_MODALFRAME | DS_CENTER | DS_SETFONT | WS_POPUP | WS_CAPTION | WS_SYSMENU;
     dt.cx = 420;
-    dt.cy = 210;
+    dt.cy = 228;
 
     db_write(&b, &dt, sizeof(dt));
     db_word(&b, 0);
@@ -486,8 +511,11 @@ static int susie_mgr_dlg_show(HWND parent, PicaSettings *s, const wchar_t *cur_s
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 302, 159, 48, 14, IDC_SM_EXT_APPLY, ATOM_BUTTON, L"\u9069\u7528"); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 354, 159, 58, 14, IDC_SM_EXT_RESET, ATOM_BUTTON, L"\u6A19\u6E96\u306B\u623B\u3059"); item_count++;
 
-    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 296, 186, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
-    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    356, 186, 56, 15, IDCANCEL, ATOM_BUTTON, L"\u30AD\u30E3\u30F3\u30BB\u30EB"); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 8, 178, 340, 12, IDC_SM_PREVIEW_ONLY, ATOM_BUTTON,
+        L"\u30D7\u30EC\u30D3\u30E5\u30FC\u5C02\u7528\uFF08Enter/\u30C0\u30D6\u30EB\u30AF\u30EA\u30C3\u30AF\u3067\u95A2\u9023\u4ED8\u3051\u30A2\u30D7\u30EA\u3092\u8D77\u52D5 / Shift+Enter\u3067\u30D3\u30E5\u30FC\u30A2\u8868\u793A\uFF09"); item_count++;
+
+    db_add_item(&b, BS_DEFPUSHBUTTON | WS_TABSTOP, 296, 204, 56, 15, IDOK,     ATOM_BUTTON, L"OK"); item_count++;
+    db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP,    356, 204, 56, 15, IDCANCEL, ATOM_BUTTON, L"\u30AD\u30E3\u30F3\u30BB\u30EB"); item_count++;
 
     ((DLGTEMPLATE *)b.data)->cdit = item_count;
     ret = DialogBoxIndirectParamW(GetModuleHandleW(NULL), (LPCDLGTEMPLATEW)b.data, parent, susie_mgr_dlg_proc, (LPARAM)&st);

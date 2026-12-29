@@ -1302,6 +1302,10 @@ static int filer_enter_current(FilerState *fs, HWND hwnd, wchar_t *out_path, siz
         return FILER_ACT_REDRAW;
     }
     if (e->is_image || e->is_archive) {
+        if (!e->is_archive && !shift && img_loader_is_preview_only_ext(e->path)) {
+            ShellExecuteW(hwnd, L"open", e->path, NULL, fs->cur_dir, SW_SHOWNORMAL);
+            return FILER_ACT_NONE;
+        }
         if (!shift) {
             /* ViX / Susie style: open in a separate fitted window! */
             filer_open_separate_viewer(e->path);
@@ -2810,6 +2814,28 @@ int filer_is_item_at(const FilerState *fs, int x, int y)
         if (row >= 0 && row < fs->count && !fs->entries[row].is_parent) return 1;
     }
     if (filer_thumb_hit_test(fs, x, y) >= 0) return 1;
+    return 0;
+}
+
+int filer_select_at(FilerState *fs, int x, int y)
+{
+    POINT pt = { x, y };
+    int idx = -1;
+    if (!fs || fs->overlay != FILER_OVL_NONE) return 0;
+    if (PtInRect(&fs->rc_list, pt)) {
+        int row = fs->scroll + (y - fs->rc_list.top) / FILER_ROW_H;
+        if (row >= 0 && row < fs->count) idx = row;
+    } else {
+        idx = filer_thumb_hit_test(fs, x, y);
+    }
+    if (idx >= 0 && idx < fs->count) {
+        if (fs->cursor != idx) {
+            fs->cursor = idx;
+            fs->scroll_follow_cursor = 0;
+            fs->thumb_follow_cursor = 0;
+        }
+        return 1;
+    }
     return 0;
 }
 

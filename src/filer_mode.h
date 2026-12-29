@@ -170,6 +170,7 @@ void filer_handle_dir_reply(FilerState *fs, const wchar_t *dir);
 /* Direct copy/move of marked/cursor items to dst_dir (used by HF picker & tree drag-drop) */
 int  filer_copy_or_move_to_dir(FilerState *fs, HWND hwnd, const wchar_t *dst_dir, int is_move);
 int  filer_is_item_at(const FilerState *fs, int x, int y);
+int  filer_select_at(FilerState *fs, int x, int y);
 int  filer_target_count(const FilerState *fs);
 
 /* Non-blocking preview poll (call from animation timer / WM_APP_THUMB_READY). Returns 1 if redraw needed. */

@@ -11,6 +11,7 @@
 #include "d2d_renderer.h"
 #include "img_edit.h"
 #include "settings_dlg.h"
+#include "shell_menu.h"
 #include <math.h>
 #include <commdlg.h>
 #include <objbase.h>
@@ -143,7 +144,8 @@ enum {
     IDM_GAL_OPEN_FITWIN  = 2125,
     IDM_NEXT_MONITOR     = 2128,
     IDM_STRIP_DOCK       = 2129,
-    IDM_AUTO_TRIM        = 2131
+    IDM_AUTO_TRIM        = 2131,
+    IDM_SHELL_CTXMENU    = 2132
 };
 
 #define MODE_BAR_H 28
@@ -341,6 +343,7 @@ typedef struct AppState {
     wchar_t     susie_priority[512];     /* Comma-separated preferred *.sph list */
     wchar_t     susie_exclude[512];      /* Comma-separated excluded *.sph list */
     wchar_t     susie_ext_rules[2048];   /* Pipe-separated "plugin.sph=*.ext;..." rules */
+    wchar_t     susie_preview_only[512]; /* Comma-separated preview-only *.sph list */
     wchar_t     ext_app[3][MAX_PATH];
     wchar_t     ext_app_name[3][64];
     wchar_t     on_exit_cmd[MAX_PATH * 4];     /* INI OnExitCommand (uses %s or %1 for last file path) */
@@ -359,6 +362,8 @@ typedef struct AppState {
     int         help_overlay;
     int         modal_dialog_open;
     int         popup_menu_open;
+    int         ctx_sx, ctx_sy;
+    int         ctx_cx, ctx_cy;
     int         win_inactive;
     double      last_nav_ms;
     int         last_nav_dir;     /* +1=forward, -1=backward for directional prefetch */
@@ -912,9 +917,11 @@ static void load_settings(void)
     GetPrivateProfileStringW(L"picathunder", L"SusiePriority", L"", g_app.susie_priority, 512, ini);
     GetPrivateProfileStringW(L"picathunder", L"SusieExclude",  L"", g_app.susie_exclude,  512, ini);
     GetPrivateProfileStringW(L"picathunder", L"SusieExtRules", L"", g_app.susie_ext_rules, 2048, ini);
+    GetPrivateProfileStringW(L"picathunder", L"SusiePreviewOnly", L"", g_app.susie_preview_only, 512, ini);
     img_loader_set_susie_dir(g_app.susie_dir);
     img_loader_set_extra_dir(g_app.extra_dir);
     img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude, g_app.susie_ext_rules);
+    img_loader_set_susie_preview_only(g_app.susie_preview_only);
     zip_reader_set_dll_dir(g_app.susie_dir);
     zip_reader_set_extra_dir(g_app.extra_dir);
     migemo_search_set_extra_dir(g_app.extra_dir);
@@ -1107,6 +1114,7 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"SusiePriority", g_app.susie_priority, ini);
     WritePrivateProfileStringW(L"picathunder", L"SusieExclude",  g_app.susie_exclude,  ini);
     WritePrivateProfileStringW(L"picathunder", L"SusieExtRules", g_app.susie_ext_rules, ini);
+    WritePrivateProfileStringW(L"picathunder", L"SusiePreviewOnly", g_app.susie_preview_only, ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp1", g_app.ext_app[0], ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp1Name", g_app.ext_app_name[0], ini);
     WritePrivateProfileStringW(L"picathunder", L"ExternalApp2", g_app.ext_app[1], ini);
@@ -6996,6 +7004,13 @@ static void gal_close_and_open_pos(int pos)
 {
     int idx = (pos >= 0 && pos < g_app.gal_tile_cnt && g_app.gal_tiles)
         ? g_app.gal_tiles[pos].dir_idx : -1;
+    if (idx >= 0 && idx < g_app.dir_count && !g_app.zip_arc &&
+        !is_zip_ext_w(g_app.dir_entries[idx].path) &&
+        !(GetKeyState(VK_SHIFT) & 0x8000) &&
+        img_loader_is_preview_only_ext(g_app.dir_entries[idx].path)) {
+        ShellExecuteW(g_app.hwnd, L"open", g_app.dir_entries[idx].path, NULL, NULL, SW_SHOWNORMAL);
+        return;
+    }
     g_app.gal_active = 0;
     g_app.tree_visible = g_app.tree_vis_by_mode[g_app.book_mode || g_app.spread_mode ? APP_MODE_BOOK : APP_MODE_VIEW] ? 1 : 0;
     g_app.gal_sb_dragging = 0;
@@ -11033,6 +11048,7 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(ps.susie_priority,  g_app.susie_priority,  511);
     wcsncpy(ps.susie_exclude,   g_app.susie_exclude,   511);
     wcsncpy(ps.susie_ext_rules, g_app.susie_ext_rules, 2047);
+    wcsncpy(ps.susie_preview_only, g_app.susie_preview_only, 511);
     wcsncpy(old_pri,            g_app.susie_priority,  511);  old_pri[511]  = L'\0';
     wcsncpy(old_exc,            g_app.susie_exclude,   511);  old_exc[511]  = L'\0';
     wcsncpy(old_ext,            g_app.susie_ext_rules, 2047); old_ext[2047] = L'\0';
@@ -11061,6 +11077,7 @@ static void open_settings_dialog(HWND hwnd)
         if (!dlg_ok) {
             img_loader_set_susie_dir(g_app.susie_dir);
             img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude, g_app.susie_ext_rules);
+            img_loader_set_susie_preview_only(g_app.susie_preview_only);
             return;
         }
     }
@@ -11128,6 +11145,8 @@ static void open_settings_dialog(HWND hwnd)
     wcsncpy(g_app.susie_priority,  ps.susie_priority,  511);  g_app.susie_priority[511]  = L'\0';
     wcsncpy(g_app.susie_exclude,   ps.susie_exclude,   511);  g_app.susie_exclude[511]   = L'\0';
     wcsncpy(g_app.susie_ext_rules, ps.susie_ext_rules, 2047); g_app.susie_ext_rules[2047] = L'\0';
+    wcsncpy(g_app.susie_preview_only, ps.susie_preview_only, 511); g_app.susie_preview_only[511] = L'\0';
+    img_loader_set_susie_preview_only(g_app.susie_preview_only);
     wcsncpy(g_app.select_folder, ps.select_folder, MAX_PATH - 1);
     g_app.select_folder[MAX_PATH - 1] = L'\0';
     wcsncpy(g_app.susie_dir, ps.susie_dir, MAX_PATH - 1);
@@ -11168,6 +11187,7 @@ static void open_settings_dialog(HWND hwnd)
         }
         if (dec_changed) {
             img_loader_set_decoder_config(g_app.decoder_order, g_app.susie_priority, g_app.susie_exclude, g_app.susie_ext_rules);
+            img_loader_set_susie_preview_only(g_app.susie_preview_only);
             img_cache_clear();
         }
         if (old_icc != g_app.color_mgmt) {
@@ -11194,11 +11214,131 @@ static void open_settings_dialog(HWND hwnd)
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
+static void show_windows_shell_menu(HWND hwnd, int sx, int sy, int cx, int cy)
+{
+    const wchar_t **paths = NULL;
+    int cnt = 0, cap = 0;
+    int invoked = 0;
+
+    if (cx >= 0 && g_app.tree_visible && cx < g_app.tree_width) {
+        int row = tree_hit_row(cx, cy);
+        const FolderTreeRow *fr = (row >= 0) ? folder_tree_get_row(&g_app.ftree, row) : NULL;
+        if (fr && fr->path && fr->path[0]) {
+            paths = (const wchar_t **)malloc(sizeof(const wchar_t *));
+            if (paths) { paths[0] = fr->path; cnt = 1; }
+        }
+    } else if (g_app.filer_active) {
+        FilerState *fs = &g_app.filer;
+        int i;
+        if (fs->count > 0 && fs->entries) {
+            cap = fs->count + 1;
+            paths = (const wchar_t **)malloc((size_t)cap * sizeof(const wchar_t *));
+            if (paths) {
+                for (i = 0; i < fs->count; i++) {
+                    if (fs->entries[i].marked && !fs->entries[i].is_parent && fs->entries[i].path[0])
+                        paths[cnt++] = fs->entries[i].path;
+                }
+                if (cnt == 0 && fs->cursor >= 0 && fs->cursor < fs->count) {
+                    if (!fs->entries[fs->cursor].is_parent && fs->entries[fs->cursor].path[0])
+                        paths[cnt++] = fs->entries[fs->cursor].path;
+                    else if (fs->cur_dir[0])
+                        paths[cnt++] = fs->cur_dir;
+                }
+            }
+        } else if (fs->cur_dir[0]) {
+            paths = (const wchar_t **)malloc(sizeof(const wchar_t *));
+            if (paths) { paths[0] = fs->cur_dir; cnt = 1; }
+        }
+    } else if (g_app.gal_active) {
+        int i;
+        int scnt = gal_selected_count();
+        if (scnt > 0 && g_app.gal_sel) {
+            cap = g_app.dir_count + 1;
+            paths = (const wchar_t **)malloc((size_t)cap * sizeof(const wchar_t *));
+            if (paths) {
+                for (i = 0; i < g_app.dir_count && i < g_app.gal_sel_cnt; i++) {
+                    if (g_app.gal_sel[i] && g_app.dir_entries[i].path &&
+                        wcsncmp(g_app.dir_entries[i].path, L"zip://", 6) != 0)
+                        paths[cnt++] = g_app.dir_entries[i].path;
+                }
+            }
+        }
+        if (cnt == 0 && g_app.gal_tiles && g_app.gal_focus >= 0 && g_app.gal_focus < g_app.gal_tile_cnt) {
+            int di = g_app.gal_tiles[g_app.gal_focus].dir_idx;
+            if (di >= 0 && di < g_app.dir_count && g_app.dir_entries[di].path) {
+                const wchar_t *p = g_app.dir_entries[di].path;
+                if (wcsncmp(p, L"zip://", 6) == 0) p = get_real_current_path();
+                if (p && p[0]) {
+                    if (!paths) paths = (const wchar_t **)malloc(sizeof(const wchar_t *));
+                    if (paths) { paths[0] = p; cnt = 1; }
+                }
+            }
+        }
+    } else if (g_app.tour_active) {
+        int li = -1, ri = -1, idx = -1;
+        tour_current_pair_indices(&li, &ri);
+        if (g_app.tour_solo_side == 1 && ri >= 0 && ri < g_app.dir_count) idx = ri;
+        else if (g_app.tour_solo_side == 0 && li >= 0 && li < g_app.dir_count) idx = li;
+        else if (g_app.tour_hover_side == 1 && ri >= 0 && ri < g_app.dir_count) idx = ri;
+        else if (li >= 0 && li < g_app.dir_count) idx = li;
+        else if (ri >= 0 && ri < g_app.dir_count) idx = ri;
+        if (idx >= 0 && g_app.dir_entries[idx].path) {
+            const wchar_t *p = g_app.dir_entries[idx].path;
+            if (wcsncmp(p, L"zip://", 6) == 0) p = get_real_current_path();
+            if (p && p[0]) {
+                paths = (const wchar_t **)malloc(sizeof(const wchar_t *));
+                if (paths) { paths[0] = p; cnt = 1; }
+            }
+        }
+    }
+
+    if (cnt == 0) {
+        const wchar_t *p = get_real_current_path();
+        if (p && p[0]) {
+            if (!paths) paths = (const wchar_t **)malloc(sizeof(const wchar_t *));
+            if (paths) { paths[0] = p; cnt = 1; }
+        }
+    }
+
+    if (cnt == 0 || !paths) {
+        free(paths);
+        show_toast(L_(L"\u5BFE\u8C61\u30D5\u30A1\u30A4\u30EB\u304C\u3042\u308A\u307E\u305B\u3093", L"No target file"));
+        return;
+    }
+
+    if (g_app.flip_active) {
+        g_app.flip_active = 0;
+        img_loader_free(&g_app.flip_prev);
+        InvalidateRect(hwnd, NULL, FALSE);
+    }
+    if (GetCapture() == hwnd)
+        ReleaseCapture();
+    g_app.dragging = 0;
+    g_app.drag_mode = 0;
+    g_app.drag_moved = 0;
+    g_app.rbtn_wheel_used = 0;
+    g_app.popup_menu_open = 1;
+    invoked = shell_menu_show(hwnd, paths, cnt, sx, sy);
+    g_app.popup_menu_open = 0;
+    free(paths);
+
+    if (invoked) {
+        if (g_app.filer_active) {
+            filer_refresh(&g_app.filer);
+            InvalidateRect(hwnd, NULL, FALSE);
+        } else {
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
+    }
+}
+
 static void show_context_menu(HWND hwnd, int sx, int sy)
 {
     int mode = get_current_app_mode();
     HMENU hm = CreatePopupMenu();
     HMENU hMode = CreatePopupMenu();
+    g_app.ctx_sx = sx;
+    g_app.ctx_sy = sy;
 
     /* Common Mode Switcher submenu */
     AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_VIEW ? MF_CHECKED : 0),
@@ -11401,6 +11541,10 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
         AppendMenuW(hm, MF_POPUP, (UINT_PTR)hFile, L_(L"\u30D5\u30A1\u30A4\u30EB\u30FB\u5916\u90E8\u9023\u643A", L"File & External Apps"));
     }
 
+    AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(hm, MF_STRING, IDM_SHELL_CTXMENU,
+        L_(L"Windows \u30B7\u30A7\u30EB\u30E1\u30CB\u30E5\u30FC (Shift+\u53F3\u30AF\u30EA\u30C3\u30AF / Shift+F10)",
+           L"Windows Shell Menu (Shift+Right-Click / Shift+F10)"));
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hm, MF_STRING, IDM_SETTINGS, L_(L"\u8A2D\u5B9A... (Ctrl+,)", L"Settings... (Ctrl+,)"));
     AppendMenuW(hm, MF_STRING | (g_app.help_overlay ? MF_CHECKED : 0),
@@ -13272,6 +13416,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 handle_hud_click(hwnd, hb, 1);
                 return 0;
             }
+            if (g_app.filer_active && !(g_app.tree_visible && x < g_app.tree_width)) {
+                if (filer_select_at(&g_app.filer, x, y))
+                    InvalidateRect(hwnd, NULL, FALSE);
+            }
             if (g_app.gal_active) {
                 int pos = gal_hit_test(x, y);
                 if (pos >= 0 && pos < g_app.gal_tile_cnt) {
@@ -13282,7 +13430,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             {
                 POINT pt = { x, y };
                 ClientToScreen(hwnd, &pt);
-                show_context_menu(hwnd, pt.x, pt.y);
+                g_app.ctx_cx = x;
+                g_app.ctx_cy = y;
+                if (GetKeyState(VK_SHIFT) & 0x8000) {
+                    show_windows_shell_menu(hwnd, pt.x, pt.y, x, y);
+                } else {
+                    show_context_menu(hwnd, pt.x, pt.y);
+                }
             }
         }
         return 0;
@@ -13518,6 +13672,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case IDM_COPY_PATH:  copy_current_path_to_clipboard(); break;
         case IDM_REVEAL_EXP: reveal_in_explorer(); break;
         case IDM_OPEN_SHELL: open_with_shell(); break;
+        case IDM_SHELL_CTXMENU:
+            show_windows_shell_menu(hwnd, g_app.ctx_sx, g_app.ctx_sy, g_app.ctx_cx, g_app.ctx_cy);
+            break;
         case IDM_EXT_APP1:   launch_external_app(0); break;
         case IDM_EXT_APP2:   launch_external_app(1); break;
         case IDM_EXT_APP3:   launch_external_app(2); break;
@@ -13729,6 +13886,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (wParam == '4') { switch_app_mode(hwnd, APP_MODE_EDIT); return 0; }
             if (wParam == '5') { switch_app_mode(hwnd, APP_MODE_SELECT); return 0; }
             if (wParam == '6') { switch_app_mode(hwnd, APP_MODE_FILER); return 0; }
+        }
+        if (wParam == VK_APPS || (wParam == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000))) {
+            POINT pt;
+            RECT rc_w;
+            GetCursorPos(&pt);
+            GetWindowRect(hwnd, &rc_w);
+            if (!PtInRect(&rc_w, pt)) {
+                pt.x = (rc_w.left + rc_w.right) / 2;
+                pt.y = (rc_w.top + rc_w.bottom) / 2;
+            }
+            show_windows_shell_menu(hwnd, pt.x, pt.y, -1, -1);
+            return 0;
         }
         if (wParam == VK_F1 || (wParam == VK_OEM_2 && (GetKeyState(VK_SHIFT) & 0x8000))) {
             g_app.help_overlay = !g_app.help_overlay;
@@ -14753,6 +14922,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         break;
 
     case WM_SYSKEYDOWN:
+        if (wParam == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000)) {
+            POINT pt;
+            RECT rc_w;
+            GetCursorPos(&pt);
+            GetWindowRect(hwnd, &rc_w);
+            if (!PtInRect(&rc_w, pt)) {
+                pt.x = (rc_w.left + rc_w.right) / 2;
+                pt.y = (rc_w.top + rc_w.bottom) / 2;
+            }
+            show_windows_shell_menu(hwnd, pt.x, pt.y, -1, -1);
+            return 0;
+        }
         if (wParam == VK_F10) {
         if (g_app.gal_active) {
                 gal_move_selected_to_select();
