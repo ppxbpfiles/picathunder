@@ -1,4 +1,8 @@
-# PICathunder (v0.1.6)
+<p align="center">
+  <img src="assets/logo.png" alt="PICathunder Logo" width="820">
+</p>
+
+# <img src="assets/icon.png" alt="" width="30" align="absmiddle"> PICathunder (v0.1.6)
 
 [日本語 README](README.md)
 
