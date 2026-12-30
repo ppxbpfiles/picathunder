@@ -166,6 +166,7 @@ enum {
     EDIT_TOOL_LINE,
     EDIT_TOOL_ARROW,
     EDIT_TOOL_PEN,
+    EDIT_TOOL_ERASER,
     EDIT_TOOL_FILL_RECT,
     EDIT_TOOL_MOSAIC,
     EDIT_TOOL_BUCKET,
@@ -178,6 +179,7 @@ enum {
     EBAR_LINE,
     EBAR_ARROW,
     EBAR_PEN,
+    EBAR_ERASER,
     EBAR_RECT,
     EBAR_MOSAIC,
     EBAR_BUCKET,
@@ -395,6 +397,10 @@ typedef struct AppState {
     POINT       edit_p0;
     POINT       edit_p1;
     POINT       edit_last_img;
+    int         pen_active;
+    UINT32      pen_pointer_id;
+    int         pen_is_eraser;
+    double      pen_last_r;
     COLORREF    edit_color;
     COLORREF    edit_custom_colors[16];
     int         edit_thickness;
@@ -3569,6 +3575,93 @@ static int hit_test_ebar(int x, int y)
     return -1;
 }
 
+/* -------------------------------------------------------------------------
+ * Dynamic Windows Ink / Stylus Pen (WM_POINTER) Support (Win8/10/11+)
+ * ------------------------------------------------------------------------- */
+#ifndef WM_POINTERUPDATE
+#define WM_POINTERUPDATE         0x0245
+#define WM_POINTERDOWN           0x0246
+#define WM_POINTERUP             0x0247
+#define WM_POINTERCAPTURECHANGED 0x024C
+#endif
+#define PICA_PT_TOUCH            2u
+#define PICA_PT_PEN              3u
+#define PICA_PEN_FLAG_INVERTED   0x00000002u
+#define PICA_PEN_FLAG_ERASER     0x00000004u
+#define PICA_PEN_MASK_PRESSURE   0x00000001u
+
+typedef struct PicaPointerInfo {
+    DWORD  pointerType;
+    UINT32 pointerId;
+    UINT32 frameId;
+    UINT32 pointerFlags;
+    HANDLE sourceDevice;
+    HWND   hwndTarget;
+    POINT  ptPixelLocation;
+    POINT  ptHimetricLocation;
+    POINT  ptPixelLocationRaw;
+    POINT  ptHimetricLocationRaw;
+    DWORD  dwTime;
+    UINT32 historyCount;
+    INT32  InputData;
+    DWORD  dwKeyStates;
+    UINT64 PerformanceCount;
+    INT32  ButtonChangeType;
+} PicaPointerInfo;
+
+typedef struct PicaPointerPenInfo {
+    PicaPointerInfo pointerInfo;
+    UINT32 penFlags;
+    UINT32 penMask;
+    UINT32 pressure;
+    UINT32 rotation;
+    INT32  tiltX;
+    INT32  tiltY;
+} PicaPointerPenInfo;
+
+typedef BOOL (WINAPI *GetPointerType_fn)(UINT32, DWORD *);
+typedef BOOL (WINAPI *GetPointerPenInfo_fn)(UINT32, PicaPointerPenInfo *);
+
+static int pica_query_pointer_type(UINT32 pid, DWORD *out_type)
+{
+    static int init = 0;
+    static GetPointerType_fn fn = NULL;
+    if (!init) {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        if (u32) fn = (GetPointerType_fn)GetProcAddress(u32, "GetPointerType");
+        init = 1;
+    }
+    if (!fn) return 0;
+    return fn(pid, out_type) ? 1 : 0;
+}
+
+static int pica_query_pen_info(UINT32 pid, PicaPointerPenInfo *out_info)
+{
+    static int init = 0;
+    static GetPointerPenInfo_fn fn = NULL;
+    if (!init) {
+        HMODULE u32 = GetModuleHandleW(L"user32.dll");
+        if (u32) fn = (GetPointerPenInfo_fn)GetProcAddress(u32, "GetPointerPenInfo");
+        init = 1;
+    }
+    if (!fn) return 0;
+    memset(out_info, 0, sizeof(*out_info));
+    return fn(pid, out_info) ? 1 : 0;
+}
+
+static double pica_pen_radius_from_pressure(const PicaPointerPenInfo *pi, int is_eraser)
+{
+    double base_r = (g_app.edit_thickness > 1 ? (double)g_app.edit_thickness : 2.0) * 0.5;
+    double norm = 0.75;
+    if (is_eraser) base_r *= 1.8;
+    if (pi && (pi->penMask & PICA_PEN_MASK_PRESSURE)) {
+        norm = (double)pi->pressure / 1024.0;
+        if (norm < 0.05) norm = 0.05;
+        if (norm > 1.0) norm = 1.0;
+    }
+    return base_r * (0.25 + 1.15 * norm);
+}
+
 static void handle_ebar_click(int btn)
 {
     switch (btn) {
@@ -3577,6 +3670,7 @@ static void handle_ebar_click(int btn)
     case EBAR_LINE:   edit_set_tool(EDIT_TOOL_LINE); break;
     case EBAR_ARROW:  edit_set_tool(EDIT_TOOL_ARROW); break;
     case EBAR_PEN:    edit_set_tool(EDIT_TOOL_PEN); break;
+    case EBAR_ERASER: edit_set_tool(EDIT_TOOL_ERASER); break;
     case EBAR_RECT:   edit_set_tool(EDIT_TOOL_FILL_RECT); break;
     case EBAR_MOSAIC: edit_set_tool(EDIT_TOOL_MOSAIC); break;
     case EBAR_BUCKET: edit_set_tool(EDIT_TOOL_BUCKET); break;
@@ -10734,7 +10828,7 @@ static void paint_scene(HWND hwnd)
     if (g_app.edit_tool != EDIT_TOOL_NONE) {
         wchar_t sz_lbl[24];
         const wchar_t *labels[EBAR_COUNT];
-        static const int widths[EBAR_COUNT] = { 56, 40, 40, 40, 42, 56, 54, 46, 40, 48, 52, 42, 54, 44 };
+        static const int widths[EBAR_COUNT] = { 56, 40, 40, 40, 40, 52, 54, 52, 44, 38, 46, 50, 40, 52, 42 };
         int total_w = 12, x, i;
 
         _snwprintf(sz_lbl, 23, L"\u592A\u3055:%d", g_app.edit_thickness);
@@ -10744,6 +10838,7 @@ static void paint_scene(HWND hwnd)
         labels[EBAR_LINE]   = L"\u76F4\u7DDA";
         labels[EBAR_ARROW]  = L"\u77E2\u5370";
         labels[EBAR_PEN]    = L"\u30DA\u30F3";
+        labels[EBAR_ERASER] = L"\u6D88\u3057\u30B4\u30E0";
         labels[EBAR_RECT]   = L"\u77E9\u5F62\u5857\u308A";
         labels[EBAR_MOSAIC] = L"\u30E2\u30B6\u30A4\u30AF";
         labels[EBAR_BUCKET] = L"\u30D0\u30B1\u30C4";
@@ -10769,6 +10864,7 @@ static void paint_scene(HWND hwnd)
                 (i == EBAR_LINE   && g_app.edit_tool == EDIT_TOOL_LINE) ||
                 (i == EBAR_ARROW  && g_app.edit_tool == EDIT_TOOL_ARROW) ||
                 (i == EBAR_PEN    && g_app.edit_tool == EDIT_TOOL_PEN) ||
+                (i == EBAR_ERASER && g_app.edit_tool == EDIT_TOOL_ERASER) ||
                 (i == EBAR_RECT   && g_app.edit_tool == EDIT_TOOL_FILL_RECT) ||
                 (i == EBAR_MOSAIC && g_app.edit_tool == EDIT_TOOL_MOSAIC) ||
                 (i == EBAR_BUCKET && g_app.edit_tool == EDIT_TOOL_BUCKET) ||
@@ -12449,11 +12545,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (g_app.edit_dragging) {
                 g_app.edit_p1.x = x;
                 g_app.edit_p1.y = y;
-                if (g_app.edit_tool == EDIT_TOOL_PEN) {
+                if (g_app.edit_tool == EDIT_TOOL_PEN || g_app.edit_tool == EDIT_TOOL_ERASER) {
                     int ix, iy;
+                    double rad = (g_app.edit_thickness > 1 ? (double)g_app.edit_thickness : 2.0) * 0.5;
                     screen_to_img_clamped(x, y, &ix, &iy);
-                    img_edit_draw_line(&g_app.loaded, g_app.edit_last_img.x, g_app.edit_last_img.y,
-                                       ix, iy, g_app.edit_color, g_app.edit_thickness);
+                    if (g_app.edit_tool == EDIT_TOOL_ERASER) {
+                        img_edit_erase_stroke(&g_app.loaded, &g_app.edit_orig_img,
+                                              g_app.edit_last_img.x, g_app.edit_last_img.y,
+                                              ix, iy, rad * 1.6, rad * 1.6);
+                    } else {
+                        img_edit_draw_brush_stroke(&g_app.loaded, g_app.edit_last_img.x, g_app.edit_last_img.y,
+                                                   ix, iy, g_app.edit_color, rad, rad, 100);
+                    }
                     g_app.edit_last_img.x = ix;
                     g_app.edit_last_img.y = iy;
                     g_app.img_ver++;
@@ -12572,6 +12675,97 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 InvalidateRect(hwnd, NULL, FALSE);
         }
         return 0;
+    }
+
+    case WM_POINTERDOWN: {
+        UINT32 pid = (UINT32)LOWORD(wParam);
+        DWORD ptype = 0;
+        if (pica_query_pointer_type(pid, &ptype)) {
+            if (ptype == PICA_PT_TOUCH && g_app.pen_active)
+                return 0; /* Palm rejection while stylus stroke is active */
+            if (ptype == PICA_PT_PEN && g_app.has_image && !g_app.gal_active && !g_app.filer_active && !g_app.tour_active) {
+                PicaPointerPenInfo pi;
+                if (pica_query_pen_info(pid, &pi)) {
+                    POINT pt = pi.pointerInfo.ptPixelLocation;
+                    ScreenToClient(hwnd, &pt);
+                    /* Let toolbar/mode-bar clicks fall through to normal click handling */
+                    if (pt.y > MODE_BAR_H + 36 &&
+                        !(g_app.tree_visible && pt.x < g_app.tree_width) &&
+                        hit_test_hud(pt.x, pt.y) < 0 &&
+                        (g_app.edit_cmp_active || g_app.edit_tool == EDIT_TOOL_PEN || g_app.edit_tool == EDIT_TOOL_ERASER)) {
+                        int is_er = ((pi.penFlags & (PICA_PEN_FLAG_ERASER | PICA_PEN_FLAG_INVERTED)) != 0 ||
+                                     g_app.edit_tool == EDIT_TOOL_ERASER) ? 1 : 0;
+                        int ix, iy;
+                        double r;
+                        if (g_app.edit_tool == EDIT_TOOL_NONE)
+                            edit_set_tool(is_er ? EDIT_TOOL_ERASER : EDIT_TOOL_PEN);
+                        if (!g_app.edit_orig_img.bgr)
+                            img_edit_clone(&g_app.loaded, &g_app.edit_orig_img);
+                        screen_to_img_clamped(pt.x, pt.y, &ix, &iy);
+                        edit_push_undo();
+                        r = pica_pen_radius_from_pressure(&pi, is_er);
+                        g_app.pen_active = 1;
+                        g_app.pen_pointer_id = pid;
+                        g_app.pen_is_eraser = is_er;
+                        g_app.pen_last_r = r;
+                        g_app.edit_last_img.x = ix;
+                        g_app.edit_last_img.y = iy;
+                        if (is_er)
+                            img_edit_erase_stroke(&g_app.loaded, &g_app.edit_orig_img, ix, iy, ix, iy, r, r);
+                        else
+                            img_edit_draw_brush_stroke(&g_app.loaded, ix, iy, ix, iy, g_app.edit_color, r, r, 100);
+                        g_app.img_ver++;
+                        rebuild_fx_buffer();
+                        InvalidateRect(hwnd, NULL, FALSE);
+                        return 0;
+                    }
+                }
+            }
+        }
+        break;
+    }
+
+    case WM_POINTERUPDATE: {
+        UINT32 pid = (UINT32)LOWORD(wParam);
+        if (g_app.pen_active && pid == g_app.pen_pointer_id) {
+            PicaPointerPenInfo pi;
+            if (pica_query_pen_info(pid, &pi)) {
+                POINT pt = pi.pointerInfo.ptPixelLocation;
+                int ix, iy;
+                double r;
+                ScreenToClient(hwnd, &pt);
+                screen_to_img_clamped(pt.x, pt.y, &ix, &iy);
+                r = pica_pen_radius_from_pressure(&pi, g_app.pen_is_eraser);
+                if (g_app.pen_is_eraser) {
+                    img_edit_erase_stroke(&g_app.loaded, &g_app.edit_orig_img,
+                                          g_app.edit_last_img.x, g_app.edit_last_img.y,
+                                          ix, iy, g_app.pen_last_r, r);
+                } else {
+                    img_edit_draw_brush_stroke(&g_app.loaded, g_app.edit_last_img.x, g_app.edit_last_img.y,
+                                               ix, iy, g_app.edit_color, g_app.pen_last_r, r, 100);
+                }
+                g_app.edit_last_img.x = ix;
+                g_app.edit_last_img.y = iy;
+                g_app.pen_last_r = r;
+                g_app.img_ver++;
+                rebuild_fx_buffer();
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
+            return 0;
+        }
+        break;
+    }
+
+    case WM_POINTERUP:
+    case WM_POINTERCAPTURECHANGED: {
+        UINT32 pid = (UINT32)LOWORD(wParam);
+        if (g_app.pen_active && pid == g_app.pen_pointer_id) {
+            g_app.pen_active = 0;
+            g_app.pen_pointer_id = 0;
+            edit_finish(NULL, 0);
+            return 0;
+        }
+        break;
     }
 
     case WM_LBUTTONDOWN: {
@@ -12853,18 +13047,22 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return 0;
             }
             if (g_app.edit_tool == EDIT_TOOL_LINE || g_app.edit_tool == EDIT_TOOL_ARROW ||
-                g_app.edit_tool == EDIT_TOOL_PEN ||
+                g_app.edit_tool == EDIT_TOOL_PEN || g_app.edit_tool == EDIT_TOOL_ERASER ||
                 g_app.edit_tool == EDIT_TOOL_FILL_RECT || g_app.edit_tool == EDIT_TOOL_MOSAIC) {
                 g_app.edit_dragging = 1;
                 g_app.edit_p0.x = x; g_app.edit_p0.y = y;
                 g_app.edit_p1.x = x; g_app.edit_p1.y = y;
-                if (g_app.edit_tool == EDIT_TOOL_PEN) {
+                if (g_app.edit_tool == EDIT_TOOL_PEN || g_app.edit_tool == EDIT_TOOL_ERASER) {
                     int ix, iy;
+                    double rad = (g_app.edit_thickness > 1 ? (double)g_app.edit_thickness : 2.0) * 0.5;
                     screen_to_img_clamped(x, y, &ix, &iy);
                     edit_push_undo();
                     g_app.edit_last_img.x = ix;
                     g_app.edit_last_img.y = iy;
-                    img_edit_draw_line(&g_app.loaded, ix, iy, ix, iy, g_app.edit_color, g_app.edit_thickness);
+                    if (g_app.edit_tool == EDIT_TOOL_ERASER)
+                        img_edit_erase_stroke(&g_app.loaded, &g_app.edit_orig_img, ix, iy, ix, iy, rad * 1.6, rad * 1.6);
+                    else
+                        img_edit_draw_brush_stroke(&g_app.loaded, ix, iy, ix, iy, g_app.edit_color, rad, rad, 100);
                     g_app.img_ver++;
                     rebuild_fx_buffer();
                 }
@@ -13205,7 +13403,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 edit_push_undo();
                 img_edit_mosaic_rect(&g_app.loaded, ix0, iy0, ix1, iy1, blk);
                 edit_finish(NULL, 0);
-            } else if (g_app.edit_tool == EDIT_TOOL_PEN) {
+            } else if (g_app.edit_tool == EDIT_TOOL_PEN || g_app.edit_tool == EDIT_TOOL_ERASER) {
                 edit_finish(NULL, 0);
             }
             return 0;

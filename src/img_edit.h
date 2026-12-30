@@ -50,6 +50,10 @@ int img_edit_resize_dialog(HWND parent, int cur_w, int cur_h, int *out_w, int *o
 
 /* Drawing & annotation tools (all coordinates in image pixel space). */
 void img_edit_draw_line(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color, int thickness);
+void img_edit_draw_brush_stroke(LoadedImage *img, double x0, double y0, double x1, double y1,
+                                COLORREF color, double r0, double r1, int alpha_pct);
+void img_edit_erase_stroke(LoadedImage *img, const LoadedImage *orig,
+                           double x0, double y0, double x1, double y1, double r0, double r1);
 void img_edit_draw_arrow(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color, int thickness);
 void img_edit_fill_rect(LoadedImage *img, int x0, int y0, int x1, int y1, COLORREF color);
 void img_edit_mosaic_rect(LoadedImage *img, int x0, int y0, int x1, int y1, int block_sz);

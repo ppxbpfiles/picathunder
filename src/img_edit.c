@@ -2035,3 +2035,158 @@ int img_edit_jpeg_quality_dialog(HWND parent, int *io_quality)
     }
     return 0;
 }
+
+/* -------------------------------------------------------------------------
+ * Smooth Antialiased Pressure-Sensitive Brush & Original-Restore Eraser
+ * ------------------------------------------------------------------------- */
+
+void img_edit_draw_brush_stroke(LoadedImage *img, double x0, double y0, double x1, double y1,
+                                COLORREF color, double r0, double r1, int alpha_pct)
+{
+    double dx, dy, dist, step, t;
+    int steps, s;
+    int cr, cg, cb;
+    double a_base;
+
+    if (!img || !img->bgr || img->w <= 0 || img->h <= 0) return;
+    if (r0 < 0.6) r0 = 0.6;
+    if (r1 < 0.6) r1 = 0.6;
+    if (alpha_pct <= 0) return;
+    if (alpha_pct > 100) alpha_pct = 100;
+    a_base = (double)alpha_pct / 100.0;
+
+    cr = GetRValue(color);
+    cg = GetGValue(color);
+    cb = GetBValue(color);
+
+    dx = x1 - x0;
+    dy = y1 - y0;
+    dist = sqrt(dx * dx + dy * dy);
+    step = (r0 < r1 ? r0 : r1) * 0.35;
+    if (step < 0.5) step = 0.5;
+    if (step > 4.0) step = 4.0;
+    steps = (dist > 0.0) ? (int)ceil(dist / step) : 1;
+    if (steps < 1) steps = 1;
+    if (steps > 4096) steps = 4096;
+
+    for (s = 0; s <= steps; s++) {
+        double cx, cy, rad, r_out;
+        int xmin, xmax, ymin, ymax, y, x;
+        t = (steps > 0) ? ((double)s / (double)steps) : 1.0;
+        cx = x0 + dx * t;
+        cy = y0 + dy * t;
+        rad = r0 + (r1 - r0) * t;
+        r_out = rad + 0.85;
+
+        xmin = (int)floor(cx - r_out); if (xmin < 0) xmin = 0;
+        xmax = (int)ceil(cx + r_out);  if (xmax >= img->w) xmax = img->w - 1;
+        ymin = (int)floor(cy - r_out); if (ymin < 0) ymin = 0;
+        ymax = (int)ceil(cy + r_out);  if (ymax >= img->h) ymax = img->h - 1;
+
+        for (y = ymin; y <= ymax; y++) {
+            uint8_t *row = img->bgr + (size_t)y * (size_t)img->stride;
+            double dy_p = (double)y - cy;
+            double dy2 = dy_p * dy_p;
+            for (x = xmin; x <= xmax; x++) {
+                double dx_p = (double)x - cx;
+                double d = sqrt(dx_p * dx_p + dy2);
+                double cov;
+                if (d >= r_out) continue;
+                if (d <= rad - 0.5) {
+                    cov = 1.0;
+                } else {
+                    cov = (r_out - d) / (r_out - (rad - 0.5));
+                    if (cov < 0.0) cov = 0.0;
+                    if (cov > 1.0) cov = 1.0;
+                }
+                {
+                    double a = cov * a_base;
+                    uint8_t *px = row + (size_t)x * 3;
+                    if (a >= 0.995) {
+                        px[0] = (uint8_t)cb;
+                        px[1] = (uint8_t)cg;
+                        px[2] = (uint8_t)cr;
+                    } else {
+                        px[0] = (uint8_t)(px[0] + (cb - px[0]) * a + 0.5);
+                        px[1] = (uint8_t)(px[1] + (cg - px[1]) * a + 0.5);
+                        px[2] = (uint8_t)(px[2] + (cr - px[2]) * a + 0.5);
+                    }
+                }
+            }
+        }
+    }
+}
+
+void img_edit_erase_stroke(LoadedImage *img, const LoadedImage *orig,
+                           double x0, double y0, double x1, double y1, double r0, double r1)
+{
+    double dx, dy, dist, step, t;
+    int steps, s;
+    int has_orig;
+
+    if (!img || !img->bgr || img->w <= 0 || img->h <= 0) return;
+    if (r0 < 1.0) r0 = 1.0;
+    if (r1 < 1.0) r1 = 1.0;
+    has_orig = (orig && orig->bgr && orig->w == img->w && orig->h == img->h) ? 1 : 0;
+
+    dx = x1 - x0;
+    dy = y1 - y0;
+    dist = sqrt(dx * dx + dy * dy);
+    step = (r0 < r1 ? r0 : r1) * 0.35;
+    if (step < 0.5) step = 0.5;
+    if (step > 4.0) step = 4.0;
+    steps = (dist > 0.0) ? (int)ceil(dist / step) : 1;
+    if (steps < 1) steps = 1;
+    if (steps > 4096) steps = 4096;
+
+    for (s = 0; s <= steps; s++) {
+        double cx, cy, rad, r_out;
+        int xmin, xmax, ymin, ymax, y, x;
+        t = (steps > 0) ? ((double)s / (double)steps) : 1.0;
+        cx = x0 + dx * t;
+        cy = y0 + dy * t;
+        rad = r0 + (r1 - r0) * t;
+        r_out = rad + 0.85;
+
+        xmin = (int)floor(cx - r_out); if (xmin < 0) xmin = 0;
+        xmax = (int)ceil(cx + r_out);  if (xmax >= img->w) xmax = img->w - 1;
+        ymin = (int)floor(cy - r_out); if (ymin < 0) ymin = 0;
+        ymax = (int)ceil(cy + r_out);  if (ymax >= img->h) ymax = img->h - 1;
+
+        for (y = ymin; y <= ymax; y++) {
+            uint8_t *row = img->bgr + (size_t)y * (size_t)img->stride;
+            const uint8_t *orow = has_orig ? (orig->bgr + (size_t)y * (size_t)orig->stride) : NULL;
+            double dy_p = (double)y - cy;
+            double dy2 = dy_p * dy_p;
+            for (x = xmin; x <= xmax; x++) {
+                double dx_p = (double)x - cx;
+                double d = sqrt(dx_p * dx_p + dy2);
+                double cov;
+                uint8_t tb, tg, tr;
+                uint8_t *px;
+                if (d >= r_out) continue;
+                if (d <= rad - 0.5) {
+                    cov = 1.0;
+                } else {
+                    cov = (r_out - d) / (r_out - (rad - 0.5));
+                    if (cov < 0.0) cov = 0.0;
+                    if (cov > 1.0) cov = 1.0;
+                }
+                if (orow) {
+                    const uint8_t *opx = orow + (size_t)x * 3;
+                    tb = opx[0]; tg = opx[1]; tr = opx[2];
+                } else {
+                    tb = 255; tg = 255; tr = 255;
+                }
+                px = row + (size_t)x * 3;
+                if (cov >= 0.995) {
+                    px[0] = tb; px[1] = tg; px[2] = tr;
+                } else {
+                    px[0] = (uint8_t)(px[0] + (tb - px[0]) * cov + 0.5);
+                    px[1] = (uint8_t)(px[1] + (tg - px[1]) * cov + 0.5);
+                    px[2] = (uint8_t)(px[2] + (tr - px[2]) * cov + 0.5);
+                }
+            }
+        }
+    }
+}
