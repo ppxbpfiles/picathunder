@@ -643,7 +643,7 @@ static int is_native_comic_archive_ext(const wchar_t *path)
 {
     static const wchar_t *const arc_exts[] = {
         L"zip", L"cbz", L"rar", L"cbr", L"7z", L"cb7",
-        L"tar", L"cbt", L"lzh", L"lha", NULL
+        L"tar", L"cbt", L"lzh", L"lha", L"pdf", NULL
     };
     const wchar_t *dot = path ? wcsrchr(path, L'.') : NULL;
     int i;
