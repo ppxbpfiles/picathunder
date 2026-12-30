@@ -328,6 +328,7 @@ typedef struct AppState {
     int         flip_cur_style;   /* resolved style for current flip animation */
     int         color_mgmt;       /* 1=ICC color management via mscms.dll */
     int         use_d2d;          /* 1=Direct2D GPU rendering (default 0=GDI) */
+    int         use_builtin_pdf;  /* 1=open PDF with built-in viewer (default 1=ON) */
     uint64_t    img_ver;          /* incremented whenever loaded/fx_bgr changes */
     int         single_instance;  /* 1=prevent multiple instances (reuse existing window) */
     int         disk_thumb_cache; /* 1=persistent disk thumbnail cache in thumbcache.db */
@@ -757,6 +758,7 @@ static void load_settings(void)
     g_app.watch_handle    = INVALID_HANDLE_VALUE;
     g_app.color_mgmt      = 1;
     g_app.use_d2d         = 0;
+    g_app.use_builtin_pdf = 1;
     g_app.single_instance = 0;
     color_mgmt_set_enabled(1);
     g_app.disk_thumb_cache = 1;
@@ -870,6 +872,8 @@ static void load_settings(void)
     }
     g_app.color_mgmt      = GetPrivateProfileIntW(L"picathunder", L"ColorManagement", 1, ini) ? 1 : 0;
     g_app.use_d2d         = GetPrivateProfileIntW(L"picathunder", L"UseDirect2D", 0, ini) ? 1 : 0;
+    g_app.use_builtin_pdf = GetPrivateProfileIntW(L"picathunder", L"UseBuiltinPdf", 1, ini) ? 1 : 0;
+    img_loader_set_use_builtin_pdf(g_app.use_builtin_pdf);
     g_app.single_instance = GetPrivateProfileIntW(L"picathunder", L"SingleInstance", 0, ini) ? 1 : 0;
     color_mgmt_set_enabled(g_app.color_mgmt);
     g_app.disk_thumb_cache = GetPrivateProfileIntW(L"picathunder", L"DiskThumbCache", 1, ini) ? 1 : 0;
@@ -1092,6 +1096,7 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"LoupeScalePct", num, ini);
     WritePrivateProfileStringW(L"picathunder", L"ColorManagement", g_app.color_mgmt ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"UseDirect2D", g_app.use_d2d ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"UseBuiltinPdf", g_app.use_builtin_pdf ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"SingleInstance", g_app.single_instance ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"DiskThumbCache", g_app.disk_thumb_cache ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"WatchFolder", g_app.watch_enabled ? L"1" : L"0", ini);
@@ -11027,6 +11032,7 @@ static void open_settings_dialog(HWND hwnd)
     ps.info_overlay      = g_app.info_overlay;
     ps.color_mgmt        = g_app.color_mgmt;
     ps.use_d2d           = g_app.use_d2d;
+    ps.use_builtin_pdf   = g_app.use_builtin_pdf;
     ps.single_instance   = g_app.single_instance;
     ps.disk_thumb_cache  = g_app.disk_thumb_cache;
     ps.ram_cache_mb      = g_app.ram_cache_mb;
@@ -11111,6 +11117,8 @@ static void open_settings_dialog(HWND hwnd)
     if (g_app.hud_pinned) g_app.hud_visible = 1;
     g_app.info_overlay      = ps.info_overlay;
     g_app.color_mgmt        = ps.color_mgmt;
+    g_app.use_builtin_pdf = ps.use_builtin_pdf ? 1 : 0;
+    img_loader_set_use_builtin_pdf(g_app.use_builtin_pdf);
     if (g_app.use_d2d != ps.use_d2d) {
         g_app.use_d2d = ps.use_d2d;
         d2d_renderer_discard_target();

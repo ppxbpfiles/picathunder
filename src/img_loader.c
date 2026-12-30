@@ -46,6 +46,7 @@ static wchar_t g_susie_priority[512] = L"";
 static wchar_t g_susie_exclude[512] = L"";
 static wchar_t g_susie_ext_rules[2048] = L"";
 static wchar_t g_susie_preview_only[512] = L"";
+static int g_use_builtin_pdf = 1;
 static CRITICAL_SECTION g_susie_cs;
 static int g_susie_cs_init = 0;
 static ZipArchive *g_active_zip = NULL;
@@ -639,15 +640,32 @@ static int susie_rule_has_explicit_ext(const wchar_t *path, const wchar_t *rule)
     return 0;
 }
 
+void img_loader_set_use_builtin_pdf(int enable)
+{
+    g_use_builtin_pdf = enable ? 1 : 0;
+}
+
+int img_loader_get_use_builtin_pdf(void)
+{
+    return g_use_builtin_pdf;
+}
+
+static int is_pdf_ext_w(const wchar_t *path)
+{
+    const wchar_t *dot = path ? wcsrchr(path, L'.') : NULL;
+    return (dot && _wcsicmp(dot, L".pdf") == 0) ? 1 : 0;
+}
+
 static int is_native_comic_archive_ext(const wchar_t *path)
 {
     static const wchar_t *const arc_exts[] = {
         L"zip", L"cbz", L"rar", L"cbr", L"7z", L"cb7",
-        L"tar", L"cbt", L"lzh", L"lha", L"pdf", NULL
+        L"tar", L"cbt", L"lzh", L"lha", NULL
     };
     const wchar_t *dot = path ? wcsrchr(path, L'.') : NULL;
     int i;
     if (!dot || !dot[1]) return 0;
+    if (g_use_builtin_pdf && _wcsicmp(dot + 1, L"pdf") == 0) return 1;
     for (i = 0; arc_exts[i]; i++) {
         if (_wcsicmp(dot + 1, arc_exts[i]) == 0) return 1;
     }
@@ -665,6 +683,8 @@ int img_loader_is_preview_only_ext(const wchar_t *path)
 
     if (!path || !path[0] || wcsncmp(path, L"zip://", 6) == 0)
         return 0;
+    if (!g_use_builtin_pdf && is_pdf_ext_w(path))
+        return 1;
     if (is_native_comic_archive_ext(path))
         return 0;
     core_img = is_core_builtin_image_ext(path);

@@ -39,6 +39,7 @@ enum {
     IDC_CHK_MODE_BAR    = 1118,
     IDC_CHK_TOP_BAR     = 1119,
     IDC_CHK_D2D         = 1124,
+    IDC_CHK_BUILTIN_PDF = 1156,
 
     IDC_CHK_SPREAD     = 1110,
     IDC_CHK_RTL        = 1111,
@@ -1018,6 +1019,9 @@ static HWND init_settings_tooltips(HWND hDlg)
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_D2D,
         L_(L"GPU\u3092\u4F7F\u3063\u305FDirect2D\u63CF\u753B\u306B\u5207\u308A\u66FF\u3048\u307E\u3059\u3002\n\u4E0D\u900F\u660E(\u9ED2)\u30FB\u900F\u904E\u98A8\u30FB\u30C1\u30A7\u30C3\u30AF\u67C4\u3067Direct2D\u304C\u52D5\u4F5C\u3057\u3001\u534A\u900F\u660E(Picasa\u98A8)\u306E\u3068\u304D\u306F\u81EA\u52D5\u3067GDI\u63CF\u753B\u306B\u306A\u308A\u307E\u3059\u3002",
            L"Use Direct2D GPU rendering instead of GDI.\nActive for Opaque Black, Capture Dim, and Checkerboard; Translucent (Picasa) automatically uses GDI."));
+    add_dlg_tooltip(hTT, hDlg, IDC_CHK_BUILTIN_PDF,
+        L_(L"ON: PDF\u3092\u5185\u8535PDF\u30D3\u30E5\u30FC\u30A2(\u66F8\u5EAB\u30E2\u30FC\u30C9)\u3067\u958B\u304D\u307E\u3059\u3002\nOFF: \u30B5\u30E0\u30CD/\u30D7\u30EC\u30D3\u30E5\u30FC\u306F\u8868\u793A\u3057\u3064\u3064\u3001Enter/\u30C0\u30D6\u30EB\u30AF\u30EA\u30C3\u30AF\u3067\u95A2\u9023\u4ED8\u3051PDF\u30A2\u30D7\u30EA\u3092\u8D77\u52D5\u3057\u307E\u3059\u3002",
+           L"ON: Open PDFs in the built-in PDF viewer (Book/Archive mode).\nOFF: Show thumbnails/previews, but launch the associated PDF app on Enter/double-click."));
     add_dlg_tooltip(hTT, hDlg, IDC_BTN_REG_APP,
         L_(L"\u73FE\u5728\u306E\u30E6\u30FC\u30B6\u30FC(HKCU)\u306B\u767B\u9332\u3057\u3001Windows\u306E\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u3084\u300C\u30D7\u30ED\u30B0\u30E9\u30E0\u304B\u3089\u958B\u304F\u300D\u306B\u8868\u793A\u3055\u308C\u308B\u3088\u3046\u306B\u3057\u307E\u3059\uFF08\u7BA1\u7406\u8005\u6A29\u9650\u4E0D\u8981\uFF09\u3002",
            L"Register PICathunder in HKCU so it appears in Windows 'Default apps' and 'Open with' (no admin rights required)."));
@@ -1132,6 +1136,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
         CheckDlgButton(hDlg, IDC_CHK_INFO,       s->info_overlay      ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_COLOR_MGMT, s->color_mgmt        ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_D2D,        s->use_d2d           ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, IDC_CHK_BUILTIN_PDF, s->use_builtin_pdf  ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_SINGLE_INST, s->single_instance  ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_SEEK_VIEW,   s->seekbar_in_view  ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_CHK_MODE_BAR,    s->mode_bar_always  ? BST_CHECKED : BST_UNCHECKED);
@@ -1377,6 +1382,7 @@ static INT_PTR CALLBACK settings_dlg_proc(HWND hDlg, UINT msg, WPARAM wParam, LP
                 s->info_overlay      = (IsDlgButtonChecked(hDlg, IDC_CHK_INFO)       == BST_CHECKED) ? 1 : 0;
                 s->color_mgmt        = (IsDlgButtonChecked(hDlg, IDC_CHK_COLOR_MGMT) == BST_CHECKED) ? 1 : 0;
                 s->use_d2d           = (IsDlgButtonChecked(hDlg, IDC_CHK_D2D)        == BST_CHECKED) ? 1 : 0;
+                s->use_builtin_pdf   = (IsDlgButtonChecked(hDlg, IDC_CHK_BUILTIN_PDF) == BST_CHECKED) ? 1 : 0;
                 s->single_instance   = (IsDlgButtonChecked(hDlg, IDC_CHK_SINGLE_INST) == BST_CHECKED) ? 1 : 0;
                 s->seekbar_in_view   = (IsDlgButtonChecked(hDlg, IDC_CHK_SEEK_VIEW)   == BST_CHECKED) ? 1 : 0;
                 s->mode_bar_always   = (IsDlgButtonChecked(hDlg, IDC_CHK_MODE_BAR)    == BST_CHECKED) ? 1 : 0;
@@ -1589,7 +1595,8 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, SS_LEFT, 274, y + 126, 58, 10, 0xFFFF, ATOM_STATIC, L_(L"\u5B9F\u884C\u6761\u4EF6:", L"Condition:")); item_count++;
     db_add_item(&b, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 334, y + 124, 174, 72, IDC_CMB_ON_EXIT_COND, ATOM_COMBO, L""); item_count++;
 
-    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 260, 240, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B", L"Direct2D GPU Rendering")); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, 260, 108, 12, IDC_CHK_D2D, ATOM_BUTTON, L_(L"Direct2D GPU\u63CF\u753B", L"Direct2D GPU")); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 386, 260, 130, 12, IDC_CHK_BUILTIN_PDF, ATOM_BUTTON, L_(L"\u5185\u8535PDF\u30D3\u30E5\u30FC\u30A2\u3092\u4F7F\u3046", L"Use Built-in PDF Viewer")); item_count++;
 
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 274, 277, 134, 15, IDC_BTN_REG_APP,   ATOM_BUTTON, L_(L"Windows\u300C\u65E2\u5B9A\u306E\u30A2\u30D7\u30EA\u300D\u306B\u767B\u9332", L"Register as Default App")); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 414, 277,  94, 15, IDC_BTN_UNREG_APP, ATOM_BUTTON, L_(L"\u767B\u9332\u89E3\u9664", L"Unregister")); item_count++;

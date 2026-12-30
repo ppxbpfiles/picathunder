@@ -59,6 +59,8 @@ void img_loader_set_extra_dir(const wchar_t *dir);
 void img_loader_set_decoder_config(int order, const wchar_t *susie_priority,
                                    const wchar_t *susie_exclude, const wchar_t *susie_ext_rules);
 void img_loader_set_susie_preview_only(const wchar_t *susie_preview_only);
+void img_loader_set_use_builtin_pdf(int enable);
+int  img_loader_get_use_builtin_pdf(void);
 int  img_loader_is_preview_only_ext(const wchar_t *path);
 int  img_loader_is_susie_previewable(const wchar_t *path);
 int  img_loader_list_susie_plugins(SusiePluginDesc *out, int max_count);

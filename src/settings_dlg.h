@@ -22,6 +22,7 @@ typedef struct PicaSettings {
     int     info_overlay;
     int     color_mgmt;
     int     use_d2d;
+    int     use_builtin_pdf;
     int     single_instance;
     int     disk_thumb_cache;
     int     ram_cache_mb;
