@@ -161,7 +161,8 @@ enum {
     IDM_BASKET_LOAD      = 2137,
     IDM_BASKET_CLEAR     = 2138,
     IDM_SAVE_LIST        = 2139,
-    IDM_SAVE_SEL_LIST    = 2140
+    IDM_SAVE_SEL_LIST    = 2140,
+    IDM_HELP_HTML        = 2141
 };
 
 #define MODE_BAR_H 28
@@ -8035,6 +8036,28 @@ static void draw_crop_corner_loupe(
     }
 }
 
+static void open_html_help(HWND hwnd)
+{
+    wchar_t exe[MAX_PATH * 2], path[MAX_PATH * 2];
+    wchar_t *sl;
+    if (!GetModuleFileNameW(NULL, exe, MAX_PATH * 2))
+        return;
+    sl = wcsrchr(exe, L'\\');
+    if (sl) sl[1] = L'\0';
+    _snwprintf(path, MAX_PATH * 2 - 1, L"%lshelp.html", exe);
+    path[MAX_PATH * 2 - 1] = L'\0';
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        /* Fallback: parent directory (e.g. build/picathunder.exe -> ../help.html) */
+        _snwprintf(path, MAX_PATH * 2 - 1, L"%ls..\\help.html", exe);
+        path[MAX_PATH * 2 - 1] = L'\0';
+    }
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
+        show_toast(L"help.html \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
+        return;
+    }
+    ShellExecuteW(hwnd, L"open", path, NULL, NULL, SW_SHOWNORMAL);
+}
+
 static void draw_help_overlay(HDC hdc, int cw, int ch)
 {
     static const wchar_t *const left_col_ja[] = {
@@ -8043,18 +8066,18 @@ static void draw_help_overlay(HDC hdc, int cw, int ch)
         L"  Home / End       : \u5148\u982D / \u672B\u5C3E\u3078",
         L"  Z, + / X, -      : \u62E1\u5927 / \u7E2E\u5C0F\uFF08\u30DB\u30A4\u30FC\u30EB\u53EF\uFF09",
         L"  C / 0 / \u4E2D\u30AF\u30EA\u30C3\u30AF  : \u30D5\u30A3\u30C3\u30C8 \u21D4 100%\u7B49\u500D",
-        L"  F                : \u5168\u753B\u9762 \u21D4 \u30A6\u30A3\u30F3\u30C9\u30A6\u5207\u66FF",
-        L"  L / R            : \u5DE6 / \u53F3 90\u5EA6\u56DE\u8EE2",
+        L"  Shift \u9577\u62BC\u3057     : \u77ED\u8FBA\u5408\u308F\u305B\u62E1\u5927 (\u30DE\u30EB\u30C1\u6BD4\u8F03\u3082\u5BFE\u5FDC)",
+        L"  F / L / R        : \u5168\u753B\u9762\u5207\u66FF / \u5DE6\u53F3 90\u5EA6\u56DE\u8EE2",
         L"  \u53F3\u30C9\u30E9\u30C3\u30B0         : \u56F2\u3093\u3060\u9818\u57DF\u3092\u62E1\u5927",
         L"  S / D / U        : \u4E26\u3073\u66FF\u3048 / \u964D\u9806 / \u30B5\u30D6\u30D5\u30A9\u30EB\u30C0",
         L"  I / B / T / N    : \u60C5\u5831 / \u30D5\u30A3\u30EB\u30E0 / \u80CC\u666F / \u30C4\u30EA\u30FC",
         L"  Tab / Ctrl+1..6  : \u30B5\u30E0\u30CD\u30A4\u30EB\u5207\u66FF / 6\u30E2\u30FC\u30C9\u5207\u66FF",
         L"  O / Ctrl+, / Esc : \u958B\u304F / \u8A2D\u5B9A / \u7D42\u4E86",
         L"",
-        L"[\u30D5\u30A1\u30F3\u30AF\u30B7\u30E7\u30F3\u30AD\u30FC]",
+        L"[\u30D0\u30B9\u30B1\u30C3\u30C8\u30FB\u6BD4\u8F03\u30FB\u30D5\u30A1\u30F3\u30AF\u30B7\u30E7\u30F3]",
+        L"  Insert / Shift+B : \u30D0\u30B9\u30B1\u30C3\u30C8\u8FFD\u52A0\u89E3\u9664 / \u30D0\u30FC\u8868\u793A",
         L"  F1 / ?           : \u30AD\u30FC\u64CD\u4F5C\u4E00\u89A7\u30D8\u30EB\u30D7",
-        L"  F6               : \u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC \u958B\u59CB / \u505C\u6B62",
-        L"  F8               : 2\uFF5E4\u679A\u30DE\u30EB\u30C1\u6BD4\u8F03\u30E2\u30FC\u30C9",
+        L"  F6 / F8          : \u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC / 2\uFF5E4\u679A\u30DE\u30EB\u30C1\u6BD4\u8F03",
         L"  F10 / K          : \u9078\u5B9A\u30D5\u30A9\u30EB\u30C0 (_selected) \u79FB\u52D5",
         L"",
         L"[\u6F2B\u753B\u30FB\u66F8\u5EAB (.zip/.rar/.7z)]",
@@ -8091,18 +8114,18 @@ static void draw_help_overlay(HDC hdc, int cw, int ch)
         L"  Home / End       : First / Last",
         L"  Z, + / X, -      : Zoom in / out (or Wheel)",
         L"  C / 0 / MidClick : Fit \u21D4 100% Actual size",
-        L"  F                : Fullscreen \u21D4 Windowed",
-        L"  L / R            : Rotate 90\u00B0 CCW / CW",
+        L"  Shift (hold)     : Short-edge fit (View / Multi)",
+        L"  F / L / R        : Fullscreen / Rotate 90\u00B0",
         L"  Right-drag       : Zoom to selected area",
         L"  S / D / U        : Sort / Descending / Subfolders",
         L"  I / B / T / N    : Info / Strip / BG / Tree",
         L"  Tab / Ctrl+1..6  : Thumbs / Switch 6 Modes",
         L"  O / Ctrl+, / Esc : Open / Settings / Quit",
         L"",
-        L"[Function Keys]",
+        L"[Basket / Compare / Function]",
+        L"  Insert / Shift+B : Toggle Basket / Show Tray",
         L"  F1 / ?           : Keyboard Shortcuts Help",
-        L"  F6               : Slideshow Start / Stop",
-        L"  F8               : 2-4 Image Multi-Compare",
+        L"  F6 / F8          : Slideshow / Multi-Compare",
         L"  F10 / K          : Move to _selected folder",
         L"",
         L"[Book / Archive (.zip/.rar/.7z)]",
@@ -8192,7 +8215,8 @@ static void draw_help_overlay(HDC hdc, int cw, int ch)
 
     SetRect(&ftr_r, x0 + 18, card.bottom - 28, x0 + card_w - 18, card.bottom - 6);
     SetTextColor(hdc, RGB(165, 175, 195));
-    DrawTextW(hdc, L_(L"F1 / ? / Esc \u307E\u305F\u306F\u30AF\u30EA\u30C3\u30AF\u3067\u9589\u3058\u308B", L"Press F1 / ? / Esc or click to close"),
+    DrawTextW(hdc, L_(L"[H] \u8A73\u7D30\u30D8\u30EB\u30D7 (help.html) \u3092\u958B\u304F   |   F1 / ? / Esc \u307E\u305F\u306F\u30AF\u30EA\u30C3\u30AF\u3067\u9589\u3058\u308B",
+                      L"[H] Open Full Help (help.html)   |   Press F1 / ? / Esc or click to close"),
               -1, &ftr_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -12782,6 +12806,8 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
     AppendMenuW(hm, MF_STRING, IDM_SETTINGS, L_(L"\u8A2D\u5B9A... (Ctrl+,)", L"Settings... (Ctrl+,)"));
     AppendMenuW(hm, MF_STRING | (g_app.help_overlay ? MF_CHECKED : 0),
         IDM_HELP, L_(L"\u30AD\u30FC\u64CD\u4F5C\u30D8\u30EB\u30D7 (F1)", L"Keyboard Help (F1)"));
+    AppendMenuW(hm, MF_STRING,
+        IDM_HELP_HTML, L_(L"\u8A73\u7D30\u30D8\u30EB\u30D7\u3092\u958B\u304F (help.html)", L"Open Full Help (help.html)"));
     AppendMenuW(hm, MF_STRING, IDM_EXIT, L_(L"\u7D42\u4E86 (Esc)", L"Exit (Esc)"));
 
     if (g_app.flip_active) {
@@ -15355,6 +15381,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             g_app.help_overlay = !g_app.help_overlay;
             InvalidateRect(hwnd, NULL, FALSE);
             break;
+        case IDM_HELP_HTML:
+            g_app.help_overlay = 0;
+            open_html_help(hwnd);
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
         case IDM_EXIT:      PostMessageW(hwnd, WM_CLOSE, 0, 0); break;
         }
         return 0;
@@ -15407,7 +15438,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         }
         if (g_app.help_overlay) {
-            if (wParam == VK_ESCAPE || wParam == VK_SPACE || wParam == VK_RETURN) {
+            if (wParam == 'H') {
+                g_app.help_overlay = 0;
+                open_html_help(hwnd);
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else if (wParam == VK_ESCAPE || wParam == VK_SPACE || wParam == VK_RETURN) {
                 g_app.help_overlay = 0;
                 InvalidateRect(hwnd, NULL, FALSE);
             }

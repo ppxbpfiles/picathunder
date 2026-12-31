@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PICathunder ヘルプ</title>
+<style>
+  :root {
+    --bg: #141821;
+    --bg-side: #10141c;
+    --bg-card: #1b2130;
+    --bg-code: #0e121a;
+    --fg: #e2e8f2;
+    --fg-muted: #98a6be;
+    --accent: #68a8ff;
+    --border: #2a3449;
+    --kbd-bg: #252e42;
+    --kbd-bd: #3d4b68;
+    --hl: rgba(255, 210, 70, 0.28);
+  }
+  body.light {
+    --bg: #f6f8fb;
+    --bg-side: #eceff5;
+    --bg-card: #ffffff;
+    --bg-code: #eef2f7;
+    --fg: #1d2433;
+    --fg-muted: #56637a;
+    --accent: #1d64d0;
+    --border: #d2dae6;
+    --kbd-bg: #ffffff;
+    --kbd-bd: #bcc6d6;
+    --hl: rgba(255, 215, 0, 0.45);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    font-family: "Meiryo UI", "Yu Gothic UI", "Noto Sans CJK JP", sans-serif;
+    font-size: 14px; line-height: 1.65;
+    background: var(--bg); color: var(--fg);
+  }
+  .layout { display: flex; height: 100vh; overflow: hidden; }
+  .sidebar {
+    width: 270px; flex-shrink: 0;
+    background: var(--bg-side);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    padding: 14px 12px;
+  }
+  .brand {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .brand h1 { font-size: 16px; margin: 0; color: var(--accent); letter-spacing: 0.02em; }
+  .theme-btn {
+    background: var(--bg-card); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 3px 8px; font-size: 12px; cursor: pointer;
+  }
+  .search-box {
+    width: 100%; padding: 7px 10px; margin-bottom: 8px;
+    background: var(--bg-card); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 4px;
+    font-size: 13px; outline: none;
+  }
+  .search-box:focus { border-color: var(--accent); }
+  .search-status {
+    font-size: 12px; color: var(--fg-muted);
+    min-height: 18px; margin-bottom: 6px;
+  }
+  .toc {
+    overflow-y: auto; flex: 1; list-style: none;
+    margin: 0; padding: 0;
+  }
+  .toc li { margin: 2px 0; }
+  .toc a {
+    display: block; padding: 6px 8px; border-radius: 4px;
+    color: var(--fg); text-decoration: none; font-size: 13px;
+  }
+  .toc a:hover, .toc a.active {
+    background: var(--bg-card); color: var(--accent);
+  }
+  .main {
+    flex: 1; overflow-y: auto; padding: 24px 36px 64px;
+    max-width: 980px;
+  }
+  section {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 18px 22px;
+    margin-bottom: 20px;
+  }
+  section.hidden { display: none; }
+  h2 {
+    margin: 0 0 12px; padding-bottom: 6px;
+    font-size: 17px; color: var(--accent);
+    border-bottom: 1px solid var(--border);
+  }
+  h3 { margin: 16px 0 8px; font-size: 14.5px; color: var(--fg); }
+  p { margin: 6px 0 10px; }
+  ul { margin: 6px 0 10px; padding-left: 20px; }
+  li { margin: 3px 0; }
+  table {
+    width: 100%; border-collapse: collapse; margin: 8px 0 12px;
+    font-size: 13.5px;
+  }
+  th, td {
+    text-align: left; padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th { color: var(--fg-muted); font-weight: 600; width: 220px; }
+  kbd {
+    display: inline-block; padding: 1px 6px;
+    font-family: Consolas, "Noto Sans Mono CJK JP", monospace;
+    font-size: 12px; line-height: 1.4;
+    background: var(--kbd-bg); border: 1px solid var(--kbd-bd);
+    border-radius: 3px; color: var(--fg);
+    white-space: nowrap;
+  }
+  code, pre {
+    font-family: Consolas, "Noto Sans Mono CJK JP", monospace;
+    background: var(--bg-code); border-radius: 4px;
+  }
+  code { padding: 1px 5px; font-size: 12.5px; }
+  pre {
+    padding: 10px 12px; overflow-x: auto;
+    border: 1px solid var(--border); font-size: 12.5px;
+    margin: 8px 0 12px;
+  }
+  .note {
+    border-left: 3px solid var(--accent);
+    background: var(--bg-code);
+    padding: 8px 12px; margin: 10px 0;
+    font-size: 13px; color: var(--fg-muted);
+  }
+  mark { background: var(--hl); color: inherit; padding: 0 1px; border-radius: 2px; }
+  @media (max-width: 760px) {
+    .layout { flex-direction: column; height: auto; overflow: visible; }
+    .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
+    .main { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <h1>PICathunder ヘルプ</h1>
+      <button class="theme-btn" id="themeBtn" type="button">明 / 暗</button>
+    </div>
+    <input class="search-box" id="searchBox" type="search" placeholder="キーワード検索 (例: バスケット, Shift, F8)...">
+    <div class="search-status" id="searchStatus"></div>
+    <ul class="toc" id="toc">
+      <li><a href="#sec-modes">1. 6つのモードと基本構成</a></li>
+      <li><a href="#sec-view">2. 画像表示・ズーム・回転</a></li>
+      <li><a href="#sec-gallery">3. ギャラリーと星評価 (XMP)</a></li>
+      <li><a href="#sec-basket">4. 画像バスケットとリストファイル</a></li>
+      <li><a href="#sec-compare">5. マルチ比較・勝ち抜き・類似検索</a></li>
+      <li><a href="#sec-book">6. 読書モードと書庫閲覧</a></li>
+      <li><a href="#sec-edit">7. 簡易編集モード</a></li>
+      <li><a href="#sec-filer">8. ファイラモード</a></li>
+      <li><a href="#sec-cli">9. コマンドライン引数とPPx連携</a></li>
+      <li><a href="#sec-ini">10. 設定ファイルとファイル構成</a></li>
+    </ul>
+  </aside>
+
+  <main class="main" id="main">
+    <section id="sec-modes">
+      <h2>1. 6つのモードと基本構成</h2>
+      <p>PICathunder は 6 つの作業モードを切り替えて使います。上部タブまたはショートカットキーで切り替えられます。</p>
+      <table>
+        <tr><th>ショートカット</th><th>モード</th><th>主な用途</th></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>1</kbd></td><td>表示 (View)</td><td>1 枚表示、拡大縮小、背景透過、スライドショー</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>2</kbd> / <kbd>Tab</kbd></td><td>サムネ (Gallery)</td><td>フォルダ内の一覧表示、複数選択、星評価フィルタ</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>3</kbd></td><td>読書 (Book)</td><td>見開き 2 ページ、右綴じ、余白自動カット、書庫閲覧</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>4</kbd></td><td>編集 (Edit)</td><td>切り抜き、傾き補正、描画、リサイズ、色調補正</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>5</kbd> / <kbd>V</kbd></td><td>選別 (Select)</td><td>2 画面の勝ち抜き比較による写真選別</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>6</kbd></td><td>ファイラ (Filer)</td><td>2 窓連携対応のファイル操作・プレビュー</td></tr>
+      </table>
+      <div class="note">アプリ内で <kbd>F1</kbd> または <kbd>?</kbd> を押すと簡易キー一覧が表示されます。そのまま <kbd>H</kbd> を押すとこの詳細ヘルプ（<code>help.html</code>）が開きます。</div>
+    </section>
+
+    <section id="sec-view">
+      <h2>2. 画像表示・ズーム・回転</h2>
+      <table>
+        <tr><th>操作</th><th>動作</th></tr>
+        <tr><td><kbd>←</kbd> / <kbd>→</kbd>, <kbd>Space</kbd>, <kbd>PageUp</kbd> / <kbd>PageDown</kbd></td><td>前 / 次の画像へ移動（拡大中は表示位置を移動）</td></tr>
+        <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>先頭 / 末尾の画像へ移動</td></tr>
+        <tr><td><kbd>Z</kbd> / <kbd>+</kbd>, <kbd>X</kbd> / <kbd>-</kbd>, マウスホイール</td><td>拡大 / 縮小</td></tr>
+        <tr><td><kbd>C</kbd> / <kbd>0</kbd> / 中クリック</td><td>画面フィット ⇔ 100% 等倍表示を切替</td></tr>
+        <tr><td><kbd>Shift</kbd> 長押し</td><td>押している間だけ短辺に合わせて拡大（マウス移動または <kbd>Shift</kbd>+<kbd>矢印</kbd> でパン）</td></tr>
+        <tr><td>右ドラッグ（またはフィット中の左ドラッグ）</td><td>囲んだ範囲を拡大（最大 3200% まで繰り返し可能）</td></tr>
+        <tr><td><kbd>L</kbd> / <kbd>R</kbd>（または <kbd>[</kbd> / <kbd>]</kbd>）</td><td>左 / 右へ 90 度回転</td></tr>
+        <tr><td><kbd>F</kbd></td><td>枠なし全画面 ⇔ 通常ウィンドウ切替</td></tr>
+        <tr><td><kbd>T</kbd></td><td>背景切替（半透明 → 透過風キャプチャ → チェック柄 → 不透明黒）</td></tr>
+        <tr><td><kbd>I</kbd> / <kbd>B</kbd> / <kbd>N</kbd></td><td>画像情報・ヒストグラム / フィルムストリップ / フォルダツリー表示切替</td></tr>
+        <tr><td><kbd>S</kbd> / <kbd>D</kbd> / <kbd>U</kbd></td><td>並び替え順切替 / 降順切替 / サブフォルダを含める切替</td></tr>
+        <tr><td><kbd>F6</kbd></td><td>スライドショー開始 / 停止</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>M</kbd></td><td>次のモニターへ移動</td></tr>
+        <tr><td><kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd> / <kbd>Esc</kbd></td><td>ファイルを開く / 設定画面 / 終了</td></tr>
+      </table>
+      <h3>縮小ウィンドウ表示（<code>-fitwin</code>）</h3>
+      <p>ファイラやギャラリーから <kbd>中クリック</kbd> または <kbd>Shift</kbd>+<kbd>Enter</kbd>、あるいはコマンドライン引数 <code>--fitwin</code> で開くと、画像サイズに合わせた枠付きウィンドウで開きます。</p>
+    </section>
+
+    <section id="sec-gallery">
+      <h2>3. ギャラリーと星評価 (XMP)</h2>
+      <table>
+        <tr><th>操作</th><th>動作</th></tr>
+        <tr><td><kbd>Tab</kbd></td><td>表示モード ⇔ ギャラリーを切替</td></tr>
+        <tr><td><kbd>T</kbd></td><td>縦横比維持の敷き詰め ⇔ 正方形タイルを切替</td></tr>
+        <tr><td><kbd>G</kbd></td><td>グループ化切替（なし / 月 / 日 / 年 / フォルダ）</td></tr>
+        <tr><td><kbd>Ctrl</kbd> + ホイール（または <kbd>+</kbd> / <kbd>-</kbd>）</td><td>サムネイルサイズを変更</td></tr>
+        <tr><td><kbd>Space</kbd> / <kbd>Ctrl</kbd>+クリック / <kbd>Shift</kbd>+クリック</td><td>画像の複数選択（見出しクリックでグループ一括選択）</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>全選択 / 全解除</td></tr>
+        <tr><td><kbd>K</kbd> / <kbd>F10</kbd></td><td>選択した画像を選定用フォルダ（<code>_selected</code>）へ移動</td></tr>
+      </table>
+      <h3>星評価（Adobe XMP 互換 0〜5）</h3>
+      <ul>
+        <li>JPEG はファイル内の XMP へ書き込み、PNG / WebP / RAW 等は同名の <code>.xmp</code> サイドカーファイルに保存します。</li>
+        <li>ギャラリー上部の星フィルタボタンで指定以上の評価だけに絞り込めます。</li>
+        <li>表示モードでは上部バーに現在の星評価が表示されます。</li>
+      </ul>
+    </section>
+
+    <section id="sec-basket">
+      <h2>4. 画像バスケットとリストファイル</h2>
+      <p>別々のフォルダを巡回しながら、気に入った画像や後でまとめたい画像を実ファイルを動かさずに一時トレイ（バスケット）へ集めておけます。</p>
+      <table>
+        <tr><th>操作</th><th>動作</th></tr>
+        <tr><td><kbd>Insert</kbd></td><td>表示中または選択中の画像をバスケットへ追加 / 解除（ギャラリーで複数選択中ならまとめて追加）</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>B</kbd></td><td>画面下部のバスケットバーを表示 / 非表示</td></tr>
+        <tr><td>サムネイル左クリック</td><td>その画像をビューアで表示</td></tr>
+        <tr><td>サムネイル右クリック / <kbd>Ctrl</kbd>+左クリック</td><td>バスケットからその画像を除外（元ファイルは消えません）</td></tr>
+        <tr><td>バスケットバー上でホイール</td><td>バスケット内を横スクロール</td></tr>
+      </table>
+      <h3>バスケットバーのボタン</h3>
+      <ul>
+        <li><strong>一覧</strong>: バスケット内の画像だけをギャラリー一覧として開きます。</li>
+        <li><strong>保存</strong>: バスケットの中身をリストファイル（<code>.lst</code> / <code>.txt</code> / <code>.m3u8</code>）として保存します。</li>
+        <li><strong>読込</strong>: 保存済みのリストファイルをバスケットに読み込みます。</li>
+        <li><strong>クリア</strong>: バスケットを空にします（アプリ終了時にも自動でリセットされます）。</li>
+      </ul>
+      <h3>リストファイルの保存と読み込み</h3>
+      <ul>
+        <li>右クリックメニューの「現在の一覧をリスト保存...」「選択画像をリスト保存...」から、類似画像検索の結果や選択画像だけを UTF-8 のリストファイルに保存できます。</li>
+        <li>類似画像検索の結果を保存すると、グループごとに <code># Group 1</code> のようなコメント行が自動で入ります。</li>
+        <li>保存した <code>.lst</code> / <code>.txt</code> / <code>.m3u8</code> や PPx の ListFile は、ファイルを開く（<kbd>O</kbd>）、ドラッグ＆ドロップ、またはコマンドラインからそのまま読み込めます。</li>
+      </ul>
+    </section>
+
+    <section id="sec-compare">
+      <h2>5. マルチ比較・勝ち抜き・類似検索</h2>
+      <h3>マルチ比較モード（<kbd>F8</kbd>：2〜4 枚同時表示）</h3>
+      <table>
+        <tr><th>操作</th><th>動作</th></tr>
+        <tr><td><kbd>F8</kbd> または <kbd>2</kbd> / <kbd>3</kbd> / <kbd>4</kbd></td><td>2 枚 / 3 枚 / 4 枚表示を切替（<kbd>1</kbd> / <kbd>Enter</kbd> / <kbd>Esc</kbd> で終了）</td></tr>
+        <tr><td><kbd>←</kbd> / <kbd>→</kbd> / ホイール</td><td>LOCK されていない枠の画像をまとめて送り / 戻し</td></tr>
+        <tr><td><kbd>Shift</kbd> 長押し</td><td>全枠を一斉に短辺合わせ拡大（マウス移動または <kbd>Shift</kbd>+<kbd>矢印</kbd> で全枠同期パン）</td></tr>
+        <tr><td><kbd>Shift</kbd>+クリック / <kbd>C</kbd> / <kbd>0</kbd></td><td>全枠を一斉に 100% 等倍表示へ切替（ドラッグで同期スクロール、<kbd>Ctrl</kbd>+ホイールで倍率変更）</td></tr>
+        <tr><td><kbd>Q</kbd> / <kbd>W</kbd> / <kbd>E</kbd> / <kbd>R</kbd></td><td>各枠の LOCK 固定を切替</td></tr>
+        <tr><td><kbd>Insert</kbd></td><td>フォーカス中の枠の画像をバスケットへ追加 / 解除</td></tr>
+        <tr><td><kbd>K</kbd> / <kbd>F10</kbd></td><td>フォーカス中の枠の画像を選定フォルダへ移動</td></tr>
+      </table>
+
+      <h3>勝ち抜き比較モード（<kbd>V</kbd>）</h3>
+      <table>
+        <tr><th>操作</th><th>動作</th></tr>
+        <tr><td><kbd>←</kbd> / <kbd>1</kbd> または <kbd>→</kbd> / <kbd>2</kbd></td><td>左 / 右を残す（クリックでも選択可）</td></tr>
+        <tr><td><kbd>Space</kbd> / <kbd>U</kbd></td><td>両方残す / 1 手戻す</td></tr>
+        <tr><td><kbd>Shift</kbd> 長押し / 右押しっぱなし</td><td>左右同時の等倍拡大ルーペ（ホイール / <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> で倍率調整）</td></tr>
+        <tr><td><kbd>Q</kbd> / <kbd>W</kbd></td><td>左 / 右カードを LOCK</td></tr>
+        <tr><td><kbd>K</kbd> / <kbd>Shift</kbd>+<kbd>K</kbd></td><td>LOCK 側（または左）を選定移動 / 生存画像をすべて選定移動</td></tr>
+      </table>
+
+      <h3>類似画像検索</h3>
+      <ul>
+        <li>右クリックメニュー（比較・検索 → 類似画像を検索...）から実行します。</li>
+        <li>現在のフォルダ内（最大 4,000 枚、書庫除く）を dHash で解析し、似ている画像同士をグループ順に並べたギャラリーを開きます。</li>
+        <li>検索中は画面中央に進捗バーが表示され、<kbd>Esc</kbd> で途中キャンセルできます。</li>
+        <li>検出結果は右クリックメニューからリストファイルに保存して後から開き直せます。</li>
+      </ul>
+    </section>
+
+    <section id="sec-book">
+      <h2>6. 読書モードと書庫閲覧</h2>
+      <p>ZIP / CBZ / RAR / CBR / 7z / CB7 / TAR / LZH / EPUB / PDF を展開せずにそのまま閲覧できます。</p>
+      <table>
+        <tr><th>操作</th><th>動作</th></tr>
+        <tr><td><kbd>W</kbd></td><td>単ページ ⇔ 見開き 2 ページ表示を切替</td></tr>
+        <tr><td><kbd>M</kbd></td><td>右綴じ（日本漫画順）⇔ 左綴じを切替</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>見開きの 1 ページズレを補正</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>W</kbd></td><td>周囲の白余白を自動カット（表示のみ、元ファイルは変更しません）</td></tr>
+        <tr><td><kbd>A</kbd></td><td>ページめくり演出のオン / オフ</td></tr>
+        <tr><td><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>BackSpace</kbd></td><td>書庫に入る / 書庫を出てフォルダへ戻る</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>前 / 次の書庫へ直接移動</td></tr>
+      </table>
+    </section>
+
+    <section id="sec-edit">
+      <h2>7. 簡易編集モード</h2>
+      <table>
+        <tr><th>操作</th><th>動作</th></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>切り抜き枠を表示（<kbd>Enter</kbd> またはダブルクリックで確定）</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>傾き補正（水平または垂直の基準線を引いて補正）</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>描画ツール（線・矢印・矩形・モザイク・ぼかし等）</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td>リサイズ</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>U</kbd></td><td>自動レベル補正</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd></td><td>一括自動レベル補正（<code>_autolevel</code> フォルダへ出力、<kbd>Esc</kbd> でキャンセル可）</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>元に戻す / やり直し</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd></td><td>別名保存 / 画像をクリップボードへコピー</td></tr>
+      </table>
+    </section>
+
+    <section id="sec-filer">
+      <h2>8. ファイラモード</h2>
+      <p><kbd>Ctrl</kbd>+<kbd>6</kbd> または <code>--filer</code> で起動します。2 枚目のファイラ窓（<kbd>Shift</kbd>+<kbd>N</kbd>）を開くと相手窓として自動連動します。</p>
+      <table>
+        <tr><th>操作</th><th>動作</th></tr>
+        <tr><td><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>縮小ウィンドウ（<code>-fitwin</code>）で開く / 同一窓のビューアで開く</td></tr>
+        <tr><td><kbd>C</kbd> / <kbd>M</kbd> / <kbd>D</kbd> / <kbd>R</kbd></td><td>コピー / 移動 / 削除 / リネーム</td></tr>
+        <tr><td><kbd>K</kbd> / <kbd>L</kbd> / <kbd>F</kbd></td><td>フォルダ作成 / ドライブ選択 / インクリメンタル検索（Migemo 対応）</td></tr>
+        <tr><td><kbd>Space</kbd> / <kbd>*</kbd></td><td>マーク切替 / マーク反転</td></tr>
+        <tr><td><kbd>Tab</kbd></td><td>相手窓へフォーカス切替</td></tr>
+      </table>
+    </section>
+
+    <section id="sec-cli">
+      <h2>9. コマンドライン引数とPPx連携</h2>
+      <table>
+        <tr><th>引数</th><th>動作</th></tr>
+        <tr><td><code>"C:\path\favorites.lst"</code></td><td>リストファイル（<code>.lst</code> / <code>.txt</code> / <code>.m3u8</code> / <code>.rsp</code> / PPx ListFile）を開く</td></tr>
+        <tr><td><code>--list "file"</code></td><td>拡張子に関係なくリストファイルとして開く</td></tr>
+        <tr><td><code>--gallery</code></td><td>起動時にギャラリー（サムネイル一覧）画面で開く</td></tr>
+        <tr><td><code>--fitwin</code> / <code>-fitwin</code></td><td>画像サイズに合わせた枠付き縮小ウィンドウで開く</td></tr>
+        <tr><td><code>--filer</code></td><td>ファイラモードで起動</td></tr>
+        <tr><td><code>--opaque</code></td><td>背景を不透明（黒）で起動</td></tr>
+        <tr><td><code>--new-window</code></td><td>単一インスタンス設定を無視して別ウィンドウで起動</td></tr>
+        <tr><td><code>--monitor &lt;番号|cursor|primary&gt;</code></td><td>起動モニターを指定</td></tr>
+        <tr><td><code>--on-exit "コマンド"</code></td><td>終了時に最後に見ていたファイルパス（<code>%s</code> / <code>%1</code>）を渡してコマンドを実行</td></tr>
+      </table>
+      <h3>使用例</h3>
+      <pre>picathunder.exe --gallery "C:\path\favorites.lst"
+picathunder.exe --list "C:\path\similar_images.lst" --gallery
+picathunder.exe --fitwin "C:\path\photo.jpg"
+picathunder.exe --on-exit "ppcw.exe -c *jumppath \"%s\"" "C:\path\photo.jpg"</pre>
+    </section>
+
+    <section id="sec-ini">
+      <h2>10. 設定ファイルとファイル構成</h2>
+      <ul>
+        <li>設定は実行ファイルと同じフォルダの <code>picathunder.ini</code> に保存されます（レジストリ不使用、ポータブル動作）。</li>
+        <li>サムネイルのディスクキャッシュを有効にした場合、同じフォルダに <code>thumbcache.db</code> が作成されます。</li>
+        <li>このヘルプファイル（<code>help.html</code>）を実行ファイルと同じフォルダに置いておくと、アプリ内の右クリックメニューまたは <kbd>F1</kbd> → <kbd>H</kbd> からいつでも開けます。</li>
+      </ul>
+    </section>
+  </main>
+</div>
+
+<script>
+(function () {
+  var searchBox = document.getElementById('searchBox');
+  var statusEl = document.getElementById('searchStatus');
+  var sections = Array.prototype.slice.call(document.querySelectorAll('main section'));
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll('#toc a'));
+  var themeBtn = document.getElementById('themeBtn');
+
+  /* Keep clean original HTML for fast reset */
+  var origHtml = sections.map(function (s) { return s.innerHTML; });
+
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function highlightNode(node, re) {
+    if (node.nodeType === 3) {
+      var val = node.nodeValue;
+      if (!val || !re.test(val)) return;
+      re.lastIndex = 0;
+      var frag = document.createDocumentFragment();
+      var last = 0, m;
+      while ((m = re.exec(val)) !== null) {
+        if (m.index > last) frag.appendChild(document.createTextNode(val.slice(last, m.index)));
+        var mk = document.createElement('mark');
+        mk.textContent = m[0];
+        frag.appendChild(mk);
+        last = m.index + m[0].length;
+        if (m[0].length === 0) break;
+      }
+      if (last < val.length) frag.appendChild(document.createTextNode(val.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    } else if (node.nodeType === 1 && node.tagName !== 'SCRIPT' && node.tagName !== 'STYLE' && node.tagName !== 'MARK') {
+      var children = Array.prototype.slice.call(node.childNodes);
+      for (var i = 0; i < children.length; i++) highlightNode(children[i], re);
+    }
+  }
+
+  function applySearch() {
+    var q = (searchBox.value || '').trim();
+    var terms = q ? q.split(/\s+/).filter(Boolean) : [];
+    var hitSections = 0;
+
+    for (var i = 0; i < sections.length; i++) {
+      sections[i].innerHTML = origHtml[i];
+      if (terms.length === 0) {
+        sections[i].classList.remove('hidden');
+        hitSections++;
+        continue;
+      }
+      var text = sections[i].textContent.toLowerCase();
+      var ok = true;
+      for (var t = 0; t < terms.length; t++) {
+        if (text.indexOf(terms[t].toLowerCase()) === -1) { ok = false; break; }
+      }
+      if (ok) {
+        sections[i].classList.remove('hidden');
+        hitSections++;
+        var re = new RegExp('(' + terms.map(escapeRegExp).join('|') + ')', 'gi');
+        highlightNode(sections[i], re);
+      } else {
+        sections[i].classList.add('hidden');
+      }
+    }
+
+    if (terms.length === 0) {
+      statusEl.textContent = '';
+    } else {
+      statusEl.textContent = hitSections + ' / ' + sections.length + ' セクションが一致';
+    }
+  }
+
+  searchBox.addEventListener('input', applySearch);
+
+  themeBtn.addEventListener('click', function () {
+    document.body.classList.toggle('light');
+  });
+
+  tocLinks.forEach(function (a) {
+    a.addEventListener('click', function () {
+      tocLinks.forEach(function (x) { x.classList.remove('active'); });
+      a.classList.add('active');
+    });
+  });
+})();
+</script>
+</body>
+</html>

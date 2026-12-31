@@ -57,7 +57,7 @@ dist: all
 	@stage=$$(mktemp -d); \
 	trap 'rm -rf "$$stage"' EXIT; \
 	mkdir -p "$$stage/third_party/libjpeg-turbo"; \
-	cp $(TARGET) README.md README_EN.md LICENSE THIRD_PARTY_LICENSES.md "$$stage/"; \
+	cp $(TARGET) help.html README.md README_EN.md LICENSE THIRD_PARTY_LICENSES.md "$$stage/"; \
 	cp $(LJP_DIR)/LICENSE.md $(LJP_DIR)/README.ijg "$$stage/third_party/libjpeg-turbo/"; \
 	rm -f "dist/picathunder-$(VERSION).zip"; \
 	(cd "$$stage" && 7z a -tzip -mx=9 "$(CURDIR)/dist/picathunder-$(VERSION).zip" . >/dev/null); \
