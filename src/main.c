@@ -689,7 +689,7 @@ typedef struct AppState {
     int         basket_hover;      /* hovered item index (-1=none) */
     int         basket_hover_btn;  /* 0=none, 1=Open, 2=Save, 3=Load, 4=Clear, 5=Hide */
     RECT        basket_bar_rect;
-    RECT        basket_btn_rects[5];
+    RECT        basket_btn_rects[6];
     RECT        basket_item_rects[64];
     int         basket_item_idx[64];
     int         basket_vis_count;
@@ -9767,6 +9767,66 @@ static void basket_add_selected_or_current(HWND hwnd)
     }
 }
 
+static void basket_add_only_path(HWND hwnd, const wchar_t *path)
+{
+    wchar_t msg[160];
+    if (!path || !path[0]) return;
+    if (basket_find(path) >= 0) {
+        _snwprintf(msg, 159, L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u306B\u767B\u9332\u6E08\u307F (%d\u679A)",
+                                L"Already in Basket (%d)"), g_app.basket_count);
+    } else {
+        basket_add(path);
+        _snwprintf(msg, 159, L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u306B\u8FFD\u52A0 (%d\u679A)",
+                                L"Added to Basket (%d)"), g_app.basket_count);
+    }
+    msg[159] = L'\0';
+    show_toast(msg);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+static void basket_add_only_selected_or_current(HWND hwnd)
+{
+    if (g_app.multi_count > 0) {
+        int slot = (g_app.multi_focus >= 0 && g_app.multi_focus < g_app.multi_count) ? g_app.multi_focus : 0;
+        int di = g_app.multi_idx[slot];
+        if (di >= 0 && di < g_app.dir_count)
+            basket_add_only_path(hwnd, g_app.dir_entries[di].path);
+        return;
+    }
+    if (g_app.gal_active) {
+        int sel_cnt = gal_selected_count();
+        if (sel_cnt > 0 && g_app.gal_sel) {
+            int i, added = 0;
+            wchar_t msg[160];
+            for (i = 0; i < g_app.dir_count && i < g_app.gal_sel_cnt; i++) {
+                if (g_app.gal_sel[i] && g_app.dir_entries[i].path) {
+                    if (basket_add(g_app.dir_entries[i].path))
+                        added++;
+                }
+            }
+            if (added > 0)
+                _snwprintf(msg, 159, L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u306B %d\u679A \u8FFD\u52A0 (\u5408\u8A08 %d\u679A)",
+                                        L"Added %d to Basket (Total %d)"), added, g_app.basket_count);
+            else
+                _snwprintf(msg, 159, L_(L"\u9078\u629E\u753B\u50CF\u306F\u30D0\u30B9\u30B1\u30C3\u30C8\u306B\u767B\u9332\u6E08\u307F (%d\u679A)",
+                                        L"Selected images already in Basket (%d)"), g_app.basket_count);
+            msg[159] = L'\0';
+            show_toast(msg);
+            InvalidateRect(hwnd, NULL, FALSE);
+            return;
+        }
+        if (g_app.gal_tiles && g_app.gal_focus >= 0 && g_app.gal_focus < g_app.gal_tile_cnt) {
+            int di = g_app.gal_tiles[g_app.gal_focus].dir_idx;
+            if (di >= 0 && di < g_app.dir_count)
+                basket_add_only_path(hwnd, g_app.dir_entries[di].path);
+        }
+        return;
+    }
+    if (g_app.has_image && g_app.cur_path[0]) {
+        basket_add_only_path(hwnd, g_app.cur_path);
+    }
+}
+
 static void basket_clear(HWND hwnd)
 {
     int had = g_app.basket_count;
@@ -9871,17 +9931,18 @@ static void paint_basket_bar(HDC hdc, int cw, int ch)
     int x0 = tree_ox;
     int w = cw - x0;
     int bx, by, i, thumb_sz = 48, gap = 6;
-    const wchar_t *btn_lbls[5] = {
+    const wchar_t *btn_lbls[6] = {
+        L_(L"+\u8FFD\u52A0", L"+Add"),
         L_(L"\u4E00\u89A7", L"Open"),
         L_(L"\u4FDD\u5B58", L"Save"),
         L_(L"\u8AAD\u8FBC", L"Load"),
         L_(L"\u30AF\u30EA\u30A2", L"Clear"),
         L"\u00D7"
     };
-    int btn_ws[5] = { 46, 44, 44, 48, 22 };
+    int btn_ws[6] = { 48, 44, 42, 42, 46, 22 };
     RECT tr;
 
-    if (!g_app.basket_visible || w < 220 || y0 < 60) {
+    if (!g_app.basket_visible || w < 280 || y0 < 60) {
         SetRectEmpty(&g_app.basket_bar_rect);
         g_app.basket_vis_count = 0;
         return;
@@ -9898,12 +9959,12 @@ static void paint_basket_bar(HDC hdc, int cw, int ch)
         DeleteObject(pen);
     }
 
-    /* Left header + 5 action buttons */
+    /* Left header + 6 action buttons */
     SetBkMode(hdc, TRANSPARENT);
     SelectObject(hdc, g_app.hfont_small);
     {
         wchar_t hdr[64];
-        SetRect(&tr, x0 + 10, y0 + 5, x0 + 230, y0 + 24);
+        SetRect(&tr, x0 + 10, y0 + 5, x0 + 276, y0 + 24);
         _snwprintf(hdr, 63, L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8 (%d\u679A)  [Insert:\u8FFD\u52A0/\u89E3\u9664]", L"Basket (%d)  [Insert:Toggle]"), g_app.basket_count);
         hdr[63] = L'\0';
         SetTextColor(hdc, RGB(170, 210, 255));
@@ -9912,10 +9973,12 @@ static void paint_basket_bar(HDC hdc, int cw, int ch)
 
     bx = x0 + 10;
     by = y0 + 30;
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 6; i++) {
         RECT br;
         COLORREF bg = (g_app.basket_hover_btn == i + 1) ? RGB(58, 98, 162) : RGB(34, 42, 58);
-        if (i == 0 && g_app.basket_count > 0 && g_app.basket_hover_btn != 1)
+        if (i == 0 && g_app.basket_hover_btn != 1)
+            bg = RGB(36, 86, 72);
+        else if (i == 1 && g_app.basket_count > 0 && g_app.basket_hover_btn != 2)
             bg = RGB(36, 76, 132);
         SetRect(&br, bx, by, bx + btn_ws[i], by + 24);
         g_app.basket_btn_rects[i] = br;
@@ -9933,8 +9996,8 @@ static void paint_basket_bar(HDC hdc, int cw, int ch)
         SetRect(&er, bx, y0 + 8, cw - 12, y0 + bar_h - 8);
         SetTextColor(hdc, RGB(130, 142, 165));
         DrawTextW(hdc,
-            L_(L"Insert \u30AD\u30FC\u3067\u753B\u50CF\u3092\u8FFD\u52A0\u3067\u304D\u307E\u3059\uFF08\u53F3\u30AF\u30EA\u30C3\u30AF\u3067\u9664\u5916 / \u30DB\u30A4\u30FC\u30EB\u3067\u30B9\u30AF\u30ED\u30FC\u30EB\uFF09",
-               L"Press Insert to add images (Right-click item to remove / Wheel to scroll)"),
+            L_(L"Insert\u30FB+\u8FFD\u52A0\u30FB\u7A7A\u767D\u306E\u53F3\u30AF\u30EA\u30C3\u30AF\u3067\u8FFD\u52A0\uFF08\u30B5\u30E0\u30CD\u53F3\u30AF\u30EA\u30C3\u30AF\u3067\u9664\u5916 / \u30DB\u30A4\u30FC\u30EB\u3067\u30B9\u30AF\u30ED\u30FC\u30EB\uFF09",
+               L"Press Insert, +Add, or right-click empty area to add (Right-click item to remove / Wheel to scroll)"),
             -1, &er, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         return;
     }
@@ -10003,7 +10066,7 @@ static int basket_handle_mousemove(HWND hwnd, int x, int y)
         }
         return 0;
     }
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 6; i++) {
         if (PtInRect(&g_app.basket_btn_rects[i], pt)) { hbtn = i + 1; break; }
     }
     for (i = 0; i < g_app.basket_vis_count; i++) {
@@ -10023,13 +10086,14 @@ static int basket_handle_lbuttondown(HWND hwnd, int x, int y)
     int i;
     if (!g_app.basket_visible || !PtInRect(&g_app.basket_bar_rect, pt))
         return 0;
-    for (i = 0; i < 5; i++) {
+    for (i = 0; i < 6; i++) {
         if (PtInRect(&g_app.basket_btn_rects[i], pt)) {
-            if (i == 0) basket_open_as_list(hwnd);
-            else if (i == 1) basket_save_list_dialog(hwnd);
-            else if (i == 2) basket_load_list_dialog(hwnd);
-            else if (i == 3) basket_clear(hwnd);
-            else if (i == 4) { g_app.basket_visible = 0; InvalidateRect(hwnd, NULL, FALSE); }
+            if (i == 0) basket_add_only_selected_or_current(hwnd);
+            else if (i == 1) basket_open_as_list(hwnd);
+            else if (i == 2) basket_save_list_dialog(hwnd);
+            else if (i == 3) basket_load_list_dialog(hwnd);
+            else if (i == 4) basket_clear(hwnd);
+            else if (i == 5) { g_app.basket_visible = 0; InvalidateRect(hwnd, NULL, FALSE); }
             return 1;
         }
     }
@@ -10066,7 +10130,8 @@ static int basket_handle_rbuttondown(HWND hwnd, int x, int y)
             if (bi >= 0 && bi < g_app.basket_count) {
                 wchar_t msg[128];
                 basket_remove_at(bi);
-                _snwprintf(msg, 127, L"\u30D0\u30B9\u30B1\u30C3\u30C8\u304B\u3089\u9664\u5916 (%d\u679A)", g_app.basket_count);
+                _snwprintf(msg, 127, L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u304B\u3089\u9664\u5916 (%d\u679A)",
+                                        L"Removed from Basket (%d)"), g_app.basket_count);
                 msg[127] = L'\0';
                 show_toast(msg);
                 InvalidateRect(hwnd, NULL, FALSE);
@@ -10074,6 +10139,12 @@ static int basket_handle_rbuttondown(HWND hwnd, int x, int y)
             return 1;
         }
     }
+    for (i = 0; i < 6; i++) {
+        if (PtInRect(&g_app.basket_btn_rects[i], pt))
+            return 1;
+    }
+    /* Right-click on empty area / header of basket bar: add current or selected images */
+    basket_add_only_selected_or_current(hwnd);
     return 1;
 }
 
