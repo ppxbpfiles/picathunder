@@ -387,6 +387,7 @@ typedef struct AppState {
     int         arc_prompt_active;
     int         arc_prompt_dir;
     int         arc_prompt_open_end;
+    ULONGLONG   arc_prompt_tick;
     wchar_t     arc_prompt_path[MAX_PATH * 2];
     RECT        arc_prompt_yes_rc;
     RECT        arc_prompt_no_rc;     /* 1=show centered one-key help card (F1 / ?) */
@@ -3204,6 +3205,7 @@ static int open_adjacent_archive(int dir, int open_at_end, int ask_confirm)
         g_app.arc_prompt_active   = 1;
         g_app.arc_prompt_dir      = dir;
         g_app.arc_prompt_open_end = open_at_end;
+        g_app.arc_prompt_tick     = GetTickCount64();
         wcsncpy(g_app.arc_prompt_path, target_path, MAX_PATH * 2 - 1);
         g_app.arc_prompt_path[MAX_PATH * 2 - 1] = L'\0';
         InvalidateRect(g_app.hwnd, NULL, FALSE);
@@ -8187,11 +8189,11 @@ static void draw_arc_prompt_overlay(HDC hdc, int cw, int ch)
         DeleteObject(p1);
         DeleteObject(p2);
     }
-    SelectObject(hdc, g_app.hfont_ui);
+    SelectObject(hdc, g_app.hfont_small);
     SetTextColor(hdc, RGB(255, 255, 255));
-    DrawTextW(hdc, L_(L"\u306F\u3044 (Enter)", L"Yes (Enter)"), -1, &g_app.arc_prompt_yes_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L_(L"\u306F\u3044 (Enter / \u30DB\u30A4\u30FC\u30EB)", L"Yes (Enter / Wheel)"), -1, &g_app.arc_prompt_yes_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     SetTextColor(hdc, RGB(220, 226, 238));
-    DrawTextW(hdc, L_(L"\u3044\u3044\u3048 (Esc)", L"No (Esc)"), -1, &g_app.arc_prompt_no_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(hdc, L_(L"\u3044\u3044\u3048 (Esc / \u9006\u56DE\u8EE2)", L"No (Esc / Reverse)"), -1, &g_app.arc_prompt_no_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 /* -------------------------------------------------------------------------
@@ -14008,6 +14010,21 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 int side = PtInRect(&g_app.tour_right_rect, pt) ? 1 : 0;
                 if (delta > 0) tour_zoom_at(side, pt.x, pt.y, 1.22);
                 else if (delta < 0) tour_zoom_at(side, pt.x, pt.y, 1.0 / 1.22);
+            }
+            return 0;
+        }
+        if (g_app.arc_prompt_active) {
+            int wheel_dir = (delta < 0) ? 1 : -1;
+            if (GetTickCount64() - g_app.arc_prompt_tick < 180)
+                return 0;
+            if (wheel_dir == g_app.arc_prompt_dir) {
+                int dir = g_app.arc_prompt_dir;
+                int oe  = g_app.arc_prompt_open_end;
+                g_app.arc_prompt_active = 0;
+                open_adjacent_archive(dir, oe, 0);
+            } else {
+                g_app.arc_prompt_active = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
             }
             return 0;
         }
