@@ -661,6 +661,14 @@ typedef struct AppState {
     POINT       multi_drag_start;
     double      multi_pan_x0;
     double      multi_pan_y0;
+    int         multi_short_fit_active;  /* 1=Shift-hold fit-to-short-side preview in multi-compare */
+    int         multi_short_fit_pending;
+    double      multi_short_fit_down_ms;
+    double      multi_short_fit_tx;      /* 0.0..1.0 normalized pan X across all panels */
+    double      multi_short_fit_ty;      /* 0.0..1.0 normalized pan Y across all panels */
+    int         multi_short_fit_kb_lock;
+    int         multi_short_fit_last_mx;
+    int         multi_short_fit_last_my;
 
     /* Slideshow (F6) & live folder watcher (tether / new image auto-view) */
     int         slide_active;
@@ -8568,6 +8576,34 @@ static void multi_stop(void)
     g_app.multi_zoom = 1.0;
     g_app.multi_pan_x = 0.0;
     g_app.multi_pan_y = 0.0;
+    g_app.multi_short_fit_active = 0;
+    g_app.multi_short_fit_pending = 0;
+}
+
+static int multi_calc_short_fit_norm(int mx, int my, double *out_tx, double *out_ty)
+{
+    int i;
+    POINT pt = { mx, my };
+    for (i = 0; i < g_app.multi_count; i++) {
+        if (PtInRect(&g_app.multi_rects[i], pt)) {
+            int x0 = g_app.multi_rects[i].left + 2;
+            int y0 = g_app.multi_rects[i].top + 26 + 2;
+            int x1 = g_app.multi_rects[i].right - 2;
+            int y1 = g_app.multi_rects[i].bottom - 2;
+            int vw = x1 - x0;
+            int vh = y1 - y0;
+            double tx = (vw > 1) ? ((double)(mx - x0) / (double)(vw - 1)) : 0.5;
+            double ty = (vh > 1) ? ((double)(my - y0) / (double)(vh - 1)) : 0.5;
+            if (tx < 0.0) tx = 0.0;
+            if (tx > 1.0) tx = 1.0;
+            if (ty < 0.0) ty = 0.0;
+            if (ty > 1.0) ty = 1.0;
+            if (out_tx) *out_tx = tx;
+            if (out_ty) *out_ty = ty;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static void multi_load_slot(int slot)
@@ -8806,19 +8842,38 @@ static void paint_multi_compare(HDC hdc, int cw, int ch)
             int dw, dh, dx, dy, saved;
             BITMAPINFO bmi;
 
-            if (g_app.multi_zoom_100) {
-                z = g_app.multi_zoom;
-            } else {
+            if (g_app.multi_short_fit_active) {
                 double zx = (double)vw / (double)im->w;
                 double zy = (double)vh / (double)im->h;
-                z = (zx < zy) ? zx : zy;
+                double tx = g_app.multi_short_fit_tx;
+                double ty = g_app.multi_short_fit_ty;
+                if (tx < 0.0) tx = 0.0;
+                if (tx > 1.0) tx = 1.0;
+                if (ty < 0.0) ty = 0.0;
+                if (ty > 1.0) ty = 1.0;
+                z = (zx > zy) ? zx : zy;
+                if (z > 32.0) z = 32.0;
+                dw = (int)((double)im->w * z + 0.5);
+                dh = (int)((double)im->h * z + 0.5);
+                if (dw < 1) dw = 1;
+                if (dh < 1) dh = 1;
+                dx = img_r.left + ((dw > vw) ? -(int)((double)(dw - vw) * tx + 0.5) : ((vw - dw) / 2));
+                dy = img_r.top  + ((dh > vh) ? -(int)((double)(dh - vh) * ty + 0.5) : ((vh - dh) / 2));
+            } else {
+                if (g_app.multi_zoom_100) {
+                    z = g_app.multi_zoom;
+                } else {
+                    double zx = (double)vw / (double)im->w;
+                    double zy = (double)vh / (double)im->h;
+                    z = (zx < zy) ? zx : zy;
+                }
+                dw = (int)((double)im->w * z + 0.5);
+                dh = (int)((double)im->h * z + 0.5);
+                if (dw < 1) dw = 1;
+                if (dh < 1) dh = 1;
+                dx = img_r.left + (vw - dw) / 2 + (g_app.multi_zoom_100 ? (int)g_app.multi_pan_x : 0);
+                dy = img_r.top  + (vh - dh) / 2 + (g_app.multi_zoom_100 ? (int)g_app.multi_pan_y : 0);
             }
-            dw = (int)((double)im->w * z + 0.5);
-            dh = (int)((double)im->h * z + 0.5);
-            if (dw < 1) dw = 1;
-            if (dh < 1) dh = 1;
-            dx = img_r.left + (vw - dw) / 2 + (g_app.multi_zoom_100 ? (int)g_app.multi_pan_x : 0);
-            dy = img_r.top  + (vh - dh) / 2 + (g_app.multi_zoom_100 ? (int)g_app.multi_pan_y : 0);
 
             memset(&bmi, 0, sizeof(bmi));
             bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -8830,8 +8885,8 @@ static void paint_multi_compare(HDC hdc, int cw, int ch)
 
             saved = SaveDC(hdc);
             IntersectClipRect(hdc, img_r.left, img_r.top, img_r.right, img_r.bottom);
-            SetStretchBltMode(hdc, g_app.multi_dragging ? COLORONCOLOR : HALFTONE);
-            if (!g_app.multi_dragging) SetBrushOrgEx(hdc, 0, 0, NULL);
+            SetStretchBltMode(hdc, (g_app.multi_dragging || g_app.multi_short_fit_active) ? COLORONCOLOR : HALFTONE);
+            if (!g_app.multi_dragging && !g_app.multi_short_fit_active) SetBrushOrgEx(hdc, 0, 0, NULL);
             StretchDIBits(hdc, dx, dy, dw, dh, 0, 0, im->w, im->h,
                           im->bgr, &bmi, DIB_RGB_COLORS, SRCCOPY);
             RestoreDC(hdc, saved);
@@ -8859,10 +8914,12 @@ static void paint_multi_compare(HDC hdc, int cw, int ch)
     SetTextColor(hdc, RGB(195, 206, 224));
     {
         wchar_t hint[256];
+        const wchar_t *mode_lbl = g_app.multi_short_fit_active
+            ? L"\u77ED\u8FBA\u30D5\u30A3\u30C3\u30C8\u4E2D"
+            : (g_app.multi_zoom_100 ? L"\u540C\u671F\u7B49\u500D\u4E2D" : L"\u30D5\u30A3\u30C3\u30C8\u8868\u793A");
         _snwprintf(hint, 255,
-            L"  \u30DE\u30EB\u30C1\u6BD4\u8F03 (%d\u679A)  |  %ls  |  [F8/2/3/4] \u679A\u6570  [\u2190/\u2192/\u30DB\u30A4\u30FC\u30EB] \u9001\u308A  [Shift+\u30AF\u30EA\u30C3\u30AF/C] \u4E00\u6589\u7B49\u500D  [\u30C9\u30E9\u30C3\u30B0] \u540C\u671F\u30B9\u30AF\u30ED\u30FC\u30EB  [Q/W/E/R] LOCK  [K/F10] \u9078\u5B9A  [Enter/Esc] \u7D42\u4E86",
-            g_app.multi_count,
-            g_app.multi_zoom_100 ? L"\u540C\u671F\u7B49\u500D\u4E2D" : L"\u30D5\u30A3\u30C3\u30C8\u8868\u793A");
+            L"  \u30DE\u30EB\u30C1\u6BD4\u8F03 (%d\u679A)  |  %ls  |  [F8/2/3/4] \u679A\u6570  [\u2190/\u2192/\u30DB\u30A4\u30FC\u30EB] \u9001\u308A  [Shift\u9577\u62BC\u3057] \u77ED\u8FBA\u62E1\u5927  [Shift+\u30AF\u30EA\u30C3\u30AF/C] \u4E00\u6589\u7B49\u500D  [Q/W/E/R] LOCK  [K/F10] \u9078\u5B9A  [Enter/Esc] \u7D42\u4E86",
+            g_app.multi_count, mode_lbl);
         hint[255] = L'\0';
         DrawTextW(hdc, hint, -1, &bot_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
@@ -12357,6 +12414,25 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     need_paint = 1;
                 }
             }
+            if (g_app.multi_short_fit_pending && !g_app.multi_short_fit_active) {
+                if (!(GetKeyState(VK_SHIFT) & 0x8000) || g_app.multi_count <= 0) {
+                    g_app.multi_short_fit_pending = 0;
+                } else if ((now - g_app.multi_short_fit_down_ms) >= 220.0) {
+                    POINT pt;
+                    double tx = 0.5, ty = 0.5;
+                    GetCursorPos(&pt);
+                    ScreenToClient(hwnd, &pt);
+                    multi_calc_short_fit_norm(pt.x, pt.y, &tx, &ty);
+                    g_app.multi_short_fit_tx = tx;
+                    g_app.multi_short_fit_ty = ty;
+                    g_app.multi_short_fit_last_mx = pt.x;
+                    g_app.multi_short_fit_last_my = pt.y;
+                    g_app.multi_short_fit_kb_lock = 0;
+                    g_app.multi_short_fit_pending = 0;
+                    g_app.multi_short_fit_active = 1;
+                    need_paint = 1;
+                }
+            }
             if (g_app.loaded_is_preview && g_app.pending_full_path[0] &&
                 _wcsicmp(g_app.cur_path, g_app.pending_full_path) == 0) {
                 LoadedImage full_img;
@@ -12606,6 +12682,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
 
         if (g_app.multi_count > 0) {
+            if (g_app.multi_short_fit_active) {
+                if (g_app.multi_short_fit_kb_lock) {
+                    if (abs(x - g_app.multi_short_fit_last_mx) < 12 &&
+                        abs(y - g_app.multi_short_fit_last_my) < 12)
+                        return 0;
+                    g_app.multi_short_fit_kb_lock = 0;
+                }
+                g_app.multi_short_fit_last_mx = x;
+                g_app.multi_short_fit_last_my = y;
+                if (multi_calc_short_fit_norm(x, y, &g_app.multi_short_fit_tx, &g_app.multi_short_fit_ty)) {
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+                return 0;
+            }
             if (g_app.multi_dragging && g_app.multi_zoom_100) {
                 g_app.multi_pan_x = g_app.multi_pan_x0 + (double)(x - g_app.multi_drag_start.x);
                 g_app.multi_pan_y = g_app.multi_pan_y0 + (double)(y - g_app.multi_drag_start.y);
@@ -13189,6 +13279,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (g_app.multi_count > 0) {
             POINT mpt = { x, y };
             int i;
+            g_app.multi_short_fit_pending = 0;
+            if (g_app.multi_short_fit_active) {
+                g_app.multi_short_fit_active = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
             for (i = 0; i < g_app.multi_count; i++) {
                 if (PtInRect(&g_app.multi_lock_rects[i], mpt)) {
                     g_app.multi_lock[i] = !g_app.multi_lock[i];
@@ -14611,6 +14706,39 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
 
         if (g_app.multi_count > 0) {
+            if (wParam == VK_SHIFT) {
+                if (!(lParam & 0x40000000) && !g_app.multi_short_fit_active) {
+                    g_app.multi_short_fit_pending = 1;
+                    g_app.multi_short_fit_down_ms = now_ms();
+                }
+                return 0;
+            }
+            g_app.multi_short_fit_pending = 0;
+            if ((wParam == VK_UP || wParam == VK_DOWN || wParam == VK_LEFT || wParam == VK_RIGHT) &&
+                g_app.multi_short_fit_active &&
+                (GetKeyState(VK_SHIFT) & 0x8000) && !(GetKeyState(VK_CONTROL) & 0x8000)) {
+                POINT pt;
+                GetCursorPos(&pt);
+                ScreenToClient(hwnd, &pt);
+                g_app.multi_short_fit_last_mx = pt.x;
+                g_app.multi_short_fit_last_my = pt.y;
+                g_app.multi_short_fit_kb_lock = 1;
+                if (wParam == VK_UP || wParam == VK_DOWN) {
+                    g_app.multi_short_fit_ty += (wParam == VK_DOWN) ? 0.15 : -0.15;
+                    if (g_app.multi_short_fit_ty < 0.0) g_app.multi_short_fit_ty = 0.0;
+                    if (g_app.multi_short_fit_ty > 1.0) g_app.multi_short_fit_ty = 1.0;
+                } else {
+                    g_app.multi_short_fit_tx += (wParam == VK_RIGHT) ? 0.15 : -0.15;
+                    if (g_app.multi_short_fit_tx < 0.0) g_app.multi_short_fit_tx = 0.0;
+                    if (g_app.multi_short_fit_tx > 1.0) g_app.multi_short_fit_tx = 1.0;
+                }
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
+            if (g_app.multi_short_fit_active) {
+                g_app.multi_short_fit_active = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
+            }
             switch (wParam) {
             case VK_ESCAPE:
             case VK_RETURN: {
@@ -15439,6 +15567,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 tour_loupe_end(1);
                 return 0;
             }
+            g_app.multi_short_fit_pending = 0;
+            if (g_app.multi_short_fit_active) {
+                g_app.multi_short_fit_active = 0;
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
             g_app.short_fit_pending = 0;
             if (g_app.short_fit_active) {
                 g_app.short_fit_active = 0;
@@ -15466,6 +15600,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         break;
 
     case WM_KILLFOCUS:
+        g_app.multi_short_fit_pending = 0;
+        if (g_app.multi_short_fit_active) {
+            g_app.multi_short_fit_active = 0;
+            InvalidateRect(hwnd, NULL, FALSE);
+        }
         g_app.short_fit_pending = 0;
         if (g_app.short_fit_active) {
             g_app.short_fit_active = 0;

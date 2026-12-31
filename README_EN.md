@@ -61,7 +61,7 @@ As a playful nod to its name, it also includes optional retro effects: the class
 |---|---|
 | `←` / `→`, `PageUp` / `PageDown` | Fitted: Prev / Next image (reversed in RTL); Zoomed: Pan left / right |
 | `↑` / `↓` | Zoomed: Pan up / down; Fitted: Thunder speed (1–5) |
-| `Shift` (hold) | View: Short-edge fit (`Shift + Arrows` or mouse to pan); Select: Synced zoom loupe |
+| `Shift` (hold) | View / Multi-Compare: Short-edge fit (`Shift + Arrows` or mouse to pan); Select: Synced zoom loupe |
 | `Shift + ←` / `→` | Shift 2-page spread by 1 page |
 | `Ctrl + 1`..`6` | Switch mode (`1`: View / `2`: Thumbnails / `3`: Book / `4`: Edit / `5`: Select / `6`: Filer) |
 | `Tab` | Toggle View ⇔ Thumbnails (in Filer: switch to partner window; in Select: Knockout ⇔ Round) |
