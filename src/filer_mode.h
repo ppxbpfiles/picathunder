@@ -41,6 +41,7 @@ typedef struct FilerEntry {
     int      is_image;
     int      is_archive;
     int      marked;
+    int      rating; /* XMP xmp:Rating 0..5 */
 } FilerEntry;
 
 typedef struct FilerDriveInfo {

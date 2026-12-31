@@ -2,6 +2,7 @@
 #include "img_cache.h"
 #include "pic_thunder.h"
 #include "fx_info.h"
+#include "xmp_rating.h"
 #include "zip_reader.h"
 #include "folder_tree.h"
 #include "filer_mode.h"
@@ -112,6 +113,12 @@ enum {
     IDM_CROP_AR_4_3   = 2092,
     IDM_CROP_AR_16_9  = 2093,
     IDM_CROP_AR_2_3   = 2094,
+    IDM_RATE_0        = 2160,
+    IDM_RATE_1        = 2161,
+    IDM_RATE_2        = 2162,
+    IDM_RATE_3        = 2163,
+    IDM_RATE_4        = 2164,
+    IDM_RATE_5        = 2165,
     IDM_CROP_AR_9_16  = 2095,
     IDM_CROP_SZ_640x400  = 2096,
     IDM_CROP_SZ_640x480  = 2097,
@@ -521,6 +528,7 @@ typedef struct AppState {
     int         scaled_disp_w;
     int         scaled_disp_h;
     ExifSummary cur_exif;
+    int         cur_rating; /* XMP xmp:Rating 0..5 */
     uint64_t    cur_file_size;
     FILETIME    cur_file_mtime;
 
@@ -2928,13 +2936,17 @@ loaded_image_ok:
         if (g_app.zip_arc && g_app.dir_index >= 0 && g_app.dir_index < g_app.dir_count) {
             g_app.cur_file_size = g_app.dir_entries[g_app.dir_index].size;
             memset(&g_app.cur_exif, 0, sizeof(g_app.cur_exif));
+            g_app.cur_rating = 0;
         } else if (GetFileAttributesExW(stat_path, GetFileExInfoStandard, &fad)) {
             g_app.cur_file_size = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
             g_app.cur_file_mtime = fad.ftLastWriteTime;
+            g_app.cur_rating = xmp_read_rating(stat_path);
             if (g_app.info_overlay)
                 fx_read_jpeg_exif(stat_path, &g_app.cur_exif);
             else
                 memset(&g_app.cur_exif, 0, sizeof(g_app.cur_exif));
+        } else {
+            g_app.cur_rating = 0;
         }
     }
 
@@ -5035,6 +5047,13 @@ static void draw_info_overlay(HDC hdc, int cw, int ch)
         _snwprintf(lines[nlines++], 159, L"\u30A8\u30D5\u30A7\u30AF\u30C8: %ls", g_app.curve_lut.name);
     }
 
+    if (g_app.cur_rating > 0 && nlines < 10) {
+        wchar_t stars[8];
+        xmp_format_stars(g_app.cur_rating, stars, 8);
+        _snwprintf(lines[nlines++], 159, L"%ls: %ls (%d/5) [XMP]",
+            L_(L"\u30EC\u30FC\u30C6\u30A3\u30F3\u30B0", L"Rating"), stars, g_app.cur_rating);
+    }
+
     if (g_app.cur_exif.valid) {
         if (g_app.cur_exif.model[0] && nlines < 10)
             _snwprintf(lines[nlines++], 159, L"\u30AB\u30E1\u30E9: %ls", g_app.cur_exif.model);
@@ -5481,6 +5500,17 @@ static void draw_hud(HDC hdc, int cw, int ch)
     }
 
     draw_info_overlay(hdc, cw, ch);
+    if (g_app.cur_rating > 0 && !g_app.filer_active && !g_app.gal_active) {
+        wchar_t stars[8];
+        RECT rb;
+        xmp_format_stars(g_app.cur_rating, stars, 8);
+        SetRect(&rb, cw - 118, 34, cw - 16, 58);
+        fill_alpha_rect(hdc, &rb, RGB(14, 16, 24), 190);
+        SetBkMode(hdc, TRANSPARENT);
+        SelectObject(hdc, g_app.hfont_small);
+        SetTextColor(hdc, RGB(255, 214, 64));
+        DrawTextW(hdc, stars, -1, &rb, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
     draw_top_right_controls(hdc, cw);
 
     if (!g_app.hud_visible && !g_app.seek_dragging) {
@@ -11633,9 +11663,18 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
             if (g_app.ext_app[2][0]) { format_ext_app_menu_label(2, ext_lbl, 128); AppendMenuW(hFile, MF_STRING, IDM_EXT_APP3, ext_lbl); }
         }
 
+        HMENU hRate = CreatePopupMenu();
+        AppendMenuW(hRate, MF_STRING | (g_app.cur_rating == 0 ? MF_CHECKED : 0), IDM_RATE_0, L_(L"\u2606\u2606\u2606\u2606\u2606 \u89E3\u9664 (Shift+0 / Num0)", L"\u2606\u2606\u2606\u2606\u2606 Clear (Shift+0 / Num0)"));
+        AppendMenuW(hRate, MF_STRING | (g_app.cur_rating == 1 ? MF_CHECKED : 0), IDM_RATE_1, L"\u2605\u2606\u2606\u2606\u2606  1 (Shift+1 / Num1)");
+        AppendMenuW(hRate, MF_STRING | (g_app.cur_rating == 2 ? MF_CHECKED : 0), IDM_RATE_2, L"\u2605\u2605\u2606\u2606\u2606  2 (Shift+2 / Num2)");
+        AppendMenuW(hRate, MF_STRING | (g_app.cur_rating == 3 ? MF_CHECKED : 0), IDM_RATE_3, L"\u2605\u2605\u2605\u2606\u2606  3 (Shift+3 / Num3)");
+        AppendMenuW(hRate, MF_STRING | (g_app.cur_rating == 4 ? MF_CHECKED : 0), IDM_RATE_4, L"\u2605\u2605\u2605\u2605\u2606  4 (Shift+4 / Num4)");
+        AppendMenuW(hRate, MF_STRING | (g_app.cur_rating == 5 ? MF_CHECKED : 0), IDM_RATE_5, L"\u2605\u2605\u2605\u2605\u2605  5 (Shift+5 / Num5)");
+
         AppendMenuW(hm, MF_STRING, IDM_FIT_ZOOM,  L_(L"\u753B\u9762\u30D5\u30A3\u30C3\u30C8 / \u7B49\u500D (C)", L"Fit / 100% Zoom (C)"));
         AppendMenuW(hm, MF_STRING, IDM_ROT_LEFT,  L_(L"\u5DE6\u306B90\u5EA6\u56DE\u8EE2 (L)", L"Rotate Left 90\u00B0 (L)"));
         AppendMenuW(hm, MF_STRING, IDM_ROT_RIGHT, L_(L"\u53F3\u306B90\u5EA6\u56DE\u8EE2 (R)", L"Rotate Right 90\u00B0 (R)"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hRate, L_(L"\u30EC\u30FC\u30C6\u30A3\u30F3\u30B0 (XMP)", L"Rating (XMP)"));
         AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
         AppendMenuW(hm, MF_POPUP, (UINT_PTR)hCmp,  L_(L"\u6BD4\u8F03\u30FB\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC", L"Compare & Slideshow"));
         AppendMenuW(hm, MF_POPUP, (UINT_PTR)hFx,   L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8\u30FB\u753B\u8CEA", L"Effects & Color"));
@@ -13875,6 +13914,32 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             exit_zip_to_parent_folder();
             break;
         case IDM_COPY_PATH:  copy_current_path_to_clipboard(); break;
+        case IDM_RATE_0:
+        case IDM_RATE_1:
+        case IDM_RATE_2:
+        case IDM_RATE_3:
+        case IDM_RATE_4:
+        case IDM_RATE_5: {
+            int r = LOWORD(wParam) - IDM_RATE_0;
+            const wchar_t *p = get_real_current_path();
+            if (!p || !p[0] || g_app.zip_arc) {
+                show_toast(L_(L"\u66F8\u5EAB\u5185\u306E\u753B\u50CF\u306B\u306F XMP \u30EC\u30FC\u30C6\u30A3\u30F3\u30B0\u3092\u66F8\u304D\u8FBC\u3081\u307E\u305B\u3093",
+                              L"Cannot write XMP rating inside archive"));
+            } else if (xmp_write_rating(p, r)) {
+                wchar_t stars[8], msg[96];
+                g_app.cur_rating = r;
+                xmp_format_stars(r, stars, 8);
+                _snwprintf(msg, 95, L"XMP %ls: %ls (%d/5)",
+                           L_(L"\u30EC\u30FC\u30C6\u30A3\u30F3\u30B0", L"Rating"), stars, r);
+                msg[95] = L'\0';
+                show_toast(msg);
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else {
+                show_toast(L_(L"XMP \u30EC\u30FC\u30C6\u30A3\u30F3\u30B0\u306E\u66F8\u304D\u8FBC\u307F\u306B\u5931\u6557\u3057\u307E\u3057\u305F",
+                              L"Failed to write XMP rating"));
+            }
+            break;
+        }
         case IDM_REVEAL_EXP: reveal_in_explorer(); break;
         case IDM_OPEN_SHELL: open_with_shell(); break;
         case IDM_SHELL_CTXMENU:
@@ -14839,6 +14904,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         }
         case '0':
+            if (GetKeyState(VK_SHIFT) & 0x8000) {
+                SendMessageW(hwnd, WM_COMMAND, IDM_RATE_0, 0);
+                return 0;
+            }
+            /* fall through */
         case 'C':
             if (wParam == 'C' && (GetKeyState(VK_CONTROL) & 0x8000)) {
                 if (GetKeyState(VK_SHIFT) & 0x8000) {
@@ -15025,11 +15095,23 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 toggle_fit_100();
             }
             return 0;
+        case VK_NUMPAD0:
+        case VK_NUMPAD1:
+        case VK_NUMPAD2:
+        case VK_NUMPAD3:
+        case VK_NUMPAD4:
+        case VK_NUMPAD5:
+            SendMessageW(hwnd, WM_COMMAND, (WPARAM)(IDM_RATE_0 + (int)(wParam - VK_NUMPAD0)), 0);
+            return 0;
         case '1':
         case '2':
         case '3':
         case '4':
         case '5':
+            if (GetKeyState(VK_SHIFT) & 0x8000) {
+                SendMessageW(hwnd, WM_COMMAND, (WPARAM)(IDM_RATE_0 + (int)(wParam - '0')), 0);
+                return 0;
+            }
             if (wParam == '1') g_app.num_colors = 16;
             else if (wParam == '2') g_app.num_colors = 32;
             else if (wParam == '3') g_app.num_colors = 64;

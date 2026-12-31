@@ -13,6 +13,7 @@
 #include "filer_mode.h"
 #include "lang.h"
 #include "img_cache.h"
+#include "xmp_rating.h"
 #include "migemo_search.h"
 #include "zip_reader.h"
 
@@ -623,6 +624,7 @@ int filer_set_dir(FilerState *fs, const wchar_t *dir_path, const wchar_t *select
             if (!e.is_dir) {
                 e.is_image = filer_is_image_ext(e.name);
                 e.is_archive = filer_is_archive_ext(e.name);
+                if (e.is_image) e.rating = xmp_read_rating(e.path);
             }
             filer_push_entry(fs, &e);
         } while (FindNextFileW(hf, &fd));
@@ -1846,6 +1848,21 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
                         draw_box_border(hdc, &b2, RGB(120, 235, 145));
                     }
 
+                    if (e->rating > 0 && tw >= 56 && th_h >= 36) {
+                        wchar_t stars[8];
+                        int j;
+                        RECT sr;
+                        int bw = e->rating * 11 + 8;
+                        if (bw > tw - 10) bw = tw - 10;
+                        for (j = 0; j < e->rating && j < 5; j++) stars[j] = L'\u2605';
+                        stars[j] = L'\0';
+                        SetRect(&sr, tx + 5, ty + 5, tx + 5 + bw, ty + 21);
+                        fill_solid(hdc, &sr, RGB(14, 16, 24));
+                        SelectObject(hdc, hfont_small);
+                        SetTextColor(hdc, RGB(255, 214, 64));
+                        DrawTextW(hdc, stars, -1, &sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    }
+
                     if (e->marked) {
                         RECT mk_r;
                         SetRect(&mk_r, tx + 3, ty + 3, tx + 19, ty + 19);
@@ -2513,6 +2530,49 @@ int filer_on_keydown(FilerState *fs, HWND hwnd, WPARAM vk, wchar_t *out_path, si
         if (!ctrl) {
             filer_do_copy_or_move(fs, hwnd, 1);
             return FILER_ACT_REDRAW;
+        }
+        break;
+    case VK_NUMPAD0:
+    case VK_NUMPAD1:
+    case VK_NUMPAD2:
+    case VK_NUMPAD3:
+    case VK_NUMPAD4:
+    case VK_NUMPAD5:
+    case '0':
+    case '1':
+    case '2':
+    case '3':
+    case '4':
+    case '5':
+        if ((vk >= VK_NUMPAD0 && vk <= VK_NUMPAD5) || (shift && !ctrl && vk >= '0' && vk <= '5')) {
+            int r = (vk >= VK_NUMPAD0) ? (int)(vk - VK_NUMPAD0) : (int)(vk - '0');
+            int marked_cnt = 0, applied = 0;
+            for (int i = 0; i < fs->count; i++)
+                if (fs->entries[i].marked && fs->entries[i].is_image) marked_cnt++;
+            if (marked_cnt > 0) {
+                for (int i = 0; i < fs->count; i++) {
+                    if (fs->entries[i].marked && fs->entries[i].is_image) {
+                        if (xmp_write_rating(fs->entries[i].path, r)) {
+                            fs->entries[i].rating = r;
+                            applied++;
+                        }
+                    }
+                }
+            } else if (fs->cursor >= 0 && fs->cursor < fs->count && fs->entries[fs->cursor].is_image) {
+                if (xmp_write_rating(fs->entries[fs->cursor].path, r)) {
+                    fs->entries[fs->cursor].rating = r;
+                    applied = 1;
+                }
+            }
+            if (applied > 0) {
+                wchar_t stars[8];
+                xmp_format_stars(r, stars, 8);
+                _snwprintf(fs->status_msg, 127, L"XMP %ls: %ls (%d/5) [%d]",
+                           L_(L"\u30EC\u30FC\u30C6\u30A3\u30F3\u30B0", L"Rating"), stars, r, applied);
+                fs->status_msg[127] = L'\0';
+                return FILER_ACT_REDRAW;
+            }
+            break;
         }
         break;
     case 'D':
