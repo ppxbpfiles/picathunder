@@ -32,6 +32,7 @@
 #define GAL_ROW_H_MIN 40
 #define GAL_ROW_H_MAX 560
 #define WM_APP_DIR_SCAN_READY (WM_APP + 11)
+#define WM_APP_RATING_READY   (WM_APP + 12)
 
 /* Sort modes (Explorer-independent) */
 enum {
@@ -510,6 +511,8 @@ typedef struct AppState {
     RECT         gal_sz_bar_rect;
     RECT         gal_sz_track_rect;
     int          gal_min_rating;  /* 0=All, 1..5=★N+ filter */
+    volatile LONG gal_rate_scan_gen;
+    int          gal_rate_scanning;
     GalTile     *gal_tiles;
     int          gal_tile_cnt;
     int          gal_tile_cap;
@@ -533,6 +536,8 @@ typedef struct AppState {
     int         scaled_disp_h;
     ExifSummary cur_exif;
     int         cur_rating; /* XMP xmp:Rating 0..5 */
+    RECT        viewer_star_rects[5];
+    int         viewer_star_hover; /* -1 or 0..4 */
     uint64_t    cur_file_size;
     FILETIME    cur_file_mtime;
 
@@ -1406,6 +1411,9 @@ static void free_dir_entries_only(void)
     g_app.dir_entries = NULL;
     g_app.dir_count = 0;
     g_app.dir_index = -1;
+    InterlockedIncrement(&g_app.gal_rate_scan_gen);
+    g_app.gal_rate_scanning = 0;
+    g_app.gal_min_rating = 0;
     gal_free_buffers();
 }
 
@@ -2652,18 +2660,106 @@ static void save_flip_snapshot(int dir)
     }
 }
 
-static int dir_entry_get_rating(int di)
+typedef struct GalRateScanJob {
+    HWND      hwnd;
+    LONG      gen;
+    int       count;
+    wchar_t **paths;
+    uint8_t  *ratings; /* 1..6 (rating 0..5 + 1) */
+} GalRateScanJob;
+
+static void gal_rate_scan_job_free(GalRateScanJob *job)
 {
-    int r;
-    if (di < 0 || di >= g_app.dir_count || !g_app.dir_entries) return 0;
-    if (g_app.zip_arc) return 0;
-    if (g_app.dir_entries[di].rating_val == 0) {
-        r = xmp_read_rating(g_app.dir_entries[di].path);
+    int i;
+    if (!job) return;
+    if (job->paths) {
+        for (i = 0; i < job->count; i++) free(job->paths[i]);
+        free(job->paths);
+    }
+    free(job->ratings);
+    free(job);
+}
+
+static DWORD WINAPI gal_rate_scan_thread(LPVOID param)
+{
+    GalRateScanJob *job = (GalRateScanJob *)param;
+    int i;
+    if (!job) return 0;
+    for (i = 0; i < job->count; i++) {
+        int r;
+        if (g_app.gal_rate_scan_gen != job->gen) {
+            gal_rate_scan_job_free(job);
+            return 0;
+        }
+        r = (job->paths[i] && job->paths[i][0]) ? xmp_read_rating(job->paths[i]) : 0;
         if (r < 0) r = 0;
         if (r > 5) r = 5;
-        g_app.dir_entries[di].rating_val = (uint8_t)(r + 1);
+        job->ratings[i] = (uint8_t)(r + 1);
     }
+    if (!PostMessageW(job->hwnd, WM_APP_RATING_READY, 0, (LPARAM)job)) {
+        gal_rate_scan_job_free(job);
+    }
+    return 0;
+}
+
+static int gal_ratings_all_loaded(void)
+{
+    int i;
+    if (g_app.zip_arc || !g_app.dir_entries) return 1;
+    for (i = 0; i < g_app.dir_count; i++) {
+        if (g_app.dir_entries[i].rating_val == 0)
+            return 0;
+    }
+    return 1;
+}
+
+static void gal_start_rating_scan(HWND hwnd)
+{
+    GalRateScanJob *job;
+    HANDLE th;
+    int i, n = g_app.dir_count;
+    if (g_app.zip_arc || n <= 0 || !g_app.dir_entries || g_app.gal_rate_scanning)
+        return;
+    if (gal_ratings_all_loaded())
+        return;
+
+    job = (GalRateScanJob *)calloc(1, sizeof(GalRateScanJob));
+    if (!job) return;
+    job->hwnd = hwnd;
+    job->gen = InterlockedIncrement(&g_app.gal_rate_scan_gen);
+    job->count = n;
+    job->paths = (wchar_t **)calloc((size_t)n, sizeof(wchar_t *));
+    job->ratings = (uint8_t *)calloc((size_t)n, sizeof(uint8_t));
+    if (!job->paths || !job->ratings) {
+        gal_rate_scan_job_free(job);
+        return;
+    }
+    for (i = 0; i < n; i++) {
+        if (g_app.dir_entries[i].path)
+            job->paths[i] = _wcsdup(g_app.dir_entries[i].path);
+    }
+    g_app.gal_rate_scanning = 1;
+    th = CreateThread(NULL, 0, gal_rate_scan_thread, job, 0, NULL);
+    if (th) {
+        CloseHandle(th);
+    } else {
+        g_app.gal_rate_scanning = 0;
+        gal_rate_scan_job_free(job);
+    }
+}
+
+static int dir_entry_get_rating_cached(int di)
+{
+    if (di < 0 || di >= g_app.dir_count || !g_app.dir_entries) return 0;
+    if (g_app.zip_arc) return 0;
+    if (g_app.dir_entries[di].rating_val == 0) return -1; /* not loaded yet */
     return (int)g_app.dir_entries[di].rating_val - 1;
+}
+
+static int dir_entry_get_rating(int di)
+{
+    int r = dir_entry_get_rating_cached(di);
+    return (r >= 0) ? r : 0;
 }
 
 static void update_title(void)
@@ -5480,6 +5576,41 @@ static int draw_seekbar(HDC hdc, int cw, int bottom_y)
     return top;
 }
 
+static int hit_test_viewer_stars(int x, int y)
+{
+    POINT pt = { x, y };
+    int i;
+    for (i = 0; i < 5; i++) {
+        if (!IsRectEmpty(&g_app.viewer_star_rects[i]) && PtInRect(&g_app.viewer_star_rects[i], pt))
+            return i;
+    }
+    return -1;
+}
+
+static void draw_viewer_star_bar(HDC hdc, int x0, int y0, int h, int draw_bg)
+{
+    int i, sw = 18;
+    RECT box;
+    SetRect(&box, x0, y0, x0 + sw * 5 + 8, y0 + h);
+    if (draw_bg)
+        fill_alpha_rect(hdc, &box, RGB(14, 16, 24), 195);
+    SetBkMode(hdc, TRANSPARENT);
+    SelectObject(hdc, g_app.hfont_small);
+    for (i = 0; i < 5; i++) {
+        RECT sr;
+        int filled = (g_app.viewer_star_hover >= 0)
+                   ? (i <= g_app.viewer_star_hover)
+                   : (i < g_app.cur_rating);
+        COLORREF col = (g_app.viewer_star_hover >= 0 && i <= g_app.viewer_star_hover)
+                     ? RGB(255, 232, 96)
+                     : (filled ? RGB(255, 210, 56) : RGB(115, 124, 142));
+        SetRect(&sr, x0 + 4 + i * sw, y0, x0 + 4 + (i + 1) * sw, y0 + h);
+        g_app.viewer_star_rects[i] = sr;
+        SetTextColor(hdc, col);
+        DrawTextW(hdc, filled ? L"\u2605" : L"\u2606", 1, &sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+}
+
 static void draw_hud(HDC hdc, int cw, int ch)
 {
     RECT top_r, bar_r;
@@ -5489,20 +5620,30 @@ static void draw_hud(HDC hdc, int cw, int ch)
     int total_w = 12, i, x;
     wchar_t zoom_lbl[32];
     double cur_z;
+    int top_shown = (!is_fitwin_image_only() && (g_app.top_bar_visible || g_app.top_bar_always));
+
+    for (i = 0; i < 5; i++)
+        SetRectEmpty(&g_app.viewer_star_rects[i]);
 
     /* Top info strip: shown below mode bar when pointer approaches top edge (or always if TopBarAlways=1) */
-    if (!is_fitwin_image_only() && (g_app.top_bar_visible || g_app.top_bar_always)) {
+    if (top_shown) {
         int ty = (mode_bar_is_pinned() || g_app.mode_bar_visible_view)
                ? MODE_BAR_H : 0;
+        int can_rate = (g_app.has_image && !g_app.zip_arc && !g_app.filer_active && !g_app.gal_active);
+        int star_w = 98;
+        int right_edge = (ty == 0) ? (cw - (g_app.windowed_mode ? 68 : 84)) : (cw - 8);
+        RECT text_r;
         SetRect(&top_r, 0, ty, cw, ty + 24);
         fill_alpha_rect(hdc, &top_r, RGB(14, 14, 18), 165);
         SetBkMode(hdc, TRANSPARENT);
         SetTextColor(hdc, RGB(225, 230, 238));
         SelectObject(hdc, g_app.hfont_small);
 
+        text_r = top_r;
+        if (can_rate)
+            text_r.right = right_edge - star_w - 8;
+
         if (g_app.has_image) {
-            wchar_t stars[8];
-            xmp_format_stars(g_app.cur_rating, stars, 8);
             if (g_app.zip_arc && g_app.zip_path[0]) {
                 _snwprintf(info, 511,
                     L"  [\u66F8\u5EAB: %ls]  %ls   |   %d / %d   |   %dx%d   |   %ls   |   Cache: %d",
@@ -5514,9 +5655,8 @@ static void draw_hud(HDC hdc, int cw, int ch)
                     img_cache_count());
             } else {
                 _snwprintf(info, 511,
-                    L"  %ls   |   %ls   |   %d / %d   |   %dx%d   |   %ls   |   Cache: %d",
+                    L"  %ls   |   %d / %d   |   %dx%d   |   %ls   |   Cache: %d",
                     get_display_name(),
-                    stars,
                     g_app.dir_index + 1, g_app.dir_count > 0 ? g_app.dir_count : 1,
                     g_app.loaded.w, g_app.loaded.h,
                     g_app.loaded.source_info,
@@ -5526,21 +5666,17 @@ static void draw_hud(HDC hdc, int cw, int ch)
             wcsncpy(info, L"  PICathunder - Drop an image or press [O] to open", 511);
         }
         info[511] = L'\0';
-        DrawTextW(hdc, info, -1, &top_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        DrawTextW(hdc, info, -1, &text_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+
+        if (can_rate && right_edge - star_w > 120) {
+            draw_viewer_star_bar(hdc, right_edge - star_w, ty, 24, 0);
+        }
     }
 
     draw_info_overlay(hdc, cw, ch);
-    if (g_app.cur_rating > 0 && !g_app.filer_active && !g_app.gal_active &&
-        !(!is_fitwin_image_only() && (g_app.top_bar_visible || g_app.top_bar_always))) {
-        wchar_t stars[8];
-        RECT rb;
-        xmp_format_stars(g_app.cur_rating, stars, 8);
-        SetRect(&rb, cw - 118, 34, cw - 16, 58);
-        fill_alpha_rect(hdc, &rb, RGB(14, 16, 24), 190);
-        SetBkMode(hdc, TRANSPARENT);
-        SelectObject(hdc, g_app.hfont_small);
-        SetTextColor(hdc, RGB(255, 214, 64));
-        DrawTextW(hdc, stars, -1, &rb, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    if (!top_shown && g_app.cur_rating > 0 && g_app.has_image && !g_app.zip_arc &&
+        !g_app.filer_active && !g_app.gal_active && !is_fitwin_image_only()) {
+        draw_viewer_star_bar(hdc, cw - 114, 34, 24, 1);
     }
     draw_top_right_controls(hdc, cw);
 
@@ -7397,10 +7533,14 @@ static void paint_gallery(HDC hdc, int cw, int ch)
             SelectObject(hdc, ob);
             DeleteObject(pen);
         }
-        if (g_app.gal_min_rating > 0)
-            _snwprintf(rate_lbl, 23, g_app.gal_min_rating == 5 ? L"\u26055" : L"\u2605%d+", g_app.gal_min_rating);
-        else
+        if (g_app.gal_min_rating > 0) {
+            if (g_app.gal_rate_scanning)
+                _snwprintf(rate_lbl, 23, L"\u2605%d+...", g_app.gal_min_rating);
+            else
+                _snwprintf(rate_lbl, 23, g_app.gal_min_rating == 5 ? L"\u26055" : L"\u2605%d+", g_app.gal_min_rating);
+        } else {
             wcsncpy(rate_lbl, L_(L"\u2605\u3059\u3079\u3066", L"\u2605All"), 23);
+        }
         rate_lbl[23] = L'\0';
         SelectObject(hdc, g_app.hfont_small);
         SetTextColor(hdc, g_app.gal_min_rating > 0 ? RGB(255, 224, 96) : RGB(220, 228, 242));
@@ -7635,7 +7775,11 @@ static void paint_gallery(HDC hdc, int cw, int ch)
 
         /* XMP rating badge: only peek when thumbnails are enlarged */
         if (g_app.gal_row_h >= 200 && t->w >= 140 && t->h >= 120) {
-            int rt = dir_entry_get_rating(di);
+            int rt = dir_entry_get_rating_cached(di);
+            if (rt < 0) {
+                gal_start_rating_scan(g_app.hwnd);
+                rt = 0;
+            }
             if (rt > 0) {
                 wchar_t stars[8];
                 int j, bw = rt * 11 + 10;
@@ -12005,6 +12149,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         g_app.hud_hover_btn = -1;
         g_app.strip_hover_slot = -1;
         g_app.win_btn_hover = -1;
+        g_app.viewer_star_hover = -1;
         g_app.hud_visible = g_app.hud_pinned ? 1 : 0;
         g_app.top_bar_visible = 0;
         return 0;
@@ -12111,6 +12256,31 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_APP_DIR_SCAN_READY:
         apply_async_dir_scan(0);
         return 0;
+
+    case WM_APP_RATING_READY: {
+        GalRateScanJob *job = (GalRateScanJob *)lParam;
+        if (job) {
+            if (job->gen == g_app.gal_rate_scan_gen && job->count == g_app.dir_count && g_app.dir_entries) {
+                int i;
+                for (i = 0; i < job->count; i++) {
+                    if (g_app.dir_entries[i].rating_val == 0)
+                        g_app.dir_entries[i].rating_val = job->ratings[i];
+                }
+                g_app.gal_rate_scanning = 0;
+                if (g_app.gal_active) {
+                    RECT rc_g;
+                    GetClientRect(hwnd, &rc_g);
+                    g_app.gal_layout_dirty = 1;
+                    gal_rebuild_layout(rc_g.right - rc_g.left);
+                    gal_clamp_scroll(rc_g.bottom - rc_g.top);
+                    gal_schedule_prefetch(rc_g.bottom - rc_g.top);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+            }
+            gal_rate_scan_job_free(job);
+        }
+        return 0;
+    }
 
     case WM_APP_THUMB_READY:
         if (g_app.loaded_is_preview && g_app.pending_full_path[0] &&
@@ -12768,8 +12938,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 : 56;
             int new_top = is_fitwin_image_only()
                         ? ((y < 24) ? 1 : 0)
-                        : ((y < MODE_BAR_H + 16) ? 1 : 0);
+                        : ((y < MODE_BAR_H + 30) ? 1 : 0);
             int wb = hit_test_win_btns(x, y);
+            int vs = hit_test_viewer_stars(x, y);
             int need_redraw = 0;
             if (new_top != g_app.top_bar_visible) {
                 g_app.top_bar_visible = new_top;
@@ -12777,6 +12948,10 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             if (wb != g_app.win_btn_hover) {
                 g_app.win_btn_hover = wb;
+                need_redraw = 1;
+            }
+            if (vs != g_app.viewer_star_hover) {
+                g_app.viewer_star_hover = vs;
                 need_redraw = 1;
             }
             if (y >= rc.bottom - zone) {
@@ -13223,12 +13398,17 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             if (!IsRectEmpty(&g_app.gal_rate_btn_rect) && PtInRect(&g_app.gal_rate_btn_rect, pt_g)) {
                 g_app.gal_min_rating = (g_app.gal_min_rating + 1) % 6;
-                g_app.gal_layout_dirty = 1;
-                g_app.gal_scroll_y = 0;
-                gal_rebuild_layout(rc_g.right - rc_g.left);
-                gal_clamp_scroll(rc_g.bottom - rc_g.top);
-                gal_schedule_prefetch(rc_g.bottom - rc_g.top);
-                InvalidateRect(hwnd, NULL, FALSE);
+                if (g_app.gal_min_rating > 0 && !gal_ratings_all_loaded()) {
+                    gal_start_rating_scan(hwnd);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                } else {
+                    g_app.gal_layout_dirty = 1;
+                    g_app.gal_scroll_y = 0;
+                    gal_rebuild_layout(rc_g.right - rc_g.left);
+                    gal_clamp_scroll(rc_g.bottom - rc_g.top);
+                    gal_schedule_prefetch(rc_g.bottom - rc_g.top);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
                 return 0;
             }
             if (!IsRectEmpty(&g_app.gal_sort_btn_rect) && PtInRect(&g_app.gal_sort_btn_rect, pt_g)) {
@@ -13387,6 +13567,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         if (hb >= 0) {
             handle_hud_click(hwnd, hb, 0);
             return 0;
+        }
+        {
+            int vs = hit_test_viewer_stars(x, y);
+            if (vs >= 0) {
+                int target = vs + 1;
+                int new_r = (g_app.cur_rating == target) ? 0 : target;
+                SendMessageW(hwnd, WM_COMMAND, (WPARAM)(IDM_RATE_0 + new_r), 0);
+                return 0;
+            }
         }
         sh = hit_test_strip(x, y);
         if (sh >= 0 && sh < g_app.strip_count) {

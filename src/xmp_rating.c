@@ -155,54 +155,52 @@ static int read_sidecar_rating(const wchar_t *xmp_path)
 static int read_jpeg_xmp_rating(const wchar_t *jpg_path)
 {
     HANDLE h;
-    uint8_t hdr[2];
+    uint8_t *buf;
     DWORD rd = 0;
-    int result = -1;
+    size_t pos = 2, len;
+    int result = -1, segs = 0;
+    const DWORD READ_MAX = 131072; /* 128 KB header read in one syscall */
 
     h = CreateFileW(jpg_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return -1;
-    if (!ReadFile(h, hdr, 2, &rd, NULL) || rd != 2 || hdr[0] != 0xFF || hdr[1] != 0xD8) {
+
+    buf = (uint8_t *)malloc(READ_MAX);
+    if (!buf) { CloseHandle(h); return -1; }
+    if (!ReadFile(h, buf, READ_MAX, &rd, NULL) || rd < 4 || buf[0] != 0xFF || buf[1] != 0xD8) {
+        free(buf);
         CloseHandle(h);
         return -1;
     }
+    CloseHandle(h);
+    len = (size_t)rd;
 
-    for (;;) {
-        uint8_t mk[4];
+    while (pos + 2 <= len && segs++ < 128) {
+        uint8_t m;
         uint16_t seg_len;
-        if (!ReadFile(h, mk, 2, &rd, NULL) || rd != 2) break;
-        while (mk[0] == 0xFF && mk[1] == 0xFF) {
-            mk[0] = mk[1];
-            if (!ReadFile(h, &mk[1], 1, &rd, NULL) || rd != 1) { mk[0] = 0; break; }
-        }
-        if (mk[0] != 0xFF) break;
-        if (mk[1] == 0xDA || mk[1] == 0xD9) break; /* SOS / EOI */
-        if (mk[1] == 0x01 || (mk[1] >= 0xD0 && mk[1] <= 0xD7)) continue;
-        if (!ReadFile(h, mk + 2, 2, &rd, NULL) || rd != 2) break;
-        seg_len = (uint16_t)(((uint16_t)mk[2] << 8) | mk[3]);
+        if (buf[pos] != 0xFF) break;
+        while (pos < len && buf[pos] == 0xFF) pos++;
+        if (pos >= len) break;
+        m = buf[pos++];
+        if (m == 0xDA || m == 0xD9) break; /* SOS / EOI */
+        if (m == 0x01 || (m >= 0xD0 && m <= 0xD7)) continue;
+        if (pos + 2 > len) break;
+        seg_len = (uint16_t)(((uint16_t)buf[pos] << 8) | buf[pos + 1]);
+        pos += 2;
         if (seg_len < 2) break;
         {
-            uint32_t payload = (uint32_t)(seg_len - 2);
-            if (mk[1] == 0xE1 && payload > XMP_APP1_HDR_LEN) {
-                char *seg = (char *)malloc(payload + 1);
-                if (!seg) break;
-                if (ReadFile(h, seg, payload, &rd, NULL) && rd == payload) {
-                    seg[payload] = '\0';
-                    if (memcmp(seg, XMP_APP1_HDR, XMP_APP1_HDR_LEN) == 0) {
-                        result = parse_xmp_rating_xml(seg + XMP_APP1_HDR_LEN, payload - XMP_APP1_HDR_LEN);
-                        free(seg);
-                        break;
-                    }
-                }
-                free(seg);
-            } else {
-                LARGE_INTEGER mv;
-                mv.QuadPart = (LONGLONG)payload;
-                if (!SetFilePointerEx(h, mv, NULL, FILE_CURRENT)) break;
+            size_t payload = (size_t)(seg_len - 2);
+            if (pos + payload > len) break;
+            if (m == 0xE1 && payload > XMP_APP1_HDR_LEN &&
+                memcmp(buf + pos, XMP_APP1_HDR, XMP_APP1_HDR_LEN) == 0) {
+                result = parse_xmp_rating_xml((const char *)(buf + pos + XMP_APP1_HDR_LEN),
+                                              payload - XMP_APP1_HDR_LEN);
+                break;
             }
+            pos += payload;
         }
     }
-    CloseHandle(h);
+    free(buf);
     return result;
 }
 
