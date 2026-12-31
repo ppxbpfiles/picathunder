@@ -79,6 +79,7 @@ As a playful nod to its name, it also includes optional retro effects: the class
 | `F1` / `?` | Show / hide keyboard shortcuts overlay |
 | `F6` | Start / stop slideshow |
 | `F8` | Toggle 2–4 image Multi-Compare (`2`/`3`/`4` count, `Q`/`W`/`E`/`R` lock) |
+| `Insert` / `Shift + B` | Toggle current/selected images in Image Basket (`Insert`), toggle Basket tray (`Shift + B`), open/save/load list files (`--list <file>`, `--gallery`) |
 | `V` | Start / exit Tournament Select mode (`Q`/`W` lock card) |
 | `K` / `F10` | Move current image to pick folder (`_selected`; `Shift + K` moves all survivors in Select) |
 | `Ctrl + T` / `Ctrl + Y` / `Ctrl + D` / `Ctrl + R` | Straighten / Crop / Draw tools / Resize |
