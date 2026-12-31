@@ -8040,19 +8040,37 @@ static void open_html_help(HWND hwnd)
 {
     wchar_t exe[MAX_PATH * 2], path[MAX_PATH * 2];
     wchar_t *sl;
+    const wchar_t *primary = lang_is_en() ? L"help_en.html" : L"help_ja.html";
+    const wchar_t *fallback = lang_is_en() ? L"help_ja.html" : L"help_en.html";
+    const wchar_t *candidates[3];
+    int i, found = 0;
+
     if (!GetModuleFileNameW(NULL, exe, MAX_PATH * 2))
         return;
     sl = wcsrchr(exe, L'\\');
     if (sl) sl[1] = L'\0';
-    _snwprintf(path, MAX_PATH * 2 - 1, L"%lshelp.html", exe);
-    path[MAX_PATH * 2 - 1] = L'\0';
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
-        /* Fallback: parent directory (e.g. build/picathunder.exe -> ../help.html) */
-        _snwprintf(path, MAX_PATH * 2 - 1, L"%ls..\\help.html", exe);
+
+    candidates[0] = primary;
+    candidates[1] = fallback;
+    candidates[2] = L"help.html";
+    for (i = 0; i < 3 && !found; i++) {
+        _snwprintf(path, MAX_PATH * 2 - 1, L"%ls%ls", exe, candidates[i]);
         path[MAX_PATH * 2 - 1] = L'\0';
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+            found = 1;
+            break;
+        }
+        /* Fallback: parent directory (e.g. build/picathunder.exe -> ../help_ja.html) */
+        _snwprintf(path, MAX_PATH * 2 - 1, L"%ls..\\%ls", exe, candidates[i]);
+        path[MAX_PATH * 2 - 1] = L'\0';
+        if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+            found = 1;
+            break;
+        }
     }
-    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) {
-        show_toast(L"help.html \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093");
+    if (!found) {
+        show_toast(L_(L"help_ja.html \u304C\u898B\u3064\u304B\u308A\u307E\u305B\u3093",
+                      L"help_en.html not found"));
         return;
     }
     ShellExecuteW(hwnd, L"open", path, NULL, NULL, SW_SHOWNORMAL);
@@ -8215,8 +8233,8 @@ static void draw_help_overlay(HDC hdc, int cw, int ch)
 
     SetRect(&ftr_r, x0 + 18, card.bottom - 28, x0 + card_w - 18, card.bottom - 6);
     SetTextColor(hdc, RGB(165, 175, 195));
-    DrawTextW(hdc, L_(L"[H] \u8A73\u7D30\u30D8\u30EB\u30D7 (help.html) \u3092\u958B\u304F   |   F1 / ? / Esc \u307E\u305F\u306F\u30AF\u30EA\u30C3\u30AF\u3067\u9589\u3058\u308B",
-                      L"[H] Open Full Help (help.html)   |   Press F1 / ? / Esc or click to close"),
+    DrawTextW(hdc, L_(L"[H] \u8A73\u7D30\u30D8\u30EB\u30D7 (help_ja.html) \u3092\u958B\u304F   |   F1 / ? / Esc \u307E\u305F\u306F\u30AF\u30EA\u30C3\u30AF\u3067\u9589\u3058\u308B",
+                      L"[H] Open Full Help (help_en.html)   |   Press F1 / ? / Esc or click to close"),
               -1, &ftr_r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
@@ -10830,7 +10848,7 @@ static void draw_mode_tabs(HDC hdc, int cw)
         L_(L"\u8AAD\u66F8(Ctrl+3)", L"Book(Ctrl+3)"),
         L_(L"\u7DE8\u96C6(Ctrl+4)", L"Edit(Ctrl+4)"),
         L_(L"\u9078\u5225(Ctrl+5)", L"Select(Ctrl+5)"),
-        L_(L"\u30D5\u30A1\u30A4\u30E9(Ctrl+6)", L"Filer(Ctrl+6)")
+        L_(L"\u30D5\u30A1\u30A4\u30E9(Ctrl+6)", L"File Manager(Ctrl+6)")
     };
     const wchar_t *labels_short[6] = {
         L_(L"\u8868\u793A(1)", L"View(1)"),
@@ -10838,7 +10856,7 @@ static void draw_mode_tabs(HDC hdc, int cw)
         L_(L"\u8AAD\u66F8(3)", L"Book(3)"),
         L_(L"\u7DE8\u96C6(4)", L"Edit(4)"),
         L_(L"\u9078\u5225(5)", L"Select(5)"),
-        L_(L"\u30D5\u30A1\u30A4\u30E9(6)", L"Filer(6)")
+        L_(L"\u30D5\u30A1\u30A4\u30E9(6)", L"Files(6)")
     };
     const wchar_t **labels = labels_full;
     int tws[6];
@@ -12580,7 +12598,7 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
     AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_SELECT ? MF_CHECKED : 0),
         IDM_SELECT_MODE,  L_(L"\u9078\u5225\u30E2\u30FC\u30C9 [\u52DD\u3061\u629C\u304D\u6BD4\u8F03] (Ctrl+5)", L"Select Mode [Tournament] (Ctrl+5)"));
     AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_FILER ? MF_CHECKED : 0),
-        IDM_FILER_MODE,   L_(L"\u30D5\u30A1\u30A4\u30E9 [FD/MIEL] (Ctrl+6)", L"Filer [FD/MIEL] (Ctrl+6)"));
+        IDM_FILER_MODE,   L_(L"\u30D5\u30A1\u30A4\u30E9 [FD/MIEL] (Ctrl+6)", L"File Manager [FD/MIEL] (Ctrl+6)"));
     AppendMenuW(hm, MF_POPUP, (UINT_PTR)hMode, L_(L"\u30E2\u30FC\u30C9\u5207\u66FF", L"Switch Mode"));
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
 
@@ -12807,7 +12825,7 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
     AppendMenuW(hm, MF_STRING | (g_app.help_overlay ? MF_CHECKED : 0),
         IDM_HELP, L_(L"\u30AD\u30FC\u64CD\u4F5C\u30D8\u30EB\u30D7 (F1)", L"Keyboard Help (F1)"));
     AppendMenuW(hm, MF_STRING,
-        IDM_HELP_HTML, L_(L"\u8A73\u7D30\u30D8\u30EB\u30D7\u3092\u958B\u304F (help.html)", L"Open Full Help (help.html)"));
+        IDM_HELP_HTML, L_(L"\u8A73\u7D30\u30D8\u30EB\u30D7\u3092\u958B\u304F (help_ja.html)", L"Open Full Help (help_en.html)"));
     AppendMenuW(hm, MF_STRING, IDM_EXIT, L_(L"\u7D42\u4E86 (Esc)", L"Exit (Esc)"));
 
     if (g_app.flip_active) {

@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>PICathunder Help</title>
+<style>
+  :root {
+    --bg: #141821;
+    --bg-side: #10141c;
+    --bg-card: #1b2130;
+    --bg-code: #0e121a;
+    --fg: #e2e8f2;
+    --fg-muted: #98a6be;
+    --accent: #68a8ff;
+    --border: #2a3449;
+    --kbd-bg: #252e42;
+    --kbd-bd: #3d4b68;
+    --hl: rgba(255, 210, 70, 0.28);
+  }
+  body.light {
+    --bg: #f6f8fb;
+    --bg-side: #eceff5;
+    --bg-card: #ffffff;
+    --bg-code: #eef2f7;
+    --fg: #1d2433;
+    --fg-muted: #56637a;
+    --accent: #1d64d0;
+    --border: #d2dae6;
+    --kbd-bg: #ffffff;
+    --kbd-bd: #bcc6d6;
+    --hl: rgba(255, 215, 0, 0.45);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Noto Sans", sans-serif;
+    font-size: 14px; line-height: 1.65;
+    background: var(--bg); color: var(--fg);
+  }
+  .layout { display: flex; height: 100vh; overflow: hidden; }
+  .sidebar {
+    width: 270px; flex-shrink: 0;
+    background: var(--bg-side);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    padding: 14px 12px;
+  }
+  .brand {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .brand h1 { font-size: 16px; margin: 0; color: var(--accent); letter-spacing: 0.02em; }
+  .theme-btn {
+    background: var(--bg-card); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 4px;
+    padding: 3px 8px; font-size: 12px; cursor: pointer;
+  }
+  .search-box {
+    width: 100%; padding: 7px 10px; margin-bottom: 8px;
+    background: var(--bg-card); color: var(--fg);
+    border: 1px solid var(--border); border-radius: 4px;
+    font-size: 13px; outline: none;
+  }
+  .search-box:focus { border-color: var(--accent); }
+  .search-status {
+    font-size: 12px; color: var(--fg-muted);
+    min-height: 18px; margin-bottom: 6px;
+  }
+  .toc {
+    overflow-y: auto; flex: 1; list-style: none;
+    margin: 0; padding: 0;
+  }
+  .toc li { margin: 2px 0; }
+  .toc a {
+    display: block; padding: 6px 8px; border-radius: 4px;
+    color: var(--fg); text-decoration: none; font-size: 13px;
+  }
+  .toc a:hover, .toc a.active {
+    background: var(--bg-card); color: var(--accent);
+  }
+  .main {
+    flex: 1; overflow-y: auto; padding: 24px 36px 64px;
+    max-width: 980px;
+  }
+  section {
+    background: var(--bg-card);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 18px 22px;
+    margin-bottom: 20px;
+  }
+  section.hidden { display: none; }
+  h2 {
+    margin: 0 0 12px; padding-bottom: 6px;
+    font-size: 17px; color: var(--accent);
+    border-bottom: 1px solid var(--border);
+  }
+  h3 { margin: 16px 0 8px; font-size: 14.5px; color: var(--fg); }
+  p { margin: 6px 0 10px; }
+  ul { margin: 6px 0 10px; padding-left: 20px; }
+  li { margin: 3px 0; }
+  table {
+    width: 100%; border-collapse: collapse; margin: 8px 0 12px;
+    font-size: 13.5px;
+  }
+  th, td {
+    text-align: left; padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    vertical-align: top;
+  }
+  th { color: var(--fg-muted); font-weight: 600; width: 230px; }
+  kbd {
+    display: inline-block; padding: 1px 6px;
+    font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 12px; line-height: 1.4;
+    background: var(--kbd-bg); border: 1px solid var(--kbd-bd);
+    border-radius: 3px; color: var(--fg);
+    white-space: nowrap;
+  }
+  code, pre {
+    font-family: Consolas, "Cascadia Mono", monospace;
+    background: var(--bg-code); border-radius: 4px;
+  }
+  code { padding: 1px 5px; font-size: 12.5px; }
+  pre {
+    padding: 10px 12px; overflow-x: auto;
+    border: 1px solid var(--border); font-size: 12.5px;
+    margin: 8px 0 12px;
+  }
+  .note {
+    border-left: 3px solid var(--accent);
+    background: var(--bg-code);
+    padding: 8px 12px; margin: 10px 0;
+    font-size: 13px; color: var(--fg-muted);
+  }
+  mark { background: var(--hl); color: inherit; padding: 0 1px; border-radius: 2px; }
+  @media (max-width: 760px) {
+    .layout { flex-direction: column; height: auto; overflow: visible; }
+    .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); }
+    .main { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <h1>PICathunder Help</h1>
+      <button class="theme-btn" id="themeBtn" type="button">Light / Dark</button>
+    </div>
+    <input class="search-box" id="searchBox" type="search" placeholder="Search (e.g. basket, Shift, F8)...">
+    <div class="search-status" id="searchStatus"></div>
+    <ul class="toc" id="toc">
+      <li><a href="#sec-modes">1. 6 Modes &amp; Overview</a></li>
+      <li><a href="#sec-view">2. Image View, Zoom &amp; Rotation</a></li>
+      <li><a href="#sec-gallery">3. Gallery &amp; Star Ratings (XMP)</a></li>
+      <li><a href="#sec-basket">4. Image Basket &amp; List Files</a></li>
+      <li><a href="#sec-compare">5. Multi-Compare, Tournament &amp; Similar Search</a></li>
+      <li><a href="#sec-book">6. Book Mode &amp; Archives</a></li>
+      <li><a href="#sec-edit">7. Quick Edit Mode</a></li>
+      <li><a href="#sec-filer">8. File Manager Mode</a></li>
+      <li><a href="#sec-cli">9. Command-Line &amp; File Manager Integration</a></li>
+      <li><a href="#sec-ini">10. Configuration &amp; Files</a></li>
+    </ul>
+  </aside>
+
+  <main class="main" id="main">
+    <section id="sec-modes">
+      <h2>1. 6 Modes &amp; Overview</h2>
+      <p>PICathunder provides 6 working modes accessible from the top tab bar or keyboard shortcuts.</p>
+      <table>
+        <tr><th>Shortcut</th><th>Mode</th><th>Primary Use</th></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>1</kbd></td><td>View</td><td>Single-image viewing, zoom/pan, translucent backdrop, slideshow</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>2</kbd> / <kbd>Tab</kbd></td><td>Gallery</td><td>Thumbnail grid, multi-select, star rating filter, date/folder grouping</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>3</kbd></td><td>Book</td><td>2-page spread, right-to-left manga order, auto margin trim, archive/PDF reading</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>4</kbd></td><td>Edit</td><td>Crop, straighten, annotations, resize, auto levels</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>5</kbd> / <kbd>V</kbd></td><td>Select</td><td>Side-by-side knockout tournament for culling photos</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>6</kbd></td><td>File Manager</td><td>Dual-window file management and preview</td></tr>
+      </table>
+      <div class="note">Press <kbd>F1</kbd> or <kbd>?</kbd> inside PICathunder to display the quick key overlay. Press <kbd>H</kbd> while it is open to launch this full help file (<code>help_en.html</code>).</div>
+    </section>
+
+    <section id="sec-view">
+      <h2>2. Image View, Zoom &amp; Rotation</h2>
+      <table>
+        <tr><th>Action</th><th>Behavior</th></tr>
+        <tr><td><kbd>←</kbd> / <kbd>→</kbd>, <kbd>Space</kbd>, <kbd>PageUp</kbd> / <kbd>PageDown</kbd></td><td>Previous / Next image (pans when zoomed in)</td></tr>
+        <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Jump to first / last image</td></tr>
+        <tr><td><kbd>Z</kbd> / <kbd>+</kbd>, <kbd>X</kbd> / <kbd>-</kbd>, Mouse Wheel</td><td>Zoom in / out</td></tr>
+        <tr><td><kbd>C</kbd> / <kbd>0</kbd> / Middle-Click</td><td>Toggle Fit-to-Window / 100% actual size</td></tr>
+        <tr><td>Hold <kbd>Shift</kbd></td><td>Temporarily zoom to fit short edge (move mouse or press <kbd>Shift</kbd>+<kbd>Arrows</kbd> to pan)</td></tr>
+        <tr><td>Right-Drag (or Left-Drag while fitted)</td><td>Box-zoom into selected region (repeatable up to 3200%)</td></tr>
+        <tr><td><kbd>L</kbd> / <kbd>R</kbd> (or <kbd>[</kbd> / <kbd>]</kbd>)</td><td>Rotate 90 degrees left / right</td></tr>
+        <tr><td><kbd>F</kbd></td><td>Toggle borderless fullscreen / windowed mode</td></tr>
+        <tr><td><kbd>T</kbd></td><td>Cycle backdrop (translucent, pseudo-transparent capture, checkerboard, opaque black)</td></tr>
+        <tr><td><kbd>I</kbd> / <kbd>B</kbd> / <kbd>N</kbd></td><td>Toggle image info &amp; histogram / filmstrip / folder tree</td></tr>
+        <tr><td><kbd>S</kbd> / <kbd>D</kbd> / <kbd>U</kbd></td><td>Cycle sort order / toggle descending / toggle include subfolders</td></tr>
+        <tr><td><kbd>F6</kbd></td><td>Start / stop slideshow</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>M</kbd></td><td>Move window to next monitor</td></tr>
+        <tr><td><kbd>O</kbd> / <kbd>Ctrl</kbd>+<kbd>,</kbd> / <kbd>Esc</kbd></td><td>Open file / Settings / Exit</td></tr>
+      </table>
+      <h3>Fit-to-Image Compact Window (<code>--fitwin</code>)</h3>
+      <p>Opening an image via <kbd>Middle-Click</kbd> or <kbd>Shift</kbd>+<kbd>Enter</kbd> in File Manager / Gallery, or launching with <code>--fitwin</code>, opens a framed compact window sized to the image.</p>
+    </section>
+
+    <section id="sec-gallery">
+      <h2>3. Gallery &amp; Star Ratings (XMP)</h2>
+      <table>
+        <tr><th>Action</th><th>Behavior</th></tr>
+        <tr><td><kbd>Tab</kbd></td><td>Switch between View mode and Gallery mode</td></tr>
+        <tr><td><kbd>T</kbd></td><td>Toggle justified aspect-ratio layout / square tile grid</td></tr>
+        <tr><td><kbd>G</kbd></td><td>Cycle grouping (None / Month / Day / Year / Folder)</td></tr>
+        <tr><td><kbd>Ctrl</kbd> + Wheel (or <kbd>+</kbd> / <kbd>-</kbd>)</td><td>Resize thumbnails</td></tr>
+        <tr><td><kbd>Space</kbd> / <kbd>Ctrl</kbd>+Click / <kbd>Shift</kbd>+Click</td><td>Select multiple images (click a group header to select the whole group)</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Select all / clear selection</td></tr>
+        <tr><td><kbd>K</kbd> / <kbd>F10</kbd></td><td>Move selected images to the pick folder (<code>_selected</code>)</td></tr>
+      </table>
+      <h3>Star Ratings (Adobe XMP Compatible, 0–5)</h3>
+      <ul>
+        <li>Ratings are embedded into XMP metadata for JPEG files, and saved to sidecar <code>.xmp</code> files for PNG / WebP / RAW and other formats.</li>
+        <li>Use the star filter buttons at the top of Gallery mode to show only images meeting a minimum rating.</li>
+        <li>Current ratings are also shown on the top bar in View mode.</li>
+      </ul>
+    </section>
+
+    <section id="sec-basket">
+      <h2>4. Image Basket &amp; List Files</h2>
+      <p>Collect images across different folders into a temporary tray (Basket) without moving or copying the actual files on disk.</p>
+      <table>
+        <tr><th>Action</th><th>Behavior</th></tr>
+        <tr><td><kbd>Insert</kbd></td><td>Add / remove the current or selected images from the Basket</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>B</kbd></td><td>Show / hide the Basket bar at the bottom</td></tr>
+        <tr><td>Left-Click thumbnail</td><td>Display that image in the viewer</td></tr>
+        <tr><td>Right-Click / <kbd>Ctrl</kbd>+Left-Click thumbnail</td><td>Remove from Basket (original file is untouched)</td></tr>
+        <tr><td>Mouse Wheel on Basket bar</td><td>Scroll horizontally through Basket items</td></tr>
+      </table>
+      <h3>Basket Bar Buttons</h3>
+      <ul>
+        <li><strong>View / List</strong>: Open only the images in the Basket as a Gallery list.</li>
+        <li><strong>Save</strong>: Save the Basket items to a list file (<code>.lst</code> / <code>.txt</code> / <code>.m3u8</code>).</li>
+        <li><strong>Load</strong>: Load a saved list file into the Basket.</li>
+        <li><strong>Clear</strong>: Empty the Basket (the Basket is also cleared automatically on exit).</li>
+      </ul>
+      <h3>Saving &amp; Loading List Files</h3>
+      <ul>
+        <li>From the right-click menu ("Save Current List..." / "Save Selected Images to List..."), you can export the current view (including Similar Image Search results) or selected images as a UTF-8 list file.</li>
+        <li>When saving Similar Image Search results, group headers such as <code># Group 1</code> are inserted automatically.</li>
+        <li>Saved <code>.lst</code> / <code>.txt</code> / <code>.m3u8</code> files and external file manager list files (such as Paper Plane xUI (PPx) ListFiles) can be opened via Open (<kbd>O</kbd>), drag-and-drop, or the command line.</li>
+      </ul>
+    </section>
+
+    <section id="sec-compare">
+      <h2>5. Multi-Compare, Tournament &amp; Similar Search</h2>
+      <h3>Multi-Compare Mode (<kbd>F8</kbd>: 2–4 Images Side by Side)</h3>
+      <table>
+        <tr><th>Action</th><th>Behavior</th></tr>
+        <tr><td><kbd>F8</kbd> or <kbd>2</kbd> / <kbd>3</kbd> / <kbd>4</kbd></td><td>Switch 2 / 3 / 4 panes (<kbd>1</kbd> / <kbd>Enter</kbd> / <kbd>Esc</kbd> to exit)</td></tr>
+        <tr><td><kbd>←</kbd> / <kbd>→</kbd> / Wheel</td><td>Step unlocked panes forward / backward together</td></tr>
+        <tr><td>Hold <kbd>Shift</kbd></td><td>Zoom all panes to short-edge fit (move mouse or <kbd>Shift</kbd>+<kbd>Arrows</kbd> for synced pan)</td></tr>
+        <tr><td><kbd>Shift</kbd>+Click / <kbd>C</kbd> / <kbd>0</kbd></td><td>Toggle 100% actual size across all panes (drag to pan in sync, <kbd>Ctrl</kbd>+Wheel to adjust zoom)</td></tr>
+        <tr><td><kbd>Q</kbd> / <kbd>W</kbd> / <kbd>E</kbd> / <kbd>R</kbd></td><td>Lock / unlock individual panes</td></tr>
+        <tr><td><kbd>Insert</kbd></td><td>Add / remove the focused pane's image to/from the Basket</td></tr>
+        <tr><td><kbd>K</kbd> / <kbd>F10</kbd></td><td>Move the focused pane's image to the pick folder</td></tr>
+      </table>
+
+      <h3>Knockout Tournament Mode (<kbd>V</kbd>)</h3>
+      <table>
+        <tr><th>Action</th><th>Behavior</th></tr>
+        <tr><td><kbd>←</kbd> / <kbd>1</kbd> or <kbd>→</kbd> / <kbd>2</kbd></td><td>Keep Left / Right image (clicking a card also selects it)</td></tr>
+        <tr><td><kbd>Space</kbd> / <kbd>U</kbd></td><td>Keep both / Undo last step</td></tr>
+        <tr><td>Hold <kbd>Shift</kbd> or Right Mouse Button</td><td>Synchronized 100% loupe on both sides (Wheel / <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> to adjust magnification)</td></tr>
+        <tr><td><kbd>Q</kbd> / <kbd>W</kbd></td><td>Lock Left / Right card</td></tr>
+        <tr><td><kbd>K</kbd> / <kbd>Shift</kbd>+<kbd>K</kbd></td><td>Move locked (or left) image to pick folder / move all surviving images</td></tr>
+      </table>
+
+      <h3>Similar Image Search</h3>
+      <ul>
+        <li>Run from the right-click menu (Compare &amp; Search &rarr; Find Similar Images...).</li>
+        <li>Analyzes images in the current folder (up to 4,000 images, excluding archives) using dHash and opens a Gallery view grouped by similarity.</li>
+        <li>A progress bar is shown during scanning; press <kbd>Esc</kbd> to cancel.</li>
+        <li>Results can be saved to a list file from the right-click menu and reopened later.</li>
+      </ul>
+    </section>
+
+    <section id="sec-book">
+      <h2>6. Book Mode &amp; Archives</h2>
+      <p>Read ZIP / CBZ / RAR / CBR / 7z / CB7 / TAR / LZH / EPUB / PDF files directly without extracting them.</p>
+      <table>
+        <tr><th>Action</th><th>Behavior</th></tr>
+        <tr><td><kbd>W</kbd></td><td>Toggle single page / 2-page spread</td></tr>
+        <tr><td><kbd>M</kbd></td><td>Toggle right-to-left (manga) / left-to-right page order</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Shift spread pairing by 1 page</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>W</kbd></td><td>Toggle automatic white margin trim (display only; files are not modified)</td></tr>
+        <tr><td><kbd>A</kbd></td><td>Toggle page-turn animation</td></tr>
+        <tr><td><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>BackSpace</kbd></td><td>Enter archive / exit archive back to folder</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Jump directly to previous / next archive</td></tr>
+      </table>
+    </section>
+
+    <section id="sec-edit">
+      <h2>7. Quick Edit Mode</h2>
+      <table>
+        <tr><th>Action</th><th>Behavior</th></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Y</kbd></td><td>Show crop frame (<kbd>Enter</kbd> or double-click to apply)</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>T</kbd></td><td>Straighten (draw a horizontal or vertical reference line)</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>D</kbd></td><td>Draw tools (line, arrow, rectangle, mosaic, blur, etc.)</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>R</kbd></td><td>Resize</td></tr>
+        <tr><td><kbd>Shift</kbd>+<kbd>U</kbd></td><td>Auto levels</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd></td><td>Batch auto levels (outputs to <code>_autolevel</code> folder; <kbd>Esc</kbd> to cancel)</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td>Undo / Redo</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd> / <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd></td><td>Save As / Copy image to clipboard</td></tr>
+      </table>
+    </section>
+
+    <section id="sec-filer">
+      <h2>8. File Manager Mode</h2>
+      <p>Start via <kbd>Ctrl</kbd>+<kbd>6</kbd> or <code>--filer</code>. Opening a second File Manager window (<kbd>Shift</kbd>+<kbd>N</kbd>) automatically links both windows as a dual-pane pair.</p>
+      <table>
+        <tr><th>Action</th><th>Behavior</th></tr>
+        <tr><td><kbd>Enter</kbd> / <kbd>Shift</kbd>+<kbd>Enter</kbd></td><td>Open in compact window (<code>--fitwin</code>) / open in the same window</td></tr>
+        <tr><td><kbd>C</kbd> / <kbd>M</kbd> / <kbd>D</kbd> / <kbd>R</kbd></td><td>Copy / Move / Delete / Rename</td></tr>
+        <tr><td><kbd>K</kbd> / <kbd>L</kbd> / <kbd>F</kbd></td><td>New folder / Drive selector / Incremental search (Migemo supported)</td></tr>
+        <tr><td><kbd>Space</kbd> / <kbd>*</kbd></td><td>Toggle mark / Invert marks</td></tr>
+        <tr><td><kbd>Tab</kbd></td><td>Switch focus to the paired window</td></tr>
+      </table>
+    </section>
+
+    <section id="sec-cli">
+      <h2>9. Command-Line &amp; File Manager Integration</h2>
+      <p>PICathunder integrates with external file managers (Total Commander, Directory Opus, afxw, Tablacus Explorer, XYplorer, Paper Plane xUI (PPx), Windows Explorer, etc.) through command-line options and the On-Exit Command.</p>
+
+      <h3>Common Command-Line Options</h3>
+      <table>
+        <tr><th>Option</th><th>Behavior</th></tr>
+        <tr><td><code>"C:\path\photo.jpg"</code></td><td>Open the specified image or archive (passing multiple paths opens only those files)</td></tr>
+        <tr><td><code>"C:\path\favorites.lst"</code></td><td>Open a list file (<code>.lst</code> / <code>.txt</code> / <code>.m3u8</code> / <code>.rsp</code>, etc.)</td></tr>
+        <tr><td><code>@"C:\path\list.txt"</code></td><td>Open a response file (plain text with one file path per line)</td></tr>
+        <tr><td><code>--list "file"</code></td><td>Open the file as a list file regardless of its extension</td></tr>
+        <tr><td><code>--gallery</code></td><td>Start in Gallery (thumbnail grid) mode</td></tr>
+        <tr><td><code>--fitwin</code> / <code>-fitwin</code></td><td>Open in a framed compact window fitted to the image size</td></tr>
+        <tr><td><code>--filer</code></td><td>Start in File Manager mode</td></tr>
+        <tr><td><code>--opaque</code></td><td>Start with an opaque black backdrop</td></tr>
+        <tr><td><code>--new-window</code></td><td>Ignore single-instance mode and launch a new window</td></tr>
+        <tr><td><code>--monitor &lt;index|cursor|primary&gt;</code></td><td>Specify the target monitor on startup</td></tr>
+        <tr><td><code>--on-exit "command"</code></td><td>Run a command on exit with <code>%s</code> / <code>%1</code> replaced by the last viewed file path</td></tr>
+      </table>
+
+      <h3>Integration 1: Launching PICathunder from Your File Manager</h3>
+      <ul>
+        <li>Register <code>picathunder.exe</code> as an external viewer, file association, or user command in your file manager and pass the selected file path as an argument.</li>
+        <li><strong>Viewing only selected files</strong>: Pass multiple file paths directly as arguments, or pass a temporary list file exported by your file manager using <code>@"listfile"</code> or <code>--list "listfile"</code>.</li>
+        <li>List files contain one path per line and support UTF-8, UTF-16LE, and system ANSI encodings. Lines starting with <code>#</code> or <code>;</code> are ignored as comments, and quoted paths or trailing metadata (such as PPx ListFile lines) are handled automatically.</li>
+        <li>Combine with <code>--gallery</code> to start directly in thumbnail view, or <code>--fitwin</code> to open in a compact window.</li>
+      </ul>
+
+      <h3>Integration 2: Syncing Your File Manager Cursor on Exit (On-Exit Command)</h3>
+      <p>Normally, when you open an image from a file manager, flip through dozens of images, and close the viewer, the file manager's cursor stays on the first image you opened.</p>
+      <p>By setting "On-Exit Command" in Settings (<kbd>Ctrl</kbd>+<kbd>,</kbd>, stored as <code>OnExitCommand</code> in <code>picathunder.ini</code>) or passing <code>--on-exit</code>, PICathunder replaces <code>%s</code> (or <code>%1</code>) with the <strong>full path of the last viewed file</strong> (or the archive file itself while browsing inside an archive) and executes the command when closing.</p>
+      <ul>
+        <li><strong>Execution Condition (<code>OnExitCondition</code>)</strong>: In Settings, choose "Always", "Only if target app is running", or "Only if target app is NOT running". Choosing "Only if running" avoids launching your file manager unexpectedly when you open images from Windows Explorer or elsewhere.</li>
+        <li><strong>Command-Line Override</strong>: If both <code>OnExitCommand</code> in <code>picathunder.ini</code> and <code>--on-exit</code> are provided, <code>--on-exit</code> takes precedence for that session. This makes it easy to use PICathunder with multiple file managers without changing your INI file.</li>
+        <li><strong>Executable Path</strong>: If the file manager executable in the examples below is not in your system <code>PATH</code>, specify its full path (for example, <code>"C:\Program Files\...\app.exe" ...</code>).</li>
+      </ul>
+      <table>
+        <tr><th>File Manager Example</th><th>On-Exit Command Example</th></tr>
+        <tr><td>Paper Plane xUI (PPx)</td><td><code>ppcw.exe -r -k *jumppath "%s" -entry</code></td></tr>
+        <tr><td>Total Commander</td><td><code>TOTALCMD64.EXE /O /S /L="%s"</code></td></tr>
+        <tr><td>Directory Opus</td><td><code>dopusrt.exe /cmd Go "%s" NEWTAB=findexisting</code></td></tr>
+        <tr><td>afxw</td><td><code>AFXW.EXE -L"%s"</code></td></tr>
+        <tr><td>Tablacus Explorer</td><td><code>TE64.exe "%s"</code></td></tr>
+        <tr><td>XYplorer</td><td><code>XYplorer.exe /select="%s"</code></td></tr>
+        <tr><td>Windows Explorer</td><td><code>explorer.exe /select,"%s"</code></td></tr>
+      </table>
+
+      <h3>Command-Line Examples</h3>
+      <pre># Open a list file directly in Gallery mode
+picathunder.exe --gallery "C:\path\favorites.lst"
+picathunder.exe --list "C:\path\similar_images.lst" --gallery
+picathunder.exe @"C:\path\selected_files.txt"
+
+# Open in a compact window fitted to the image
+picathunder.exe --fitwin "C:\path\photo.jpg"
+
+# Sync file manager cursor on exit (e.g. Total Commander / PPx)
+picathunder.exe --on-exit "TOTALCMD64.EXE /O /S /L=\"%s\"" "C:\path\photo.jpg"
+picathunder.exe --on-exit "ppcw.exe -r -k *jumppath \"%s\" -entry" "C:\path\photo.jpg"</pre>
+    </section>
+
+    <section id="sec-ini">
+      <h2>10. Configuration &amp; Files</h2>
+      <ul>
+        <li>Settings are saved to <code>picathunder.ini</code> in the same folder as the executable (portable; no registry required).</li>
+        <li>When disk thumbnail caching is enabled, <code>thumbcache.db</code> is created in the same folder.</li>
+        <li>Keep the help files (<code>help_en.html</code> for English UI, <code>help_ja.html</code> for Japanese UI) in the same folder as the executable to open them anytime from the right-click menu or <kbd>F1</kbd> &rarr; <kbd>H</kbd>.</li>
+      </ul>
+    </section>
+  </main>
+</div>
+
+<script>
+(function () {
+  var searchBox = document.getElementById('searchBox');
+  var statusEl = document.getElementById('searchStatus');
+  var sections = Array.prototype.slice.call(document.querySelectorAll('main section'));
+  var tocLinks = Array.prototype.slice.call(document.querySelectorAll('#toc a'));
+  var themeBtn = document.getElementById('themeBtn');
+
+  var origHtml = sections.map(function (s) { return s.innerHTML; });
+
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function highlightNode(node, re) {
+    if (node.nodeType === 3) {
+      var val = node.nodeValue;
+      if (!val || !re.test(val)) return;
+      re.lastIndex = 0;
+      var frag = document.createDocumentFragment();
+      var last = 0, m;
+      while ((m = re.exec(val)) !== null) {
+        if (m.index > last) frag.appendChild(document.createTextNode(val.slice(last, m.index)));
+        var mk = document.createElement('mark');
+        mk.textContent = m[0];
+        frag.appendChild(mk);
+        last = m.index + m[0].length;
+        if (m[0].length === 0) break;
+      }
+      if (last < val.length) frag.appendChild(document.createTextNode(val.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    } else if (node.nodeType === 1 && node.tagName !== 'SCRIPT' && node.tagName !== 'STYLE' && node.tagName !== 'MARK') {
+      var children = Array.prototype.slice.call(node.childNodes);
+      for (var i = 0; i < children.length; i++) highlightNode(children[i], re);
+    }
+  }
+
+  function applySearch() {
+    var q = (searchBox.value || '').trim();
+    var terms = q ? q.split(/\s+/).filter(Boolean) : [];
+    var hitSections = 0;
+
+    for (var i = 0; i < sections.length; i++) {
+      sections[i].innerHTML = origHtml[i];
+      if (terms.length === 0) {
+        sections[i].classList.remove('hidden');
+        hitSections++;
+        continue;
+      }
+      var text = sections[i].textContent.toLowerCase();
+      var ok = true;
+      for (var t = 0; t < terms.length; t++) {
+        if (text.indexOf(terms[t].toLowerCase()) === -1) { ok = false; break; }
+      }
+      if (ok) {
+        sections[i].classList.remove('hidden');
+        hitSections++;
+        var re = new RegExp('(' + terms.map(escapeRegExp).join('|') + ')', 'gi');
+        highlightNode(sections[i], re);
+      } else {
+        sections[i].classList.add('hidden');
+      }
+    }
+
+    if (terms.length === 0) {
+      statusEl.textContent = '';
+    } else {
+      statusEl.textContent = hitSections + ' / ' + sections.length + ' sections matched';
+    }
+  }
+
+  searchBox.addEventListener('input', applySearch);
+
+  themeBtn.addEventListener('click', function () {
+    document.body.classList.toggle('light');
+  });
+
+  tocLinks.forEach(function (a) {
+    a.addEventListener('click', function () {
+      tocLinks.forEach(function (x) { x.classList.remove('active'); });
+      a.classList.add('active');
+    });
+  });
+})();
+</script>
+</body>
+</html>

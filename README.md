@@ -2,9 +2,9 @@
   <img src="assets/logo.png" alt="PICathunder Logo" width="820">
 </p>
 
-# <img src="assets/icon.png" alt="" width="30" align="absmiddle"> PICathunder (v0.1.6)
+# <img src="assets/icon.png" alt="" width="30" align="absmiddle"> PICathunder
 
-[English README](README_EN.md)
+[English README](README_en.md)
 
 **単体実行・Win32 C ネイティブで軽快に動く、Windows 64bit 向け 6 モード統合画像ビューアです。**  
 「表示」「サムネイル」「読書（見開き・書庫・PDF）」「編集」「写真勝ち抜き選別」「ファイラ」の 6 モードを 1 つの実行ファイルに凝縮し、Picasa 風の半透明オーバーレイ、`libjpeg-turbo`＋並列先読み＋SQLite サムネイルキャッシュ、RAW 高速プレビュー、ICC カラーマネジメント、64bit Susie プラグイン（`*.sph`）、Paper Plane xUI (PPx) 等の外部ファイラ連携に対応しています。

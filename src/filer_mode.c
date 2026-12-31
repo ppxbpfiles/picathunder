@@ -2027,7 +2027,7 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
             SetTextColor(hdc, RGB(130, 225, 175));
         } else {
             wcscpy(ptxt, L_(L"\u76F8\u624B\u7A93: \u306A\u3057  (Shift+N \u3067\u76F8\u624B\u7A93\u3092\u8D77\u52D5 / 2\u679A\u76EE\u3092\u958B\u304F\u3068\u81EA\u52D5\u9023\u52D5)",
-                            L"Partner: None  (Shift+N to open a partner filer window)"));
+                            L"Partner: None  (Shift+N to open a partner File Manager window)"));
             SetTextColor(hdc, RGB(165, 175, 198));
         }
         ptxt[MAX_PATH * 2 + 63] = L'\0';

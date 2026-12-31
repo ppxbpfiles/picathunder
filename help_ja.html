@@ -160,7 +160,7 @@
       <li><a href="#sec-book">6. 読書モードと書庫閲覧</a></li>
       <li><a href="#sec-edit">7. 簡易編集モード</a></li>
       <li><a href="#sec-filer">8. ファイラモード</a></li>
-      <li><a href="#sec-cli">9. コマンドライン引数とPPx連携</a></li>
+      <li><a href="#sec-cli">9. コマンドライン引数とファイラ連携</a></li>
       <li><a href="#sec-ini">10. 設定ファイルとファイル構成</a></li>
     </ul>
   </aside>
@@ -178,7 +178,7 @@
         <tr><td><kbd>Ctrl</kbd>+<kbd>5</kbd> / <kbd>V</kbd></td><td>選別 (Select)</td><td>2 画面の勝ち抜き比較による写真選別</td></tr>
         <tr><td><kbd>Ctrl</kbd>+<kbd>6</kbd></td><td>ファイラ (Filer)</td><td>2 窓連携対応のファイル操作・プレビュー</td></tr>
       </table>
-      <div class="note">アプリ内で <kbd>F1</kbd> または <kbd>?</kbd> を押すと簡易キー一覧が表示されます。そのまま <kbd>H</kbd> を押すとこの詳細ヘルプ（<code>help.html</code>）が開きます。</div>
+      <div class="note">アプリ内で <kbd>F1</kbd> または <kbd>?</kbd> を押すと簡易キー一覧が表示されます。そのまま <kbd>H</kbd> を押すとこの詳細ヘルプ（<code>help_ja.html</code>）が開きます。</div>
     </section>
 
     <section id="sec-view">
@@ -246,7 +246,7 @@
       <ul>
         <li>右クリックメニューの「現在の一覧をリスト保存...」「選択画像をリスト保存...」から、類似画像検索の結果や選択画像だけを UTF-8 のリストファイルに保存できます。</li>
         <li>類似画像検索の結果を保存すると、グループごとに <code># Group 1</code> のようなコメント行が自動で入ります。</li>
-        <li>保存した <code>.lst</code> / <code>.txt</code> / <code>.m3u8</code> や PPx の ListFile は、ファイルを開く（<kbd>O</kbd>）、ドラッグ＆ドロップ、またはコマンドラインからそのまま読み込めます。</li>
+        <li>保存した <code>.lst</code> / <code>.txt</code> / <code>.m3u8</code> や外部ファイラのリストファイル（Paper Plane xUI (PPx) の ListFile など）は、ファイルを開く（<kbd>O</kbd>）、ドラッグ＆ドロップ、またはコマンドラインからそのまま読み込めます。</li>
       </ul>
     </section>
 
@@ -327,10 +327,15 @@
     </section>
 
     <section id="sec-cli">
-      <h2>9. コマンドライン引数とPPx連携</h2>
+      <h2>9. コマンドライン引数とファイラ連携</h2>
+      <p>PICathunder はコマンドライン引数と終了時コマンドを使うことで、普段使っている外部ファイラ（Total Commander、Directory Opus、あふw、Tablacus Explorer、XYplorer、Paper Plane xUI (PPx)、Windows エクスプローラー等）と組み合わせて使えます。</p>
+
+      <h3>主なコマンドライン引数</h3>
       <table>
         <tr><th>引数</th><th>動作</th></tr>
-        <tr><td><code>"C:\path\favorites.lst"</code></td><td>リストファイル（<code>.lst</code> / <code>.txt</code> / <code>.m3u8</code> / <code>.rsp</code> / PPx ListFile）を開く</td></tr>
+        <tr><td><code>"C:\path\photo.jpg"</code></td><td>指定した画像や書庫を開く（複数指定するとそのファイル群だけを表示）</td></tr>
+        <tr><td><code>"C:\path\favorites.lst"</code></td><td>リストファイル（<code>.lst</code> / <code>.txt</code> / <code>.m3u8</code> / <code>.rsp</code> 等）を開く</td></tr>
+        <tr><td><code>@"C:\path\list.txt"</code></td><td>レスポンスファイル（ファイルパスを 1 行ずつ並べたテキスト）を開く</td></tr>
         <tr><td><code>--list "file"</code></td><td>拡張子に関係なくリストファイルとして開く</td></tr>
         <tr><td><code>--gallery</code></td><td>起動時にギャラリー（サムネイル一覧）画面で開く</td></tr>
         <tr><td><code>--fitwin</code> / <code>-fitwin</code></td><td>画像サイズに合わせた枠付き縮小ウィンドウで開く</td></tr>
@@ -340,11 +345,46 @@
         <tr><td><code>--monitor &lt;番号|cursor|primary&gt;</code></td><td>起動モニターを指定</td></tr>
         <tr><td><code>--on-exit "コマンド"</code></td><td>終了時に最後に見ていたファイルパス（<code>%s</code> / <code>%1</code>）を渡してコマンドを実行</td></tr>
       </table>
-      <h3>使用例</h3>
-      <pre>picathunder.exe --gallery "C:\path\favorites.lst"
+
+      <h3>連携 1：ファイラから PICathunder を起動する</h3>
+      <ul>
+        <li>お使いのファイラの「外部ビューア」「プログラムの関連付け」「ユーザーコマンド」などに <code>picathunder.exe</code> を登録し、選択中のファイルパスを引数として渡します。</li>
+        <li><strong>複数の選択画像だけを見たい場合</strong>: 複数パスをそのまま引数に並べて渡すか、ファイラが書き出した一時ファイル一覧を <code>@"リストファイル"</code> または <code>--list "リストファイル"</code> で渡します。</li>
+        <li>リストファイルは 1 行 1 パス形式で、文字コードは UTF-8 / UTF-16LE / Shift_JIS に対応しています。<code>#</code> や <code>;</code> で始まる行はコメントとして無視され、ダブルクォートで囲まれたパスや付加情報付きの行（PPx の ListFile 形式等）もそのまま読み込めます。</li>
+        <li><code>--gallery</code> を付けるとサムネイル一覧から開始、<code>--fitwin</code> を付けると画像サイズに合わせた小窓で開始できます。</li>
+      </ul>
+
+      <h3>連携 2：閉じたときにファイラのカーソルを同期する（終了時コマンド）</h3>
+      <p>ファイラから画像を開いて何十枚もめくったあとにビューアを閉じると、通常はファイラ側のカーソルは「最初に開いた画像」の位置に残ったままになります。</p>
+      <p>設定画面（<kbd>Ctrl</kbd>+<kbd>,</kbd>）の「終了時コマンド」（<code>picathunder.ini</code> の <code>OnExitCommand</code>）または起動引数 <code>--on-exit</code> を設定しておくと、PICathunder を閉じたタイミングで<strong>最後に見ていたファイル（書庫閲覧時は書庫本体）のフルパス</strong>を <code>%s</code>（または <code>%1</code>）に置き換えて指定コマンドを実行します。</p>
+      <ul>
+        <li><strong>実行条件（<code>OnExitCondition</code>）</strong>: 設定画面で「常に実行」「指定ソフトが起動中のときのみ」「未起動のときのみ」を選べます。普段はエクスプローラーなど別の場所からも画像を開く場合、「起動中のときのみ」にしておくと、そのファイラが起動していないときに勝手にファイラが開くのを防げます。</li>
+        <li><strong>コマンドライン指定の優先</strong>: <code>picathunder.ini</code> の <code>OnExitCommand</code> と起動引数 <code>--on-exit</code> の両方がある場合は、その回だけ <code>--on-exit</code> が優先されます。複数のファイラを使い分ける場合は、各ファイラ側の呼び出しコマンドに <code>--on-exit</code> を書いておくと設定を書き換えずに使い分けられます。</li>
+        <li><strong>実行ファイルのパス</strong>: 下の例で実行ファイル名だけ書いている箇所は、そのファイラに PATH が通っていない場合、フルパス（例: <code>"C:\Tools\...\app.exe" ...</code>）で指定してください。</li>
+      </ul>
+      <table>
+        <tr><th>ファイラ例</th><th>終了時コマンドの設定例</th></tr>
+        <tr><td>Paper Plane xUI (PPx)</td><td><code>ppcw.exe -r -k *jumppath "%s" -entry</code></td></tr>
+        <tr><td>Total Commander</td><td><code>TOTALCMD64.EXE /O /S /L="%s"</code></td></tr>
+        <tr><td>Directory Opus</td><td><code>dopusrt.exe /cmd Go "%s" NEWTAB=findexisting</code></td></tr>
+        <tr><td>あふw</td><td><code>AFXW.EXE -L"%s"</code></td></tr>
+        <tr><td>Tablacus Explorer</td><td><code>TE64.exe "%s"</code></td></tr>
+        <tr><td>XYplorer</td><td><code>XYplorer.exe /select="%s"</code></td></tr>
+        <tr><td>Windows エクスプローラー</td><td><code>explorer.exe /select,"%s"</code></td></tr>
+      </table>
+
+      <h3>コマンドライン使用例</h3>
+      <pre># リストファイルをサムネイル一覧で開く
+picathunder.exe --gallery "C:\path\favorites.lst"
 picathunder.exe --list "C:\path\similar_images.lst" --gallery
+picathunder.exe @"C:\path\selected_files.txt"
+
+# 画像サイズに合わせた小窓で開く
 picathunder.exe --fitwin "C:\path\photo.jpg"
-picathunder.exe --on-exit "ppcw.exe -c *jumppath \"%s\"" "C:\path\photo.jpg"</pre>
+
+# 終了時にファイラのカーソルを最後の画像へ同期する（例：Total Commander / PPx）
+picathunder.exe --on-exit "TOTALCMD64.EXE /O /S /L=\"%s\"" "C:\path\photo.jpg"
+picathunder.exe --on-exit "ppcw.exe -r -k *jumppath \"%s\" -entry" "C:\path\photo.jpg"</pre>
     </section>
 
     <section id="sec-ini">
@@ -352,7 +392,7 @@ picathunder.exe --on-exit "ppcw.exe -c *jumppath \"%s\"" "C:\path\photo.jpg"</pr
       <ul>
         <li>設定は実行ファイルと同じフォルダの <code>picathunder.ini</code> に保存されます（レジストリ不使用、ポータブル動作）。</li>
         <li>サムネイルのディスクキャッシュを有効にした場合、同じフォルダに <code>thumbcache.db</code> が作成されます。</li>
-        <li>このヘルプファイル（<code>help.html</code>）を実行ファイルと同じフォルダに置いておくと、アプリ内の右クリックメニューまたは <kbd>F1</kbd> → <kbd>H</kbd> からいつでも開けます。</li>
+        <li>ヘルプファイル（日本語 UI 用 <code>help_ja.html</code>、英語 UI 用 <code>help_en.html</code>）を実行ファイルと同じフォルダに置いておくと、アプリ内の右クリックメニューまたは <kbd>F1</kbd> → <kbd>H</kbd> からいつでも開けます。</li>
       </ul>
     </section>
   </main>
