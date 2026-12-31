@@ -13,6 +13,7 @@
 #include "img_edit.h"
 #include "settings_dlg.h"
 #include "shell_menu.h"
+#include "gamepad.h"
 #include <math.h>
 #include <commdlg.h>
 #include <objbase.h>
@@ -158,6 +159,12 @@ enum {
     IDM_BASKET_ADD       = 2134,
     IDM_BASKET_OPEN      = 2135,
     IDM_BASKET_SAVE      = 2136,
+    IDM_SEARCH_EXIF      = 2200,
+    IDM_SEARCH_COLOR     = 2201,
+    IDM_BATCH_THUMBS     = 2202,
+    IDM_FOLDER_DFS_NEXT  = 2203,
+    IDM_FOLDER_DFS_PREV  = 2204,
+    IDM_HIST_MODE        = 2205,
     IDM_BASKET_LOAD      = 2137,
     IDM_BASKET_CLEAR     = 2138,
     IDM_SAVE_LIST        = 2139,
@@ -390,6 +397,15 @@ typedef struct AppState {
     double      last_nav_ms;
     int         last_nav_dir;     /* +1=forward, -1=backward for directional prefetch */
     int         rapid_nav_active;
+    DWORD       nav_done_tick;
+    int         nav_done_valid;
+    DWORD       nav_keyup_tick;
+    int         nav_keyup_valid;
+    WPARAM      nav_hold_vk;        /* Currently held nav key driven by self-timer */
+    double      nav_hold_next_ms;   /* Next repeat time in ms */
+    WPARAM      nav_hold_last_vk;   /* Last released nav key */
+    double      nav_hold_release_ms;/* Time when nav_hold_vk was released */
+    int         nav_from_timer;     /* 1 while dispatching synthetic timer repeat */
     int         thumb_prefetch_pending;
     int         loaded_is_preview; /* 1=showing instant thumbnail preview, awaiting async full-res swap */
     wchar_t     pending_full_path[MAX_PATH * 2];
@@ -653,6 +669,9 @@ typedef struct AppState {
     int         hist_src_w;
     int         hist_src_h;
     int         hist_valid;
+    int         hist_mode;         /* 0=RGB+Luma blended overlay, 1=RGB 3-row parade */
+    wchar_t     last_exif_query[256];
+    COLORREF    last_color_query;
 
     /* 2-4 image multi-compare mode (F8) */
     int         multi_count;      /* 0=OFF, 2, 3, 4 */
@@ -940,7 +959,8 @@ static void load_settings(void)
     img_loader_set_use_builtin_pdf(g_app.use_builtin_pdf);
     g_app.single_instance = GetPrivateProfileIntW(L"picathunder", L"SingleInstance", 0, ini) ? 1 : 0;
     color_mgmt_set_enabled(g_app.color_mgmt);
-    g_app.disk_thumb_cache = GetPrivateProfileIntW(L"picathunder", L"DiskThumbCache", 1, ini) ? 1 : 0;
+    g_app.disk_thumb_cache = GetPrivateProfileIntW(L"picathunder", L"DiskThumbCache", 1, ini);
+    if (g_app.disk_thumb_cache < 0 || g_app.disk_thumb_cache > 2) g_app.disk_thumb_cache = 1;
     g_app.watch_enabled = GetPrivateProfileIntW(L"picathunder", L"WatchFolder", 1, ini) ? 1 : 0;
     {
         int si = (int)GetPrivateProfileIntW(L"picathunder", L"SlideIntervalMs", 3000, ini);
@@ -1162,7 +1182,8 @@ static void save_settings(void)
     WritePrivateProfileStringW(L"picathunder", L"UseDirect2D", g_app.use_d2d ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"UseBuiltinPdf", g_app.use_builtin_pdf ? L"1" : L"0", ini);
     WritePrivateProfileStringW(L"picathunder", L"SingleInstance", g_app.single_instance ? L"1" : L"0", ini);
-    WritePrivateProfileStringW(L"picathunder", L"DiskThumbCache", g_app.disk_thumb_cache ? L"1" : L"0", ini);
+    WritePrivateProfileStringW(L"picathunder", L"DiskThumbCache",
+        g_app.disk_thumb_cache == 2 ? L"2" : (g_app.disk_thumb_cache == 1 ? L"1" : L"0"), ini);
     WritePrivateProfileStringW(L"picathunder", L"WatchFolder", g_app.watch_enabled ? L"1" : L"0", ini);
     _snwprintf(num, 15, L"%d", g_app.slide_interval_ms);
     WritePrivateProfileStringW(L"picathunder", L"SlideIntervalMs", num, ini);
@@ -3298,6 +3319,24 @@ static void exit_zip_to_parent_folder(void)
     InvalidateRect(g_app.hwnd, NULL, FALSE);
 }
 
+static int is_nav_repeat_key(WPARAM vk)
+{
+    return (vk == VK_RIGHT || vk == VK_LEFT || vk == VK_SPACE || vk == VK_BACK ||
+            vk == VK_NEXT  || vk == VK_PRIOR);
+}
+
+static void flush_nav_keydown_queue(HWND hwnd, WPARAM only_vk)
+{
+    MSG qmsg;
+    while (PeekMessageW(&qmsg, hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE)) {
+        if ((only_vk ? (qmsg.wParam == only_vk) : is_nav_repeat_key(qmsg.wParam))) {
+            PeekMessageW(&qmsg, hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
+        } else {
+            break;
+        }
+    }
+}
+
 static void navigate_dir_ex(int delta, int force_single)
 {
     int step = 1;
@@ -3347,15 +3386,11 @@ static void navigate_dir_ex(int delta, int force_single)
 
     while (tried < g_app.dir_count) {
         if (load_image_file(g_app.dir_entries[target].path, 0)) {
-            /* Force immediate paint so WM_KEYDOWN auto-repeat never starves WM_PAINT */
+            /* Force immediate paint, drop buffered nav keydowns, and stamp completion time */
             UpdateWindow(g_app.hwnd);
-            if (g_app.rapid_nav_active) {
-                MSG qmsg;
-                while (PeekMessageW(&qmsg, g_app.hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_NOREMOVE) &&
-                       (qmsg.lParam & 0x40000000)) {
-                    PeekMessageW(&qmsg, g_app.hwnd, WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE);
-                }
-            }
+            flush_nav_keydown_queue(g_app.hwnd, 0);
+            g_app.nav_done_tick = GetTickCount();
+            g_app.nav_done_valid = 1;
             return;
         }
         target = (target + (delta > 0 ? 1 : -1) + g_app.dir_count) % g_app.dir_count;
@@ -5261,6 +5296,16 @@ static void draw_info_overlay(HDC hdc, int cw, int ch)
             _snwprintf(lines[nlines++], 159, L"\u64AE\u5F71: %ls", g_app.cur_exif.datetime);
         if (g_app.cur_exif.exposure[0] && nlines < 10)
             _snwprintf(lines[nlines++], 159, L"EXIF: %ls", g_app.cur_exif.exposure);
+        if (g_app.cur_exif.comment[0] && nlines < 10) {
+            wchar_t cprev[140];
+            size_t ci;
+            wcsncpy(cprev, g_app.cur_exif.comment, 139);
+            cprev[139] = L'\0';
+            for (ci = 0; cprev[ci]; ci++) {
+                if (cprev[ci] == L'\r' || cprev[ci] == L'\n' || cprev[ci] == L'\t') cprev[ci] = L' ';
+            }
+            _snwprintf(lines[nlines++], 159, L"WinComment: %ls", cprev);
+        }
     }
 
     SelectObject(hdc, g_app.hfont_small);
@@ -5274,7 +5319,7 @@ static void draw_info_overlay(HDC hdc, int cw, int ch)
     if (max_w < 256) max_w = 256;
 
     SetRect(&card, card_x, 30, card_x + max_w + pad_x * 2,
-            30 + nlines * line_h + pad_y * 2 + (g_app.hist_valid ? (hist_h + 10) : 0));
+            30 + nlines * line_h + pad_y * 2 + (g_app.hist_valid ? ((g_app.hist_mode ? (hist_h + 24) : hist_h) + 10) : 0));
     fill_alpha_rect(hdc, &card, RGB(14, 16, 22), 210);
 
     {
@@ -5296,15 +5341,17 @@ static void draw_info_overlay(HDC hdc, int cw, int ch)
         DrawTextW(hdc, lines[i], -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
 
-    /* RGB + Luminance histogram */
+    /* Enhanced RGB + Luminance histogram (mode 0: additive RGB blend, mode 1: 3-row RGB parade; Shift+I to toggle) */
     if (g_app.hist_valid) {
         RECT hr;
         uint32_t max_v = 1;
-        int bx, k;
+        int bx, by, k, hw, hh;
+        int h_draw = g_app.hist_mode ? (hist_h + 24) : hist_h;
         SetRect(&hr, card.left + pad_x, card.top + pad_y + nlines * line_h + 6,
-                card.left + pad_x + 256, card.top + pad_y + nlines * line_h + 6 + hist_h);
+                card.left + pad_x + 256, card.top + pad_y + nlines * line_h + 6 + h_draw);
         if (hr.right > card.right - pad_x) hr.right = card.right - pad_x;
-        fill_alpha_rect(hdc, &hr, RGB(8, 10, 14), 230);
+        hw = hr.right - hr.left;
+        hh = hr.bottom - hr.top;
 
         for (k = 2; k < 254; k++) {
             if (g_app.hist_r[k] > max_v) max_v = g_app.hist_r[k];
@@ -5312,31 +5359,72 @@ static void draw_info_overlay(HDC hdc, int cw, int ch)
             if (g_app.hist_b[k] > max_v) max_v = g_app.hist_b[k];
             if (g_app.hist_l[k] > max_v) max_v = g_app.hist_l[k];
         }
-        {
-            HPEN pr = CreatePen(PS_SOLID, 1, RGB(215, 65, 65));
-            HPEN pg = CreatePen(PS_SOLID, 1, RGB(65, 200, 95));
-            HPEN pb = CreatePen(PS_SOLID, 1, RGB(75, 135, 235));
-            HPEN pl = CreatePen(PS_SOLID, 1, RGB(220, 225, 235));
-            HGDIOBJ op = SelectObject(hdc, pl);
-            int hw = hr.right - hr.left;
-            for (bx = 0; bx < hw; bx++) {
-                int bin = (bx * 255) / (hw > 1 ? (hw - 1) : 1);
-                int x = hr.left + bx;
-                int bh_l = (int)((uint64_t)g_app.hist_l[bin] * (uint64_t)(hist_h - 4) / max_v);
-                int bh_r = (int)((uint64_t)g_app.hist_r[bin] * (uint64_t)(hist_h - 4) / max_v);
-                int bh_g = (int)((uint64_t)g_app.hist_g[bin] * (uint64_t)(hist_h - 4) / max_v);
-                int bh_b = (int)((uint64_t)g_app.hist_b[bin] * (uint64_t)(hist_h - 4) / max_v);
-                if (bh_l > hist_h - 4) bh_l = hist_h - 4;
-                if (bh_r > hist_h - 4) bh_r = hist_h - 4;
-                if (bh_g > hist_h - 4) bh_g = hist_h - 4;
-                if (bh_b > hist_h - 4) bh_b = hist_h - 4;
-                if (bh_l > 0) { SelectObject(hdc, pl); MoveToEx(hdc, x, hr.bottom - 1, NULL); LineTo(hdc, x, hr.bottom - 1 - bh_l); }
-                if (bh_r > 0) { SelectObject(hdc, pr); MoveToEx(hdc, x, hr.bottom - 1 - bh_r, NULL); LineTo(hdc, x, hr.bottom - 1 - bh_r - 2); }
-                if (bh_g > 0) { SelectObject(hdc, pg); MoveToEx(hdc, x, hr.bottom - 1 - bh_g, NULL); LineTo(hdc, x, hr.bottom - 1 - bh_g - 2); }
-                if (bh_b > 0) { SelectObject(hdc, pb); MoveToEx(hdc, x, hr.bottom - 1 - bh_b, NULL); LineTo(hdc, x, hr.bottom - 1 - bh_b - 2); }
+
+        if (hw > 8 && hh > 8) {
+            BITMAPINFO bmi;
+            uint32_t *pix = (uint32_t *)calloc((size_t)hw * (size_t)hh, sizeof(uint32_t));
+            if (pix) {
+                for (by = 0; by < hh; by++) {
+                    for (bx = 0; bx < hw; bx++) {
+                        int is_grid = (bx == hw / 4 || bx == hw / 2 || bx == (hw * 3) / 4);
+                        pix[by * hw + bx] = is_grid ? 0x001E222Cu : 0x000A0C12u;
+                    }
+                }
+                if (g_app.hist_mode == 0) {
+                    for (bx = 0; bx < hw; bx++) {
+                        int bin = (bx * 255) / (hw > 1 ? (hw - 1) : 1);
+                        int bh_r = (int)((uint64_t)g_app.hist_r[bin] * (uint64_t)(hh - 3) / max_v);
+                        int bh_g = (int)((uint64_t)g_app.hist_g[bin] * (uint64_t)(hh - 3) / max_v);
+                        int bh_b = (int)((uint64_t)g_app.hist_b[bin] * (uint64_t)(hh - 3) / max_v);
+                        int bh_l = (int)((uint64_t)g_app.hist_l[bin] * (uint64_t)(hh - 3) / max_v);
+                        if (bh_r > hh - 2) bh_r = hh - 2;
+                        if (bh_g > hh - 2) bh_g = hh - 2;
+                        if (bh_b > hh - 2) bh_b = hh - 2;
+                        if (bh_l > hh - 2) bh_l = hh - 2;
+                        for (by = 0; by < hh; by++) {
+                            int y_from_bot = hh - 1 - by;
+                            uint32_t c = pix[by * hw + bx];
+                            int r = (int)((c >> 16) & 0xFF);
+                            int g = (int)((c >> 8) & 0xFF);
+                            int b = (int)(c & 0xFF);
+                            if (y_from_bot <= bh_r) r = (r + 175 > 255) ? 255 : (r + 175);
+                            if (y_from_bot <= bh_g) g = (g + 165 > 255) ? 255 : (g + 165);
+                            if (y_from_bot <= bh_b) b = (b + 190 > 255) ? 255 : (b + 190);
+                            if (y_from_bot == bh_l || y_from_bot == bh_l + 1) {
+                                r = (r + 90 > 255) ? 255 : (r + 90);
+                                g = (g + 90 > 255) ? 255 : (g + 90);
+                                b = (b + 90 > 255) ? 255 : (b + 90);
+                            }
+                            pix[by * hw + bx] = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+                        }
+                    }
+                } else {
+                    int band_h = (hh - 4) / 3;
+                    if (band_h < 6) band_h = 6;
+                    for (bx = 0; bx < hw; bx++) {
+                        int bin = (bx * 255) / (hw > 1 ? (hw - 1) : 1);
+                        int bh_r = (int)((uint64_t)g_app.hist_r[bin] * (uint64_t)(band_h - 2) / max_v);
+                        int bh_g = (int)((uint64_t)g_app.hist_g[bin] * (uint64_t)(band_h - 2) / max_v);
+                        int bh_b = (int)((uint64_t)g_app.hist_b[bin] * (uint64_t)(band_h - 2) / max_v);
+                        int y0_r = band_h - 1;
+                        int y0_g = band_h * 2 + 1;
+                        int y0_b = hh - 1;
+                        for (k = 0; k <= bh_r && y0_r - k >= 0; k++) pix[(y0_r - k) * hw + bx] = 0x00D84848u;
+                        for (k = 0; k <= bh_g && y0_g - k >= band_h + 1; k++) pix[(y0_g - k) * hw + bx] = 0x0048C868u;
+                        for (k = 0; k <= bh_b && y0_b - k >= band_h * 2 + 2; k++) pix[(y0_b - k) * hw + bx] = 0x004C8AE8u;
+                    }
+                }
+                memset(&bmi, 0, sizeof(bmi));
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = hw;
+                bmi.bmiHeader.biHeight = -hh;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                SetDIBitsToDevice(hdc, hr.left, hr.top, (DWORD)hw, (DWORD)hh,
+                                  0, 0, 0, (UINT)hh, pix, &bmi, DIB_RGB_COLORS);
+                free(pix);
             }
-            SelectObject(hdc, op);
-            DeleteObject(pr); DeleteObject(pg); DeleteObject(pb); DeleteObject(pl);
         }
         {
             HPEN pen = CreatePen(PS_SOLID, 1, RGB(58, 66, 82));
@@ -7200,14 +7288,32 @@ static void gal_ensure_visible(int pos, int ch)
     gal_clamp_scroll(ch);
 }
 
+static int is_remote_or_unc_path(const wchar_t *path)
+{
+    wchar_t root[4];
+    if (!path || !path[0]) return 0;
+    if ((path[0] == L'\\' && path[1] == L'\\') || (path[0] == L'/' && path[1] == L'/'))
+        return 1;
+    if (path[1] == L':') {
+        root[0] = path[0]; root[1] = L':'; root[2] = L'\\'; root[3] = L'\0';
+        if (GetDriveTypeW(root) == DRIVE_REMOTE)
+            return 1;
+    }
+    return 0;
+}
+
 static void gal_schedule_prefetch(int ch)
 {
     const wchar_t *jobs[120];
     int nj = 0, i;
-    int max_jobs = zip_reader_is_7z(g_app.zip_arc) ? 24 : 100;
+    int is_heavy_src = (zip_reader_is_7z(g_app.zip_arc) ||
+                        g_app.dir_count >= 1000 ||
+                        (g_app.dir_count > 0 && is_remote_or_unc_path(g_app.dir_entries[0].path))) ? 1 : 0;
+    int max_jobs = is_heavy_src ? 24 : 100;
     int view_h = ch - 38 - 28;
-    int pad_top = (g_app.gal_row_h <= 72) ? 80 : 240;
-    int pad_bot = (g_app.gal_row_h <= 72) ? 120 : 480;
+    /* During active fast scroll, focus workers strictly on visible tiles only */
+    int pad_top = (g_app.gal_scrolling || is_heavy_src) ? 0 : ((g_app.gal_row_h <= 72) ? 80 : 240);
+    int pad_bot = (g_app.gal_scrolling || is_heavy_src) ? 80 : ((g_app.gal_row_h <= 72) ? 120 : 480);
     int y0 = g_app.gal_scroll_y - pad_top;
     int y1 = g_app.gal_scroll_y + view_h + pad_bot;
 
@@ -8438,6 +8544,7 @@ static void open_folder_from_tree(HWND hwnd, int row_idx)
         _snwprintf(probe, MAX_PATH * 2 - 1, L"%ls\\__picathunder_dir__", r->path);
     probe[MAX_PATH * 2 - 1] = L'\0';
 
+    img_cache_clear_thumb_prefetch();
     close_active_zip();
     build_dir_list(probe);
 
@@ -9097,7 +9204,9 @@ static void watch_poll_timer(HWND hwnd, double now)
         uint64_t newest_mt = 0;
 
         g_app.watch_pending_ms = 0.0;
-        if (g_app.gal_active || g_app.tour_active || g_app.multi_count > 0 || g_app.edit_tool != EDIT_TOOL_NONE)
+        /* Never run synchronous FindFirstFileW dir scans in Gallery or on network/NAS drives */
+        if (g_app.gal_active || g_app.tour_active || g_app.multi_count > 0 ||
+            g_app.edit_tool != EDIT_TOOL_NONE || is_remote_or_unc_path(g_app.watch_dir))
             return;
 
         _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls\\*", g_app.watch_dir);
@@ -9106,37 +9215,63 @@ static void watch_poll_timer(HWND hwnd, double now)
         if (hf == INVALID_HANDLE_VALUE)
             return;
 
-        do {
-            wchar_t full[MAX_PATH * 2];
-            int i, known = 0;
-            uint64_t mt;
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            if (!is_candidate_file(fd.cFileName)) continue;
-            _snwprintf(full, MAX_PATH * 2 - 1, L"%ls\\%ls", g_app.watch_dir, fd.cFileName);
-            full[MAX_PATH * 2 - 1] = L'\0';
-            for (i = 0; i < g_app.dir_count; i++) {
-                if (_wcsicmp(g_app.dir_entries[i].path, full) == 0) {
-                    known = 1;
-                    break;
+        {
+            int fs_count = 0;
+            int has_added = 0;
+            do {
+                wchar_t full[MAX_PATH * 2];
+                int i, known = 0;
+                uint64_t mt;
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+                if (!is_candidate_file(fd.cFileName)) continue;
+                fs_count++;
+                _snwprintf(full, MAX_PATH * 2 - 1, L"%ls\\%ls", g_app.watch_dir, fd.cFileName);
+                full[MAX_PATH * 2 - 1] = L'\0';
+                for (i = 0; i < g_app.dir_count; i++) {
+                    if (_wcsicmp(g_app.dir_entries[i].path, full) == 0) {
+                        known = 1;
+                        break;
+                    }
                 }
-            }
-            if (!known) {
-                mt = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
-                if (mt >= newest_mt) {
-                    newest_mt = mt;
-                    wcsncpy(newest_path, full, MAX_PATH * 2 - 1);
-                    newest_path[MAX_PATH * 2 - 1] = L'\0';
+                if (!known) {
+                    has_added = 1;
+                    mt = ((uint64_t)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
+                    if (mt >= newest_mt) {
+                        newest_mt = mt;
+                        wcsncpy(newest_path, full, MAX_PATH * 2 - 1);
+                        newest_path[MAX_PATH * 2 - 1] = L'\0';
+                    }
                 }
-            }
-        } while (FindNextFileW(hf, &fd));
-        FindClose(hf);
+            } while (FindNextFileW(hf, &fd));
+            FindClose(hf);
 
-        if (newest_path[0]) {
-            if (load_image_file(newest_path, 1)) {
-                wchar_t msg[160];
-                _snwprintf(msg, 159, L"\u65B0\u898F\u753B\u50CF\u3092\u691C\u51FA: %ls", basename_w(newest_path));
-                msg[159] = L'\0';
-                show_toast(msg);
+            if (g_app.gal_active) {
+                /* Reflect additions, deletions, and renames in Gallery automatically */
+                if (has_added || fs_count != g_app.dir_count) {
+                    wchar_t probe[MAX_PATH * 2];
+                    RECT rc;
+                    _snwprintf(probe, MAX_PATH * 2 - 1, L"%ls\\__picathunder_dir__", g_app.watch_dir);
+                    probe[MAX_PATH * 2 - 1] = L'\0';
+                    build_dir_list(probe);
+                    GetClientRect(hwnd, &rc);
+                    gal_free_buffers();
+                    gal_rebuild_layout(rc.right - rc.left);
+                    gal_schedule_prefetch(rc.bottom - rc.top);
+                    update_title();
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+            } else if (newest_path[0]) {
+                if (load_image_file(newest_path, 1)) {
+                    wchar_t msg[160];
+                    _snwprintf(msg, 159, L"\u65B0\u898F\u753B\u50CF\u3092\u691C\u51FA: %ls", basename_w(newest_path));
+                    msg[159] = L'\0';
+                    show_toast(msg);
+                    InvalidateRect(hwnd, NULL, FALSE);
+                }
+            } else if (fs_count != g_app.dir_count && g_app.cur_path[0]) {
+                /* File deleted/renamed externally in view mode: refresh directory list */
+                build_dir_list(g_app.cur_path);
+                update_title();
                 InvalidateRect(hwnd, NULL, FALSE);
             }
         }
@@ -9520,6 +9655,637 @@ static void find_similar_images(HWND hwnd)
 
     free(hashes); free(valid); free(par); free(gsize); free(order); free(grp_ids);
     InvalidateRect(hwnd, NULL, FALSE);
+}
+
+/* -------------------------------------------------------------------------
+ * ViX-style Depth-First (DFS) Folder Traversal (Ctrl+Up / Ctrl+Down)
+ * ------------------------------------------------------------------------- */
+
+static int dir_has_media_file(const wchar_t *dir)
+{
+    wchar_t pattern[MAX_PATH * 2];
+    WIN32_FIND_DATAW fd;
+    HANDLE hf;
+    size_t dlen;
+    if (!dir || !dir[0]) return 0;
+    dlen = wcslen(dir);
+    if (dlen >= MAX_PATH * 2 - 4) return 0;
+    if (dir[dlen - 1] == L'\\' || dir[dlen - 1] == L'/')
+        _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls*", dir);
+    else
+        _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls\\*", dir);
+    pattern[MAX_PATH * 2 - 1] = L'\0';
+    hf = FindFirstFileW(pattern, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        if (is_candidate_file(fd.cFileName)) {
+            FindClose(hf);
+            return 1;
+        }
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+    return 0;
+}
+
+static void step_folder_dfs(HWND hwnd, int dir_step)
+{
+    wchar_t cur_dir[MAX_PATH * 2] = L"";
+    wchar_t next_dir[MAX_PATH * 2] = L"";
+    wchar_t probe[MAX_PATH * 2];
+    RECT rc;
+    int i;
+
+    if (g_app.filer_active && g_app.filer.cur_dir[0]) {
+        wcsncpy(cur_dir, g_app.filer.cur_dir, MAX_PATH * 2 - 1);
+    } else if (g_app.zip_arc && g_app.zip_path[0]) {
+        const wchar_t *sep = wcsrchr(g_app.zip_path, L'\\');
+        if (!sep) sep = wcsrchr(g_app.zip_path, L'/');
+        if (sep && sep > g_app.zip_path) {
+            size_t n = (size_t)(sep - g_app.zip_path);
+            if (n >= MAX_PATH * 2) n = MAX_PATH * 2 - 1;
+            memcpy(cur_dir, g_app.zip_path, n * sizeof(wchar_t));
+            cur_dir[n] = L'\0';
+        }
+    } else if (g_app.cur_path[0]) {
+        const wchar_t *sep = wcsrchr(g_app.cur_path, L'\\');
+        if (!sep) sep = wcsrchr(g_app.cur_path, L'/');
+        if (sep && sep > g_app.cur_path) {
+            size_t n = (size_t)(sep - g_app.cur_path);
+            if (n >= MAX_PATH * 2) n = MAX_PATH * 2 - 1;
+            memcpy(cur_dir, g_app.cur_path, n * sizeof(wchar_t));
+            cur_dir[n] = L'\0';
+        }
+    }
+    if (!cur_dir[0]) return;
+
+    if (!folder_tree_step_dfs(cur_dir, dir_step, g_app.filer_active ? NULL : dir_has_media_file,
+                              next_dir, MAX_PATH * 2)) {
+        show_toast(dir_step > 0
+            ? L_(L"\u3053\u308C\u4EE5\u4E0A\u6B21\u306E\u30D5\u30A9\u30EB\u30C0\u306F\u3042\u308A\u307E\u305B\u3093", L"No next folder")
+            : L_(L"\u3053\u308C\u4EE5\u4E0A\u524D\u306E\u30D5\u30A9\u30EB\u30C0\u306F\u3042\u308A\u307E\u305B\u3093", L"No previous folder"));
+        return;
+    }
+
+    img_cache_clear_thumb_prefetch();
+
+    if (g_app.tree_visible) {
+        int r = folder_tree_expand_to_path(&g_app.ftree, next_dir);
+        if (r >= 0) g_app.tree_selected_row = r;
+    }
+
+    if (g_app.filer_active) {
+        filer_set_dir(&g_app.filer, next_dir, NULL);
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+
+    _snwprintf(probe, MAX_PATH * 2 - 1, L"%ls\\__picathunder_dir__", next_dir);
+    probe[MAX_PATH * 2 - 1] = L'\0';
+    close_active_zip();
+    build_dir_list(probe);
+    GetClientRect(hwnd, &rc);
+
+    if (g_app.dir_count <= 0) {
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+
+    if (g_app.gal_active) {
+        wcsncpy(g_app.cur_path, g_app.dir_entries[0].path, MAX_PATH * 2 - 1);
+        g_app.cur_path[MAX_PATH * 2 - 1] = L'\0';
+        g_app.dir_index = 0;
+        gal_free_buffers();
+        g_app.gal_scroll_y = 0;
+        g_app.gal_focus = 0;
+        g_app.gal_anchor = -1;
+        gal_rebuild_layout(rc.right - rc.left);
+        gal_schedule_prefetch(rc.bottom - rc.top);
+        update_title();
+    } else {
+        for (i = 0; i < g_app.dir_count && i < 16; i++) {
+            if (load_image_file(g_app.dir_entries[i].path, 0)) {
+                g_app.dir_index = i;
+                break;
+            }
+        }
+    }
+    watch_update_for_current();
+    {
+        wchar_t msg[256];
+        _snwprintf(msg, 255, L"[%ls] %ls (%d)",
+            dir_step > 0 ? L"DFS \u2193" : L"DFS \u2191", basename_w(next_dir), g_app.dir_count);
+        msg[255] = L'\0';
+        show_toast(msg);
+    }
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+/* -------------------------------------------------------------------------
+ * Batch Pre-generate Thumbnails for Current Folder
+ * ------------------------------------------------------------------------- */
+
+static void batch_generate_thumbs(HWND hwnd)
+{
+    int i, done = 0;
+    wchar_t msg[256];
+    if (g_app.dir_count <= 0 || g_app.zip_arc) {
+        show_toast(L_(L"\u5BFE\u8C61\u306E\u753B\u50CF\u304C\u3042\u308A\u307E\u305B\u3093", L"No images to cache"));
+        return;
+    }
+    busy_progress_begin(hwnd,
+        L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u3092\u4E00\u62EC\u4F5C\u6210\u4E2D...", L"Batch-building thumbnails..."),
+        g_app.dir_count);
+    for (i = 0; i < g_app.dir_count; i++) {
+        if (busy_progress_pump(hwnd, NULL, g_app.dir_entries[i].name, i + 1, g_app.dir_count, (i == 0 || i + 1 == g_app.dir_count)))
+            break;
+        if (img_cache_generate_thumb_sync(g_app.dir_entries[i].path, 1))
+            done++;
+    }
+    busy_progress_end(hwnd);
+    _snwprintf(msg, 255,
+        L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u4E00\u62EC\u4F5C\u6210\u5B8C\u4E86: %d / %d \u679A",
+           L"Batch thumbnails done: %d / %d"), done, g_app.dir_count);
+    msg[255] = L'\0';
+    show_toast(msg);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+/* -------------------------------------------------------------------------
+ * Exif / WinComment (XPComment) / UserComment / PNG Metadata Text Search
+ * ------------------------------------------------------------------------- */
+
+typedef struct SimplePromptState {
+    const wchar_t *title;
+    const wchar_t *label;
+    wchar_t       *buf;
+    int            cap;
+    int            ok;
+    HWND           hEdit;
+} SimplePromptState;
+
+static LRESULT CALLBACK simple_prompt_wndproc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp)
+{
+    SimplePromptState *st = (SimplePromptState *)GetWindowLongPtrW(hDlg, GWLP_USERDATA);
+    switch (msg) {
+    case WM_CREATE: {
+        CREATESTRUCTW *cs = (CREATESTRUCTW *)lp;
+        HFONT hf = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+        HWND hLbl, hOk, hCan;
+        st = (SimplePromptState *)cs->lpCreateParams;
+        SetWindowLongPtrW(hDlg, GWLP_USERDATA, (LONG_PTR)st);
+        hLbl = CreateWindowW(L"STATIC", st->label, WS_CHILD | WS_VISIBLE,
+                             14, 12, 392, 20, hDlg, NULL, cs->hInstance, NULL);
+        st->hEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", st->buf,
+                                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                    14, 36, 392, 24, hDlg, (HMENU)101, cs->hInstance, NULL);
+        hOk  = CreateWindowW(L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+                             238, 72, 80, 26, hDlg, (HMENU)IDOK, cs->hInstance, NULL);
+        hCan = CreateWindowW(L"BUTTON", L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB", L"Cancel"),
+                             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                             326, 72, 80, 26, hDlg, (HMENU)IDCANCEL, cs->hInstance, NULL);
+        SendMessageW(hLbl, WM_SETFONT, (WPARAM)hf, FALSE);
+        SendMessageW(st->hEdit, WM_SETFONT, (WPARAM)hf, FALSE);
+        SendMessageW(hOk, WM_SETFONT, (WPARAM)hf, FALSE);
+        SendMessageW(hCan, WM_SETFONT, (WPARAM)hf, FALSE);
+        SendMessageW(st->hEdit, EM_SETSEL, 0, -1);
+        SetFocus(st->hEdit);
+        return 0;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDOK && st) {
+            GetWindowTextW(st->hEdit, st->buf, st->cap);
+            st->ok = 1;
+            DestroyWindow(hDlg);
+            return 0;
+        } else if (LOWORD(wp) == IDCANCEL) {
+            DestroyWindow(hDlg);
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        DestroyWindow(hDlg);
+        return 0;
+    }
+    return DefWindowProcW(hDlg, msg, wp, lp);
+}
+
+static int prompt_simple_text(HWND owner, const wchar_t *title, const wchar_t *label, wchar_t *buf, int cap)
+{
+    static int cls_reg = 0;
+    SimplePromptState st;
+    HWND hDlg;
+    RECT rc_o;
+    int dw = 432, dh = 144, x, y;
+    MSG msg;
+
+    if (!cls_reg) {
+        WNDCLASSW wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = simple_prompt_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.lpszClassName = L"PicaThunderPromptDlg";
+        RegisterClassW(&wc);
+        cls_reg = 1;
+    }
+
+    st.title = title;
+    st.label = label;
+    st.buf = buf;
+    st.cap = cap;
+    st.ok = 0;
+    st.hEdit = NULL;
+
+    GetWindowRect(owner, &rc_o);
+    x = rc_o.left + ((rc_o.right - rc_o.left) - dw) / 2;
+    y = rc_o.top  + ((rc_o.bottom - rc_o.top) - dh) / 2;
+
+    EnableWindow(owner, FALSE);
+    hDlg = CreateWindowExW(WS_EX_DLGMODALFRAME | WS_EX_TOPMOST, L"PicaThunderPromptDlg", title,
+                           WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                           x, y, dw, dh, owner, NULL, GetModuleHandleW(NULL), &st);
+    while (IsWindow(hDlg) && GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+            SendMessageW(hDlg, WM_COMMAND, IDOK, 0);
+            continue;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            SendMessageW(hDlg, WM_COMMAND, IDCANCEL, 0);
+            continue;
+        }
+        if (!IsDialogMessageW(hDlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    EnableWindow(owner, TRUE);
+    SetForegroundWindow(owner);
+    return st.ok;
+}
+
+static int wcsistr_contains(const wchar_t *hay, const wchar_t *needle)
+{
+    size_t nlen;
+    if (!hay || !needle || !needle[0]) return 0;
+    nlen = wcslen(needle);
+    for (; *hay; hay++) {
+        size_t i = 0;
+        while (i < nlen && hay[i] && towlower(hay[i]) == towlower(needle[i]))
+            i++;
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+static void search_exif_text_dialog(HWND hwnd)
+{
+    wchar_t query[256];
+    wchar_t *tokens[16];
+    wchar_t qcopy[256];
+    int ntok = 0, i, hit_cnt = 0;
+    int *hits = NULL;
+    wchar_t *meta_buf = NULL;
+    wchar_t *p;
+
+    if (g_app.dir_count <= 0 || g_app.zip_arc) {
+        show_toast(L_(L"\u691C\u7D22\u5BFE\u8C61\u306E\u753B\u50CF\u304C\u3042\u308A\u307E\u305B\u3093", L"No images to search"));
+        return;
+    }
+
+    wcsncpy(query, g_app.last_exif_query, 255);
+    query[255] = L'\0';
+    if (!prompt_simple_text(hwnd,
+            L_(L"Exif / WinComment \u6587\u5B57\u691C\u7D22", L"Search Exif / WinComment Text"),
+            L_(L"\u30AD\u30FC\u30EF\u30FC\u30C9\uFF08\u30B9\u30DA\u30FC\u30B9\u533A\u5207\u308A AND / XPComment\u30FBUserComment\u30FBPNG\u5BFE\u5FDC\uFF09:",
+               L"Keywords (space-separated AND; searches WinComment/UserComment/Exif/PNG):"),
+            query, 256))
+        return;
+
+    wcsncpy(g_app.last_exif_query, query, 255);
+    g_app.last_exif_query[255] = L'\0';
+
+    wcsncpy(qcopy, query, 255);
+    qcopy[255] = L'\0';
+    p = qcopy;
+    while (*p && ntok < 16) {
+        while (*p == L' ' || *p == L'\t' || *p == L'\u3000') p++;
+        if (!*p) break;
+        tokens[ntok++] = p;
+        while (*p && *p != L' ' && *p != L'\t' && *p != L'\u3000') p++;
+        if (*p) *p++ = L'\0';
+    }
+    if (ntok == 0) return;
+
+    hits = (int *)malloc((size_t)g_app.dir_count * sizeof(int));
+    meta_buf = (wchar_t *)malloc(16384 * sizeof(wchar_t));
+    if (!hits || !meta_buf) { free(hits); free(meta_buf); return; }
+
+    busy_progress_begin(hwnd,
+        L_(L"Exif / WinComment \u3092\u691C\u7D22\u4E2D...", L"Searching Exif / WinComment..."),
+        g_app.dir_count);
+    for (i = 0; i < g_app.dir_count; i++) {
+        if (busy_progress_pump(hwnd, NULL, g_app.dir_entries[i].name, i + 1, g_app.dir_count, (i == 0 || i + 1 == g_app.dir_count)))
+            break;
+        if (fx_extract_metadata_text(g_app.dir_entries[i].path, meta_buf, 16384)) {
+            int t, ok = 1;
+            for (t = 0; t < ntok; t++) {
+                if (!wcsistr_contains(meta_buf, tokens[t])) { ok = 0; break; }
+            }
+            if (ok) hits[hit_cnt++] = i;
+        }
+    }
+    busy_progress_end(hwnd);
+
+    if (hit_cnt <= 0) {
+        free(hits); free(meta_buf);
+        show_toast(L_(L"\u4E00\u81F4\u3059\u308B\u753B\u50CF\u306F\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3067\u3057\u305F", L"No matching images found"));
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+
+    {
+        DirEntry *ne = (DirEntry *)calloc((size_t)hit_cnt, sizeof(DirEntry));
+        if (ne) {
+            RECT rc;
+            wchar_t msg[256];
+            for (i = 0; i < hit_cnt; i++) {
+                const DirEntry *src = &g_app.dir_entries[hits[i]];
+                ne[i].path = _wcsdup(src->path);
+                ne[i].name = _wcsdup(src->name);
+                ne[i].size = src->size;
+                ne[i].mtime = src->mtime;
+                ne[i].rand_key = src->rand_key;
+                ne[i].rating_val = src->rating_val;
+            }
+            free_dir_list();
+            g_app.dir_entries = ne;
+            g_app.dir_count = hit_cnt;
+            g_app.dir_index = 0;
+            g_app.gal_group_mode = GAL_GRP_NONE;
+            gal_free_buffers();
+            g_app.gal_active = 1;
+            g_app.gal_scroll_y = 0;
+            g_app.gal_focus = 0;
+            g_app.gal_anchor = -1;
+            GetClientRect(hwnd, &rc);
+            gal_rebuild_layout(rc.right - rc.left);
+            gal_schedule_prefetch(rc.bottom - rc.top);
+            update_title();
+            _snwprintf(msg, 255,
+                L_(L"Exif/WinComment \u691C\u7D22: \"%ls\" \u2192 %d \u679A\u30D2\u30C3\u30C8",
+                   L"Exif/WinComment search: \"%ls\" -> %d match(es)"), query, hit_cnt);
+            msg[255] = L'\0';
+            show_toast(msg);
+        }
+    }
+    free(hits);
+    free(meta_buf);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+/* -------------------------------------------------------------------------
+ * Color-Based Image Search (HSV similarity using cached thumbnails)
+ * ------------------------------------------------------------------------- */
+
+static void rgb_to_hsv_f(int r, int g, int b, float *h, float *s, float *v)
+{
+    float rf = (float)r / 255.0f, gf = (float)g / 255.0f, bf = (float)b / 255.0f;
+    float mx = rf > gf ? (rf > bf ? rf : bf) : (gf > bf ? gf : bf);
+    float mn = rf < gf ? (rf < bf ? rf : bf) : (gf < bf ? gf : bf);
+    float d = mx - mn;
+    *v = mx;
+    *s = (mx > 1e-4f) ? (d / mx) : 0.0f;
+    if (d < 1e-4f) {
+        *h = 0.0f;
+    } else if (mx == rf) {
+        *h = 60.0f * fmodf(((gf - bf) / d), 6.0f);
+        if (*h < 0.0f) *h += 360.0f;
+    } else if (mx == gf) {
+        *h = 60.0f * (((bf - rf) / d) + 2.0f);
+    } else {
+        *h = 60.0f * (((rf - gf) / d) + 4.0f);
+    }
+}
+
+typedef struct ColorMatchItem {
+    int   idx;
+    float score;
+} ColorMatchItem;
+
+static int cmp_color_match_desc(const void *pa, const void *pb)
+{
+    const ColorMatchItem *a = (const ColorMatchItem *)pa;
+    const ColorMatchItem *b = (const ColorMatchItem *)pb;
+    if (b->score > a->score) return 1;
+    if (b->score < a->score) return -1;
+    return a->idx - b->idx;
+}
+
+static float compute_color_match_score(const LoadedImage *img, float th, float ts, float tv)
+{
+    int y, x, step_y, step_x;
+    int total = 0;
+    float acc = 0.0f;
+    int target_achrom = (ts < 0.18f);
+
+    if (!img || !img->bgr || img->w <= 0 || img->h <= 0) return 0.0f;
+    step_y = (img->h > 48) ? (img->h / 48) : 1;
+    step_x = (img->w > 48) ? (img->w / 48) : 1;
+
+    for (y = 0; y < img->h; y += step_y) {
+        const uint8_t *row = img->bgr + (size_t)y * (size_t)img->stride;
+        for (x = 0; x < img->w; x += step_x) {
+            const uint8_t *p = row + x * 3;
+            float ph, ps, pv;
+            rgb_to_hsv_f(p[2], p[1], p[0], &ph, &ps, &pv);
+            total++;
+            if (target_achrom) {
+                if (ps < 0.24f) {
+                    float dv = fabsf(pv - tv);
+                    if (dv < 0.26f) acc += (1.0f - dv / 0.26f);
+                }
+            } else {
+                if (ps >= 0.18f && pv >= 0.12f) {
+                    float dh = fabsf(ph - th);
+                    if (dh > 180.0f) dh = 360.0f - dh;
+                    if (dh < 34.0f) {
+                        float w_h = 1.0f - (dh / 34.0f);
+                        float w_sv = 1.0f - 0.35f * fabsf(ps - ts) - 0.35f * fabsf(pv - tv);
+                        if (w_sv < 0.2f) w_sv = 0.2f;
+                        acc += w_h * w_sv;
+                    }
+                }
+            }
+        }
+    }
+    return total > 0 ? (acc / (float)total) : 0.0f;
+}
+
+static void search_by_color_dialog(HWND hwnd)
+{
+    static COLORREF cust_colors[16] = {
+        RGB(220, 40, 40),  RGB(240, 128, 30), RGB(240, 215, 40), RGB(50, 180, 75),
+        RGB(40, 185, 215), RGB(45, 95, 225),  RGB(145, 65, 210), RGB(235, 95, 165),
+        RGB(140, 90, 50),  RGB(245, 245, 245),RGB(140, 140, 140),RGB(25, 25, 25),
+        RGB(255, 200, 160),RGB(170, 220, 255),RGB(180, 235, 180),RGB(255, 240, 170)
+    };
+    CHOOSECOLORW cc;
+    float th, ts, tv;
+    ColorMatchItem *matches = NULL;
+    int mcnt = 0, i;
+
+    if (g_app.dir_count <= 0 || g_app.zip_arc) {
+        show_toast(L_(L"\u691C\u7D22\u5BFE\u8C61\u306E\u753B\u50CF\u304C\u3042\u308A\u307E\u305B\u3093", L"No images to search"));
+        return;
+    }
+
+    memset(&cc, 0, sizeof(cc));
+    cc.lStructSize = sizeof(cc);
+    cc.hwndOwner = hwnd;
+    cc.lpCustColors = cust_colors;
+    cc.rgbResult = g_app.last_color_query ? g_app.last_color_query : RGB(45, 95, 225);
+    cc.Flags = CC_FULLOPEN | CC_RGBINIT;
+    if (!ChooseColorW(&cc))
+        return;
+
+    g_app.last_color_query = cc.rgbResult;
+    rgb_to_hsv_f(GetRValue(cc.rgbResult), GetGValue(cc.rgbResult), GetBValue(cc.rgbResult), &th, &ts, &tv);
+
+    matches = (ColorMatchItem *)malloc((size_t)g_app.dir_count * sizeof(ColorMatchItem));
+    if (!matches) return;
+
+    busy_progress_begin(hwnd,
+        L_(L"\u8272\u3067\u753B\u50CF\u3092\u691C\u7D22\u4E2D...", L"Searching images by color..."),
+        g_app.dir_count);
+    for (i = 0; i < g_app.dir_count; i++) {
+        LoadedImage tmp;
+        int ok = 0;
+        if (busy_progress_pump(hwnd, NULL, g_app.dir_entries[i].name, i + 1, g_app.dir_count, (i == 0 || i + 1 == g_app.dir_count)))
+            break;
+        memset(&tmp, 0, sizeof(tmp));
+        if (img_cache_get_thumb(g_app.dir_entries[i].path, &tmp)) {
+            ok = 1;
+        } else if (img_loader_load(g_app.dir_entries[i].path, 128, &tmp)) {
+            ok = 1;
+        }
+        if (ok) {
+            float sc = compute_color_match_score(&tmp, th, ts, tv);
+            img_loader_free(&tmp);
+            if (sc >= 0.08f) {
+                matches[mcnt].idx = i;
+                matches[mcnt].score = sc;
+                mcnt++;
+            }
+        }
+    }
+    busy_progress_end(hwnd);
+
+    if (mcnt <= 0) {
+        free(matches);
+        show_toast(L_(L"\u6307\u5B9A\u8272\u306B\u8FD1\u3044\u753B\u50CF\u306F\u898B\u3064\u304B\u308A\u307E\u305B\u3093\u3067\u3057\u305F", L"No color-matching images found"));
+        InvalidateRect(hwnd, NULL, FALSE);
+        return;
+    }
+
+    qsort(matches, (size_t)mcnt, sizeof(ColorMatchItem), cmp_color_match_desc);
+
+    {
+        DirEntry *ne = (DirEntry *)calloc((size_t)mcnt, sizeof(DirEntry));
+        if (ne) {
+            RECT rc;
+            wchar_t msg[256];
+            for (i = 0; i < mcnt; i++) {
+                const DirEntry *src = &g_app.dir_entries[matches[i].idx];
+                ne[i].path = _wcsdup(src->path);
+                ne[i].name = _wcsdup(src->name);
+                ne[i].size = src->size;
+                ne[i].mtime = src->mtime;
+                ne[i].rand_key = src->rand_key;
+                ne[i].rating_val = src->rating_val;
+            }
+            free_dir_list();
+            g_app.dir_entries = ne;
+            g_app.dir_count = mcnt;
+            g_app.dir_index = 0;
+            g_app.gal_group_mode = GAL_GRP_NONE;
+            gal_free_buffers();
+            g_app.gal_active = 1;
+            g_app.gal_scroll_y = 0;
+            g_app.gal_focus = 0;
+            g_app.gal_anchor = -1;
+            GetClientRect(hwnd, &rc);
+            gal_rebuild_layout(rc.right - rc.left);
+            gal_schedule_prefetch(rc.bottom - rc.top);
+            update_title();
+            _snwprintf(msg, 255,
+                L_(L"\u8272\u691C\u7D22: %d \u679A\u30D2\u30C3\u30C8\uFF08\u4E00\u81F4\u5EA6\u9806\uFF09",
+                   L"Color search: %d match(es) (sorted by similarity)"), mcnt);
+            msg[255] = L'\0';
+            show_toast(msg);
+        }
+    }
+    free(matches);
+    InvalidateRect(hwnd, NULL, FALSE);
+}
+
+/* -------------------------------------------------------------------------
+ * Gamepad Input Polling (XInput + winmm joyGetPosEx)
+ * ------------------------------------------------------------------------- */
+
+static void poll_gamepad_input(HWND hwnd, double now)
+{
+    GamepadSnapshot gp;
+    if (GetForegroundWindow() != hwnd) return;
+    if (!gamepad_poll(now, &gp) || !gp.connected) return;
+
+    /* Right stick smooth pan when zoomed in view/book mode */
+    if (!g_app.gal_active && !g_app.filer_active && !g_app.tour_active &&
+        g_app.has_image && g_app.fit_mode == 0 && (fabsf(gp.rx) > 0.01f || fabsf(gp.ry) > 0.01f)) {
+        g_app.pan_x -= (double)gp.rx * 22.0;
+        g_app.pan_y += (double)gp.ry * 22.0;
+        InvalidateRect(hwnd, NULL, FALSE);
+    }
+
+    if (g_app.tour_active) {
+        if (gp.pressed & (GP_BTN_LEFT | GP_BTN_LB))  SendMessageW(hwnd, WM_KEYDOWN, VK_LEFT, 0);
+        if (gp.pressed & (GP_BTN_RIGHT | GP_BTN_RB)) SendMessageW(hwnd, WM_KEYDOWN, VK_RIGHT, 0);
+        if (gp.pressed & GP_BTN_A) SendMessageW(hwnd, WM_KEYDOWN, 'K', 0);
+        if (gp.pressed & GP_BTN_B) SendMessageW(hwnd, WM_KEYDOWN, 'U', 0);
+        if (gp.pressed & GP_BTN_X) SendMessageW(hwnd, WM_KEYDOWN, 'Q', 0);
+        if (gp.pressed & GP_BTN_Y) SendMessageW(hwnd, WM_KEYDOWN, 'W', 0);
+        if (gp.pressed & GP_BTN_START) SendMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0);
+        return;
+    }
+
+    if (g_app.gal_active) {
+        if (gp.pressed & GP_BTN_UP)    SendMessageW(hwnd, WM_KEYDOWN, VK_UP, 0);
+        if (gp.pressed & GP_BTN_DOWN)  SendMessageW(hwnd, WM_KEYDOWN, VK_DOWN, 0);
+        if (gp.pressed & GP_BTN_LEFT)  SendMessageW(hwnd, WM_KEYDOWN, VK_LEFT, 0);
+        if (gp.pressed & GP_BTN_RIGHT) SendMessageW(hwnd, WM_KEYDOWN, VK_RIGHT, 0);
+        if (gp.pressed & GP_BTN_A)     SendMessageW(hwnd, WM_KEYDOWN, VK_RETURN, 0);
+        if (gp.pressed & GP_BTN_B)     SendMessageW(hwnd, WM_KEYDOWN, VK_TAB, 0);
+        if (gp.pressed & GP_BTN_LB)    step_folder_dfs(hwnd, -1);
+        if (gp.pressed & GP_BTN_RB)    step_folder_dfs(hwnd, +1);
+        if (gp.pressed & GP_BTN_LT)    SendMessageW(hwnd, WM_KEYDOWN, VK_OEM_MINUS, 0);
+        if (gp.pressed & GP_BTN_RT)    SendMessageW(hwnd, WM_KEYDOWN, VK_OEM_PLUS, 0);
+        return;
+    }
+
+    /* View / Book mode */
+    if (gp.pressed & (GP_BTN_RIGHT | GP_BTN_RB)) SendMessageW(hwnd, WM_KEYDOWN, VK_RIGHT, 0);
+    if (gp.pressed & (GP_BTN_LEFT  | GP_BTN_LB)) SendMessageW(hwnd, WM_KEYDOWN, VK_LEFT, 0);
+    if (gp.pressed & GP_BTN_UP)    SendMessageW(hwnd, WM_KEYDOWN, VK_UP, 0);
+    if (gp.pressed & GP_BTN_DOWN)  SendMessageW(hwnd, WM_KEYDOWN, VK_DOWN, 0);
+    if (gp.pressed & GP_BTN_A)     SendMessageW(hwnd, WM_KEYDOWN, VK_SPACE, 0);
+    if (gp.pressed & GP_BTN_B)     SendMessageW(hwnd, WM_KEYDOWN, VK_TAB, 0);
+    if (gp.pressed & GP_BTN_X)     SendMessageW(hwnd, WM_KEYDOWN, 'W', 0);
+    if (gp.pressed & GP_BTN_Y)     SendMessageW(hwnd, WM_KEYDOWN, 'I', 0);
+    if (gp.pressed & GP_BTN_LT)    SendMessageW(hwnd, WM_KEYDOWN, 'X', 0);
+    if (gp.pressed & GP_BTN_RT)    SendMessageW(hwnd, WM_KEYDOWN, 'Z', 0);
+    if (gp.pressed & GP_BTN_START) SendMessageW(hwnd, WM_KEYDOWN, 'C', 0);
+    if (gp.pressed & GP_BTN_BACK)  SendMessageW(hwnd, WM_KEYDOWN, 'F', 0);
 }
 
 /* -------------------------------------------------------------------------
@@ -12737,6 +13503,11 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
             IDM_FOLDER_TREE, L_(L"\u30D5\u30A9\u30EB\u30C0\u30C4\u30EA\u30FC\u3092\u8868\u793A (N)", L"Show Folder Tree (N)"));
         AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
         AppendMenuW(hm, MF_STRING, IDM_FIND_SIMILAR,    L_(L"\u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22...", L"Find Similar Images..."));
+        AppendMenuW(hm, MF_STRING, IDM_SEARCH_EXIF,     L_(L"Exif / WinComment \u6587\u5B57\u691C\u7D22 (Ctrl+Shift+F)...", L"Search Exif / WinComment (Ctrl+Shift+F)..."));
+        AppendMenuW(hm, MF_STRING, IDM_SEARCH_COLOR,    L_(L"\u8272\u3067\u753B\u50CF\u3092\u691C\u7D22...", L"Search Images by Color..."));
+        AppendMenuW(hm, MF_STRING, IDM_BATCH_THUMBS,    L_(L"\u3053\u306E\u30D5\u30A9\u30EB\u30C0\u306E\u30B5\u30E0\u30CD\u30A4\u30EB\u3092\u4E00\u62EC\u4F5C\u6210...", L"Batch-Build Folder Thumbnails..."));
+        AppendMenuW(hm, MF_STRING, IDM_FOLDER_DFS_NEXT, L_(L"\u6B21\u306E\u30D5\u30A9\u30EB\u30C0\u3078 [\u6DF1\u3055\u512A\u5148] (Ctrl+\u2193)", L"Next Folder [DFS] (Ctrl+Down)"));
+        AppendMenuW(hm, MF_STRING, IDM_FOLDER_DFS_PREV, L_(L"\u524D\u306E\u30D5\u30A9\u30EB\u30C0\u3078 [\u6DF1\u3055\u512A\u5148] (Ctrl+\u2191)", L"Prev Folder [DFS] (Ctrl+Up)"));
         AppendMenuW(hm, MF_STRING | (g_app.tour_active ? MF_CHECKED : 0),
             IDM_TOURNAMENT, L_(L"\u5199\u771F\u6BD4\u8F03 \u52DD\u3061\u629C\u304D\u30E2\u30FC\u30C9 (V)", L"Photo Tournament Mode (V)"));
         AppendMenuW(hm, MF_STRING, IDM_BATCH_AUTOLEVEL, L_(L"\u81EA\u52D5\u30EC\u30D9\u30EB\u4E00\u62EC\u9069\u7528 (Ctrl+Shift+U)...", L"Batch Auto Levels (Ctrl+Shift+U)..."));
@@ -12825,7 +13596,10 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
         AppendMenuW(hCmp, MF_STRING | (g_app.slide_active ? MF_CHECKED : 0),    IDM_SLIDESHOW,   L_(L"\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC (F6)", L"Slideshow (F6)"));
         AppendMenuW(hCmp, MF_STRING | (g_app.multi_count > 0 ? MF_CHECKED : 0), IDM_MULTI_CMP,   L_(L"\u30DE\u30EB\u30C1\u6BD4\u8F03 2/3/4\u679A (F8)", L"Multi-Compare 2/3/4 (F8)"));
         AppendMenuW(hCmp, MF_STRING | (g_app.tour_active ? MF_CHECKED : 0),     IDM_TOURNAMENT,  L_(L"\u5199\u771F\u6BD4\u8F03 \u52DD\u3061\u629C\u304D\u30E2\u30FC\u30C9 (V)", L"Photo Tournament Mode (V)"));
-        AppendMenuW(hCmp, MF_STRING, IDM_FIND_SIMILAR, L_(L"\u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22...", L"Find Similar Images..."));
+        AppendMenuW(hCmp, MF_STRING, IDM_FIND_SIMILAR,  L_(L"\u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22...", L"Find Similar Images..."));
+        AppendMenuW(hCmp, MF_STRING, IDM_SEARCH_EXIF,   L_(L"Exif / WinComment \u6587\u5B57\u691C\u7D22 (Ctrl+Shift+F)...", L"Search Exif / WinComment (Ctrl+Shift+F)..."));
+        AppendMenuW(hCmp, MF_STRING, IDM_SEARCH_COLOR,  L_(L"\u8272\u3067\u753B\u50CF\u3092\u691C\u7D22...", L"Search Images by Color..."));
+        AppendMenuW(hCmp, MF_STRING, IDM_BATCH_THUMBS,  L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u3092\u4E00\u62EC\u4F5C\u6210...", L"Batch-Build Folder Thumbnails..."));
         AppendMenuW(hCmp, MF_SEPARATOR, 0, NULL);
         AppendMenuW(hCmp, MF_STRING | (g_app.basket_visible ? MF_CHECKED : 0),
             IDM_BASKET_TOGGLE, L_(L"\u753B\u50CF\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u8868\u793A (Shift+B)", L"Show Image Basket (Shift+B)"));
@@ -12838,6 +13612,7 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
         AppendMenuW(hCmp, MF_STRING, IDM_SAVE_LIST,    L_(L"\u73FE\u5728\u306E\u4E00\u89A7\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Current List..."));
 
         AppendMenuW(hDisp, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),      IDM_INFO_OVL,       L_(L"\u753B\u50CF\u60C5\u5831 (I)", L"Image Info (I)"));
+        AppendMenuW(hDisp, MF_STRING | (g_app.hist_mode ? MF_CHECKED : 0),         IDM_HIST_MODE,      L_(L"RGB\u30D2\u30B9\u30C8\u30B0\u30E9\u30E0 3\u6BB5\u8868\u793A (Shift+I)", L"RGB Histogram 3-Row Parade (Shift+I)"));
         AppendMenuW(hDisp, MF_STRING | (g_app.filmstrip_enabled ? MF_CHECKED : 0), IDM_FILMSTRIP,      L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7 (B)", L"Filmstrip (B)"));
         AppendMenuW(hDisp, MF_STRING | (g_app.filmstrip_dock_zoom ? MF_CHECKED : 0), IDM_STRIP_DOCK,   L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7\u62E1\u5927 (Dock\u98A8)", L"Filmstrip Dock Zoom"));
         AppendMenuW(hDisp, MF_STRING | (g_app.seekbar_in_view ? MF_CHECKED : 0),   IDM_SEEKBAR_VIEW,   L_(L"\u8868\u793A\u30E2\u30FC\u30C9\u3067\u3082\u30B7\u30FC\u30AF\u30D0\u30FC\u3092\u8868\u793A", L"Show Seek Bar in View Mode"));
@@ -13284,6 +14059,34 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             double now = now_ms();
             if (g_app.filer_active && filer_poll_preview(&g_app.filer)) {
                 need_paint = 1;
+            }
+            poll_gamepad_input(hwnd, now);
+            /* Self-timed nav key repeat: stops instantaneously when physical key is released */
+            if (g_app.nav_hold_vk != 0) {
+                int still_down = (GetForegroundWindow() == hwnd &&
+                                  (GetAsyncKeyState((int)g_app.nav_hold_vk) & 0x8000)) ? 1 : 0;
+                if (!still_down) {
+                    g_app.nav_hold_last_vk = g_app.nav_hold_vk;
+                    g_app.nav_hold_release_ms = now;
+                    g_app.nav_hold_vk = 0;
+                    g_app.rapid_nav_active = 0;
+                    flush_nav_keydown_queue(hwnd, 0);
+                } else if (now >= g_app.nav_hold_next_ms) {
+                    WPARAM vk = g_app.nav_hold_vk;
+                    g_app.nav_from_timer = 1;
+                    SendMessageW(hwnd, WM_KEYDOWN, vk, 0);
+                    g_app.nav_from_timer = 0;
+                    flush_nav_keydown_queue(hwnd, vk);
+                    /* Re-check physical key right after heavy decode/paint */
+                    if (!(GetAsyncKeyState((int)vk) & 0x8000)) {
+                        g_app.nav_hold_last_vk = vk;
+                        g_app.nav_hold_release_ms = now_ms();
+                        g_app.nav_hold_vk = 0;
+                        g_app.rapid_nav_active = 0;
+                    } else {
+                        g_app.nav_hold_next_ms = now_ms() + 16.0;
+                    }
+                }
             }
             if (g_app.gal_active && g_app.gal_scrolling && (now - g_app.gal_last_scroll_ms) >= 220.0) {
                 g_app.gal_scrolling = 0;
@@ -15300,6 +16103,19 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         case IDM_CROP_SZ_1920x1080: crop_apply_size_preset(1920, 1080); break;
         case IDM_BATCH_AUTOLEVEL:   batch_apply_auto_levels(hwnd); break;
         case IDM_FIND_SIMILAR:      find_similar_images(hwnd); break;
+        case IDM_SEARCH_EXIF:       search_exif_text_dialog(hwnd); break;
+        case IDM_SEARCH_COLOR:      search_by_color_dialog(hwnd); break;
+        case IDM_BATCH_THUMBS:      batch_generate_thumbs(hwnd); break;
+        case IDM_FOLDER_DFS_NEXT:   step_folder_dfs(hwnd, +1); break;
+        case IDM_FOLDER_DFS_PREV:   step_folder_dfs(hwnd, -1); break;
+        case IDM_HIST_MODE:
+            g_app.hist_mode = !g_app.hist_mode;
+            g_app.info_overlay = 1;
+            show_toast(g_app.hist_mode
+                ? L_(L"RGB\u30D2\u30B9\u30C8\u30B0\u30E9\u30E0: 3\u6BB5\u30D1\u30EC\u30FC\u30C9\u8868\u793A", L"RGB Histogram: 3-Row Parade")
+                : L_(L"RGB\u30D2\u30B9\u30C8\u30B0\u30E9\u30E0: \u91CD\u306D\u63CF\u304D\u8868\u793A", L"RGB Histogram: Blended Overlay"));
+            InvalidateRect(hwnd, NULL, FALSE);
+            break;
         case IDM_BASKET_TOGGLE:
             g_app.basket_visible = !g_app.basket_visible;
             InvalidateRect(hwnd, NULL, FALSE);
@@ -15488,6 +16304,30 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         break;
 
     case WM_KEYDOWN:
+        /* Self-timed repeat for nav keys (Right/Left/Space/Back/PgUp/PgDn):
+         * Ignore OS/X11 auto-repeat bursts and drop any stale post-release queue remnants. */
+        if (is_nav_repeat_key(wParam) && !g_app.nav_from_timer && !InSendMessage()) {
+            double now_k = now_ms();
+            int phys_down = (GetAsyncKeyState((int)wParam) & 0x8000) ? 1 : 0;
+            /* 1. While holding this key, self-timer handles all repeats; drop OS/X11 repeats */
+            if (g_app.nav_hold_vk == wParam) {
+                flush_nav_keydown_queue(hwnd, wParam);
+                return 0;
+            }
+            /* 2. Drop delayed OS/X11 repeat remnants arriving after physical release */
+            if ((lParam & 0x40000000) ||
+                (g_app.nav_hold_last_vk == wParam && (now_k - g_app.nav_hold_release_ms) < 800.0)) {
+                if (!phys_down) {
+                    flush_nav_keydown_queue(hwnd, wParam);
+                    return 0;
+                }
+            }
+            /* 3. Genuine new press: start self-timer tracking if still held */
+            if (phys_down) {
+                g_app.nav_hold_vk = wParam;
+                g_app.nav_hold_next_ms = now_k + 180.0;
+            }
+        }
         if ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
             if (wParam == '1') { switch_app_mode(hwnd, APP_MODE_VIEW); return 0; }
             if (wParam == '2') { switch_app_mode(hwnd, APP_MODE_GALLERY); return 0; }
@@ -15495,6 +16335,12 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (wParam == '4') { switch_app_mode(hwnd, APP_MODE_EDIT); return 0; }
             if (wParam == '5') { switch_app_mode(hwnd, APP_MODE_SELECT); return 0; }
             if (wParam == '6') { switch_app_mode(hwnd, APP_MODE_FILER); return 0; }
+            if (wParam == VK_DOWN) { step_folder_dfs(hwnd, +1); return 0; }
+            if (wParam == VK_UP)   { step_folder_dfs(hwnd, -1); return 0; }
+            if (wParam == 'F' && (GetKeyState(VK_SHIFT) & 0x8000)) {
+                search_exif_text_dialog(hwnd);
+                return 0;
+            }
         }
         if (wParam == VK_APPS || (wParam == VK_F10 && (GetKeyState(VK_SHIFT) & 0x8000))) {
             POINT pt;
@@ -16167,7 +17013,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         switch (wParam) {
         case VK_DELETE:
-            show_toast(L"\u30D5\u30A1\u30A4\u30EB\u524A\u9664\u306F\u30D5\u30A1\u30A4\u30E9\u30E2\u30FC\u30C9 (Ctrl+5) \u3067\u884C\u3048\u307E\u3059");
+            show_toast(L"\u30D5\u30A1\u30A4\u30EB\u524A\u9664\u306F\u30D5\u30A1\u30A4\u30E9\u30E2\u30FC\u30C9 (Ctrl+6) \u3067\u884C\u3048\u307E\u3059");
             return 0;
         case VK_ESCAPE:
             if (g_app.slide_active) {
@@ -16411,6 +17257,15 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             return 0;
         case 'I':
+            if (GetKeyState(VK_SHIFT) & 0x8000) {
+                g_app.hist_mode = !g_app.hist_mode;
+                g_app.info_overlay = 1;
+                show_toast(g_app.hist_mode
+                    ? L_(L"RGB\u30D2\u30B9\u30C8\u30B0\u30E9\u30E0: 3\u6BB5\u30D1\u30EC\u30FC\u30C9\u8868\u793A", L"RGB Histogram: 3-Row Parade")
+                    : L_(L"RGB\u30D2\u30B9\u30C8\u30B0\u30E9\u30E0: \u91CD\u306D\u63CF\u304D\u8868\u793A", L"RGB Histogram: Blended Overlay"));
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
             g_app.info_overlay = !g_app.info_overlay;
             save_settings();
             InvalidateRect(hwnd, NULL, FALSE);
@@ -16556,6 +17411,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         break;
 
     case WM_KEYUP:
+        /* Immediately stop self-timer repeat if physical key is up */
+        if (is_nav_repeat_key(wParam)) {
+            if (!(GetAsyncKeyState((int)wParam) & 0x8000)) {
+                if (g_app.nav_hold_vk == wParam) {
+                    g_app.nav_hold_last_vk = wParam;
+                    g_app.nav_hold_release_ms = now_ms();
+                    g_app.nav_hold_vk = 0;
+                }
+                flush_nav_keydown_queue(hwnd, wParam);
+                g_app.rapid_nav_active = 0;
+            }
+        }
         if (wParam == VK_SHIFT) {
             if (g_app.edit_cmp_active && g_app.edit_cmp_loupe && g_app.edit_cmp_loupe_src == 1) {
                 g_app.edit_cmp_loupe = 0;
@@ -17391,6 +18258,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     }
 
     img_cache_init(MAX_IMAGE_DIM, g_app.hwnd);
+    gamepad_init();
 
     if (start_filer) {
         filer_ensure_init();
@@ -17601,6 +18469,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     g_app.edit_tool = EDIT_TOOL_NONE;
     g_app.edit_dragging = 0;
     g_app.crop_drag_mode = 0;
+    gamepad_shutdown();
     d2d_renderer_shutdown();
     img_cache_shutdown();
     img_loader_shutdown();

@@ -624,9 +624,11 @@ int filer_set_dir(FilerState *fs, const wchar_t *dir_path, const wchar_t *select
             if (!e.is_dir) {
                 e.is_image = filer_is_image_ext(e.name);
                 e.is_archive = filer_is_archive_ext(e.name);
-                if (e.is_image) e.rating = xmp_read_rating(e.path);
-                if (fs->min_rating > 0 && (!e.is_image || e.rating < fs->min_rating))
-                    continue;
+                if (fs->min_rating > 0) {
+                    if (!e.is_image) continue;
+                    e.rating = xmp_read_rating(e.path);
+                    if (e.rating < fs->min_rating) continue;
+                }
             }
             filer_push_entry(fs, &e);
         } while (FindNextFileW(hf, &fd));

@@ -30,10 +30,13 @@ void img_cache_set_thumb_prefetch(const wchar_t *const *paths, int count);
 void img_cache_get_thumb_progress(int *out_done, int *out_total, int *out_pending,
                                   wchar_t *out_cur_name, int cur_name_cap);
 
-/* Optional persistent disk thumbnail cache (thumbcache.db next to executable) */
-void img_cache_set_disk_cache(int enable);
+/* Optional persistent disk thumbnail cache (thumbcache.db next to executable)
+ * mode: 0=OFF, 1=Auto (save >=25ms or >=2MB or WebP/PDF/ZIP/RAW), 2=All */
+void img_cache_set_disk_cache(int mode);
 int  img_cache_get_disk_cache(void);
 int  img_cache_clear_disk_cache(void);
+void img_cache_clear_thumb_prefetch(void);
+int  img_cache_generate_thumb_sync(const wchar_t *path, int force_disk);
 
 /* Configure runtime cache size limits in MB (RAM: 32..2048, Disk DB: 32..4096) */
 void img_cache_set_limits(int ram_mb, int disk_mb);

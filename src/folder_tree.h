@@ -42,4 +42,10 @@ int  folder_tree_expand(FolderTree *ft, int row_idx);
 /* Expands tree nodes along file_or_dir_path and returns matching row index (or -1). */
 int  folder_tree_expand_to_path(FolderTree *ft, const wchar_t *file_or_dir_path);
 
+/* ViX-style depth-first (DFS) folder navigation: dir_step > 0 = next, < 0 = prev.
+ * If has_media_fn is non-NULL, skips folders without media (up to 256 steps). */
+int  folder_tree_step_dfs(const wchar_t *cur_dir, int dir_step,
+                          int (*has_media_fn)(const wchar_t *dir),
+                          wchar_t *out_dir, size_t out_cap);
+
 #endif /* PICATHUNDER_FOLDER_TREE_H */

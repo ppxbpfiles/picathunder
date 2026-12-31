@@ -12,6 +12,7 @@ typedef struct ExifSummary {
     wchar_t model[96];
     wchar_t datetime[48];
     wchar_t exposure[96]; /* F-number, shutter, ISO, focal length */
+    wchar_t comment[512]; /* WinComment (XPComment 0x9C9C) / UserComment (0x9286) */
 } ExifSummary;
 
 typedef struct CurveLut {
@@ -24,6 +25,10 @@ typedef struct CurveLut {
 
 /* Reads lightweight EXIF info from JPEG APP1 (returns 1 if any EXIF field was found). */
 int fx_read_jpeg_exif(const wchar_t *path, ExifSummary *out);
+
+/* Extracts searchable metadata text (Exif WinComment/XPComment/UserComment/Model/XMP,
+ * JPEG COM, PNG tEXt/iTXt, WebP EXIF/XMP) into `out`. Returns 1 if any text was found. */
+int fx_extract_metadata_text(const wchar_t *path, wchar_t *out, size_t cap);
 
 /* Initializes built-in pseudo 4-color LUT. */
 void fx_curve_init_builtin_4color(CurveLut *lut);

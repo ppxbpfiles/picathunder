@@ -410,3 +410,222 @@ int folder_tree_expand_to_path(FolderTree *ft, const wchar_t *file_or_dir_path)
     }
     return -1;
 }
+
+/* -------------------------------------------------------------------------
+ * ViX-style depth-first (DFS) folder traversal (Ctrl+Down / Ctrl+Up)
+ * ------------------------------------------------------------------------- */
+
+static int cmp_wstr_natural(const void *pa, const void *pb)
+{
+    const wchar_t *a = *(const wchar_t *const *)pa;
+    const wchar_t *b = *(const wchar_t *const *)pb;
+    return ft_natural_cmp_w(a ? a : L"", b ? b : L"");
+}
+
+static int list_subdirs_sorted(const wchar_t *dir, wchar_t ***out_list)
+{
+    wchar_t pattern[MAX_PATH * 2];
+    WIN32_FIND_DATAW fd;
+    HANDLE hf;
+    size_t dlen;
+    wchar_t **arr = NULL;
+    int cnt = 0, cap = 0;
+
+    *out_list = NULL;
+    if (!dir || !dir[0]) return 0;
+    dlen = wcslen(dir);
+    if (dlen >= MAX_PATH * 2 - 4) return 0;
+    if (dir[dlen - 1] == L'\\' || dir[dlen - 1] == L'/')
+        _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls*", dir);
+    else
+        _snwprintf(pattern, MAX_PATH * 2 - 1, L"%ls\\*", dir);
+    pattern[MAX_PATH * 2 - 1] = L'\0';
+
+    hf = FindFirstFileW(pattern, &fd);
+    if (hf == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (fd.cFileName[0] == L'.') continue;
+        if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
+        if (cnt >= cap) {
+            int nc = cap ? cap * 2 : 16;
+            wchar_t **na = (wchar_t **)realloc(arr, (size_t)nc * sizeof(wchar_t *));
+            if (!na) break;
+            arr = na;
+            cap = nc;
+        }
+        arr[cnt] = _wcsdup(fd.cFileName);
+        if (arr[cnt]) cnt++;
+    } while (FindNextFileW(hf, &fd));
+    FindClose(hf);
+
+    if (cnt > 1)
+        qsort(arr, (size_t)cnt, sizeof(wchar_t *), cmp_wstr_natural);
+    *out_list = arr;
+    return cnt;
+}
+
+static void free_subdir_list(wchar_t **list, int cnt)
+{
+    int i;
+    if (!list) return;
+    for (i = 0; i < cnt; i++) free(list[i]);
+    free(list);
+}
+
+static void join_dir_path(const wchar_t *parent, const wchar_t *child, wchar_t *out, size_t cap)
+{
+    size_t plen = wcslen(parent);
+    if (plen > 0 && (parent[plen - 1] == L'\\' || parent[plen - 1] == L'/'))
+        _snwprintf(out, cap - 1, L"%ls%ls", parent, child);
+    else
+        _snwprintf(out, cap - 1, L"%ls\\%ls", parent, child);
+    out[cap - 1] = L'\0';
+}
+
+static int get_parent_and_leaf(const wchar_t *dir, wchar_t *parent, size_t pcap, wchar_t *leaf, size_t lcap)
+{
+    wchar_t tmp[MAX_PATH * 2];
+    size_t len;
+    wchar_t *sep;
+
+    wcsncpy(tmp, dir, MAX_PATH * 2 - 1);
+    tmp[MAX_PATH * 2 - 1] = L'\0';
+    len = wcslen(tmp);
+    while (len > 3 && (tmp[len - 1] == L'\\' || tmp[len - 1] == L'/'))
+        tmp[--len] = L'\0';
+    if (len <= 3) return 0; /* Drive root e.g. C:\ */
+
+    sep = wcsrchr(tmp, L'\\');
+    if (!sep) sep = wcsrchr(tmp, L'/');
+    if (!sep) return 0;
+
+    wcsncpy(leaf, sep + 1, lcap - 1);
+    leaf[lcap - 1] = L'\0';
+
+    if (sep - tmp <= 2 && tmp[1] == L':') {
+        /* Root like C:\ */
+        parent[0] = tmp[0]; parent[1] = L':'; parent[2] = L'\\'; parent[3] = L'\0';
+    } else {
+        *sep = L'\0';
+        wcsncpy(parent, tmp, pcap - 1);
+        parent[pcap - 1] = L'\0';
+    }
+    return 1;
+}
+
+static int dfs_step_once(const wchar_t *cur, int forward, wchar_t *next_out, size_t cap)
+{
+    if (forward) {
+        /* 1. Try first child */
+        wchar_t **kids = NULL;
+        int nkids = list_subdirs_sorted(cur, &kids);
+        if (nkids > 0) {
+            join_dir_path(cur, kids[0], next_out, cap);
+            free_subdir_list(kids, nkids);
+            return 1;
+        }
+        free_subdir_list(kids, nkids);
+
+        /* 2. Walk up until we find a next sibling */
+        {
+            wchar_t probe[MAX_PATH * 2];
+            wcsncpy(probe, cur, MAX_PATH * 2 - 1);
+            probe[MAX_PATH * 2 - 1] = L'\0';
+            for (;;) {
+                wchar_t par[MAX_PATH * 2], leaf[MAX_PATH];
+                wchar_t **sibs = NULL;
+                int nsibs, i;
+                if (!get_parent_and_leaf(probe, par, MAX_PATH * 2, leaf, MAX_PATH))
+                    return 0;
+                nsibs = list_subdirs_sorted(par, &sibs);
+                for (i = 0; i < nsibs; i++) {
+                    if (_wcsicmp(sibs[i], leaf) == 0) {
+                        if (i + 1 < nsibs) {
+                            join_dir_path(par, sibs[i + 1], next_out, cap);
+                            free_subdir_list(sibs, nsibs);
+                            return 1;
+                        }
+                        break;
+                    }
+                }
+                free_subdir_list(sibs, nsibs);
+                wcsncpy(probe, par, MAX_PATH * 2 - 1);
+                probe[MAX_PATH * 2 - 1] = L'\0';
+            }
+        }
+    } else {
+        /* Backward DFS: if previous sibling exists, descend to its deepest last descendant; else parent */
+        wchar_t par[MAX_PATH * 2], leaf[MAX_PATH];
+        wchar_t **sibs = NULL;
+        int nsibs, i, prev_idx = -1;
+        if (!get_parent_and_leaf(cur, par, MAX_PATH * 2, leaf, MAX_PATH))
+            return 0;
+        nsibs = list_subdirs_sorted(par, &sibs);
+        for (i = 0; i < nsibs; i++) {
+            if (_wcsicmp(sibs[i], leaf) == 0) {
+                prev_idx = i - 1;
+                break;
+            }
+        }
+        if (prev_idx >= 0) {
+            wchar_t desc[MAX_PATH * 2];
+            int depth = 0;
+            join_dir_path(par, sibs[prev_idx], desc, MAX_PATH * 2);
+            free_subdir_list(sibs, nsibs);
+            while (depth < 32) {
+                wchar_t **kids = NULL;
+                int nkids = list_subdirs_sorted(desc, &kids);
+                if (nkids <= 0) {
+                    free_subdir_list(kids, nkids);
+                    break;
+                }
+                {
+                    wchar_t next_d[MAX_PATH * 2];
+                    join_dir_path(desc, kids[nkids - 1], next_d, MAX_PATH * 2);
+                    wcsncpy(desc, next_d, MAX_PATH * 2 - 1);
+                    desc[MAX_PATH * 2 - 1] = L'\0';
+                }
+                free_subdir_list(kids, nkids);
+                depth++;
+            }
+            wcsncpy(next_out, desc, cap - 1);
+            next_out[cap - 1] = L'\0';
+            return 1;
+        }
+        free_subdir_list(sibs, nsibs);
+        wcsncpy(next_out, par, cap - 1);
+        next_out[cap - 1] = L'\0';
+        return 1;
+    }
+}
+
+int folder_tree_step_dfs(const wchar_t *cur_dir, int dir_step,
+                         int (*has_media_fn)(const wchar_t *dir),
+                         wchar_t *out_dir, size_t out_cap)
+{
+    wchar_t cur[MAX_PATH * 2];
+    wchar_t nxt[MAX_PATH * 2];
+    int steps = 0;
+    int forward = (dir_step >= 0) ? 1 : 0;
+
+    if (!cur_dir || !cur_dir[0] || !out_dir || out_cap < 4)
+        return 0;
+
+    wcsncpy(cur, cur_dir, MAX_PATH * 2 - 1);
+    cur[MAX_PATH * 2 - 1] = L'\0';
+
+    while (steps < 256) {
+        if (!dfs_step_once(cur, forward, nxt, MAX_PATH * 2))
+            return 0;
+        steps++;
+        if (!has_media_fn || has_media_fn(nxt)) {
+            wcsncpy(out_dir, nxt, out_cap - 1);
+            out_dir[out_cap - 1] = L'\0';
+            return 1;
+        }
+        wcsncpy(cur, nxt, MAX_PATH * 2 - 1);
+        cur[MAX_PATH * 2 - 1] = L'\0';
+    }
+    return 0;
+}

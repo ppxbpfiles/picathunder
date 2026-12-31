@@ -290,14 +290,41 @@ static int disk_cache_load(const wchar_t *path, uint64_t fsize, FILETIME mtime, 
     return 1;
 }
 
-static void disk_cache_save(const wchar_t *path, uint64_t fsize, FILETIME mtime, const LoadedImage *thumb)
+static int should_disk_cache_auto(const wchar_t *path, uint64_t fsize, uint64_t decode_ms)
+{
+    const wchar_t *dot;
+    if (decode_ms >= 25 || fsize >= (2ULL << 20))
+        return 1;
+    dot = wcsrchr(path, L'.');
+    if (dot) {
+        if (_wcsicmp(dot, L".webp") == 0 || _wcsicmp(dot, L".pdf") == 0 ||
+            _wcsicmp(dot, L".zip") == 0  || _wcsicmp(dot, L".cbz") == 0 ||
+            _wcsicmp(dot, L".rar") == 0  || _wcsicmp(dot, L".cbr") == 0 ||
+            _wcsicmp(dot, L".7z") == 0   || _wcsicmp(dot, L".heic") == 0 ||
+            _wcsicmp(dot, L".heif") == 0 || _wcsicmp(dot, L".avif") == 0 ||
+            _wcsicmp(dot, L".jxl") == 0  || _wcsicmp(dot, L".cr2") == 0 ||
+            _wcsicmp(dot, L".cr3") == 0  || _wcsicmp(dot, L".nef") == 0 ||
+            _wcsicmp(dot, L".arw") == 0  || _wcsicmp(dot, L".raf") == 0 ||
+            _wcsicmp(dot, L".orf") == 0  || _wcsicmp(dot, L".rw2") == 0 ||
+            _wcsicmp(dot, L".dng") == 0  || _wcsicmp(dot, L".psd") == 0 ||
+            _wcsicmp(dot, L".tif") == 0  || _wcsicmp(dot, L".tiff") == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void disk_cache_save(const wchar_t *path, uint64_t fsize, FILETIME mtime,
+                            const LoadedImage *thumb, uint64_t decode_ms, int force_save)
 {
     tjhandle tj;
     unsigned char *jbuf = NULL;
     unsigned long jsz = 0;
     int64_t hkey;
+    LONG mode = InterlockedCompareExchange(&g_disk_cache_enabled, 0, 0);
 
-    if (!g_db_cs_init || !InterlockedCompareExchange(&g_disk_cache_enabled, 0, 0))
+    if (!g_db_cs_init || (!force_save && mode <= 0))
+        return;
+    if (!force_save && mode == 1 && !should_disk_cache_auto(path, fsize, decode_ms))
         return;
     if (!path || !path[0] || wcsncmp(path, L"zip://", 6) == 0)
         return;
@@ -338,14 +365,25 @@ static void disk_cache_save(const wchar_t *path, uint64_t fsize, FILETIME mtime,
     tjFree(jbuf);
 }
 
-void img_cache_set_disk_cache(int enable)
+void img_cache_set_disk_cache(int mode)
 {
-    InterlockedExchange(&g_disk_cache_enabled, enable ? 1 : 0);
+    if (mode < 0) mode = 0;
+    if (mode > 2) mode = 2;
+    InterlockedExchange(&g_disk_cache_enabled, mode);
 }
 
 int img_cache_get_disk_cache(void)
 {
-    return InterlockedCompareExchange(&g_disk_cache_enabled, 0, 0) ? 1 : 0;
+    return (int)InterlockedCompareExchange(&g_disk_cache_enabled, 0, 0);
+}
+
+void img_cache_clear_thumb_prefetch(void)
+{
+    if (!g_cs_init) return;
+    EnterCriticalSection(&g_cs);
+    g_tq_count = 0;
+    g_tq_gen++;
+    LeaveCriticalSection(&g_cs);
 }
 
 int img_cache_clear_disk_cache(void)
@@ -746,16 +784,21 @@ static DWORD WINAPI prefetch_worker_proc(LPVOID param)
                     int dim = is_thumb_job ? g_thumb_max_dim : g_max_dim;
                     int loaded_ok = 0;
                     int from_disk = 0;
+                    uint64_t decode_ms = 0;
                     if (is_thumb_job && disk_cache_load(job_path, fsize, mtime, &img)) {
                         loaded_ok = 1;
                         from_disk = 1;
-                    } else if (img_loader_load(job_path, dim, &img)) {
-                        loaded_ok = 1;
+                    } else {
+                        uint64_t t0 = GetTickCount64();
+                        if (img_loader_load(job_path, dim, &img)) {
+                            loaded_ok = 1;
+                            decode_ms = GetTickCount64() - t0;
+                        }
                     }
                     if (loaded_ok) {
                         int stored_thumb = 0;
                         if (is_thumb_job && !from_disk)
-                            disk_cache_save(job_path, fsize, mtime, &img);
+                            disk_cache_save(job_path, fsize, mtime, &img, decode_ms, 0);
                         EnterCriticalSection(&g_cs);
                         if (!InterlockedCompareExchange(&g_stop, 0, 0) && g_clear_gen == clear_gen) {
                             if (is_thumb_job) {
@@ -1201,6 +1244,40 @@ int img_cache_get_thumb_fitted(const wchar_t *path, int dst_w, int dst_h,
 int img_cache_get_thumb(const wchar_t *path, LoadedImage *out)
 {
     return img_cache_get_thumb_fitted(path, 0, 0, out, NULL, NULL);
+}
+
+int img_cache_generate_thumb_sync(const wchar_t *path, int force_disk)
+{
+    uint64_t fsize = 0;
+    FILETIME mtime = {0, 0};
+    LoadedImage img;
+    uint64_t t0, dt;
+
+    if (!g_cs_init || !path || !path[0])
+        return 0;
+    if (!get_stat(path, &fsize, &mtime))
+        return 0;
+
+    memset(&img, 0, sizeof(img));
+    if (disk_cache_load(path, fsize, mtime, &img)) {
+        EnterCriticalSection(&g_cs);
+        store_thumb_locked(path, fsize, mtime, &img);
+        LeaveCriticalSection(&g_cs);
+        img_loader_free(&img);
+        return 1;
+    }
+
+    t0 = GetTickCount64();
+    if (!img_loader_load(path, g_thumb_max_dim, &img))
+        return 0;
+    dt = GetTickCount64() - t0;
+
+    disk_cache_save(path, fsize, mtime, &img, dt, force_disk);
+    EnterCriticalSection(&g_cs);
+    store_thumb_locked(path, fsize, mtime, &img);
+    LeaveCriticalSection(&g_cs);
+    img_loader_free(&img);
+    return 1;
 }
 
 void img_cache_set_thumb_prefetch(const wchar_t *const *paths, int count)
