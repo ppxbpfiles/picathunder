@@ -9932,14 +9932,14 @@ static void paint_basket_bar(HDC hdc, int cw, int ch)
     int w = cw - x0;
     int bx, by, i, thumb_sz = 48, gap = 6;
     const wchar_t *btn_lbls[6] = {
-        L_(L"+\u8FFD\u52A0", L"+Add"),
-        L_(L"\u4E00\u89A7", L"Open"),
+        L"\u00D7",
+        L_(L"\u30AF\u30EA\u30A2", L"Clear"),
         L_(L"\u4FDD\u5B58", L"Save"),
         L_(L"\u8AAD\u8FBC", L"Load"),
-        L_(L"\u30AF\u30EA\u30A2", L"Clear"),
-        L"\u00D7"
+        L_(L"\u4E00\u89A7", L"Open"),
+        L_(L"+\u8FFD\u52A0", L"+Add")
     };
-    int btn_ws[6] = { 48, 44, 42, 42, 46, 22 };
+    int btn_ws[6] = { 22, 46, 42, 42, 44, 48 };
     RECT tr;
 
     if (!g_app.basket_visible || w < 280 || y0 < 60) {
@@ -9976,16 +9976,16 @@ static void paint_basket_bar(HDC hdc, int cw, int ch)
     for (i = 0; i < 6; i++) {
         RECT br;
         COLORREF bg = (g_app.basket_hover_btn == i + 1) ? RGB(58, 98, 162) : RGB(34, 42, 58);
-        if (i == 0 && g_app.basket_hover_btn != 1)
+        if (i == 5 && g_app.basket_hover_btn != 6)
             bg = RGB(36, 86, 72);
-        else if (i == 1 && g_app.basket_count > 0 && g_app.basket_hover_btn != 2)
+        else if (i == 4 && g_app.basket_count > 0 && g_app.basket_hover_btn != 5)
             bg = RGB(36, 76, 132);
         SetRect(&br, bx, by, bx + btn_ws[i], by + 24);
         g_app.basket_btn_rects[i] = br;
         fill_alpha_rect(hdc, &br, bg, 240);
         SetTextColor(hdc, RGB(238, 244, 255));
         DrawTextW(hdc, btn_lbls[i], -1, &br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-        bx += btn_ws[i] + 5;
+        bx += btn_ws[i] + ((i == 1) ? 13 : 5);
     }
 
     /* Right thumbnail strip */
@@ -10088,12 +10088,12 @@ static int basket_handle_lbuttondown(HWND hwnd, int x, int y)
         return 0;
     for (i = 0; i < 6; i++) {
         if (PtInRect(&g_app.basket_btn_rects[i], pt)) {
-            if (i == 0) basket_add_only_selected_or_current(hwnd);
-            else if (i == 1) basket_open_as_list(hwnd);
+            if (i == 0) { g_app.basket_visible = 0; InvalidateRect(hwnd, NULL, FALSE); }
+            else if (i == 1) basket_clear(hwnd);
             else if (i == 2) basket_save_list_dialog(hwnd);
             else if (i == 3) basket_load_list_dialog(hwnd);
-            else if (i == 4) basket_clear(hwnd);
-            else if (i == 5) { g_app.basket_visible = 0; InvalidateRect(hwnd, NULL, FALSE); }
+            else if (i == 4) basket_open_as_list(hwnd);
+            else if (i == 5) basket_add_only_selected_or_current(hwnd);
             return 1;
         }
     }
