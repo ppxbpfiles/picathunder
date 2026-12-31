@@ -71,6 +71,7 @@ typedef struct FilerState {
     int         scroll_follow_cursor;
     int         sort_mode; /* 0=Name, 1=Ext, 2=Size, 3=Date */
     int         sort_desc;
+    int         min_rating; /* 0=All, 1..5=★N+ filter */
     wchar_t     filter[128];
 
     /* Layout */
@@ -89,6 +90,7 @@ typedef struct FilerState {
     float      *entry_aspects;
     int         entry_aspects_cap;
     RECT        rc_tree_btn;
+    RECT        rc_rate_filter_btn;
     RECT        rc_thumb_style_btn;
     RECT        rc_right_mode_btn;
     RECT        rc_pair_btn;

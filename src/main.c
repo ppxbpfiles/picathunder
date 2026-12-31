@@ -221,6 +221,7 @@ typedef struct DirEntry {
     uint64_t  size;
     uint64_t  mtime;
     uint32_t  rand_key;
+    uint8_t   rating_val; /* 0=not loaded, 1..6 = XMP rating (0..5) + 1 */
 } DirEntry;
 
 #define MAX_STRIP_ITEMS 101
@@ -505,10 +506,13 @@ typedef struct AppState {
     RECT         gal_mode_btn_rect;
     RECT         gal_sort_btn_rect;
     RECT         gal_grp_btn_rect;
+    RECT         gal_rate_btn_rect;
     RECT         gal_sz_bar_rect;
     RECT         gal_sz_track_rect;
+    int          gal_min_rating;  /* 0=All, 1..5=★N+ filter */
     GalTile     *gal_tiles;
     int          gal_tile_cnt;
+    int          gal_tile_cap;
     GalHeader   *gal_headers;
     int          gal_hdr_cnt;
     float       *gal_aspects;
@@ -1381,7 +1385,7 @@ static int cmp_dir_entry(const void *pa, const void *pb)
 
 static void gal_free_buffers(void)
 {
-    free(g_app.gal_tiles);   g_app.gal_tiles = NULL;   g_app.gal_tile_cnt = 0;
+    free(g_app.gal_tiles);   g_app.gal_tiles = NULL;   g_app.gal_tile_cnt = 0; g_app.gal_tile_cap = 0;
     free(g_app.gal_headers); g_app.gal_headers = NULL; g_app.gal_hdr_cnt = 0;
     free(g_app.gal_aspects); g_app.gal_aspects = NULL; g_app.gal_aspect_cnt = 0;
     free(g_app.gal_sel);     g_app.gal_sel = NULL;     g_app.gal_sel_cnt = 0;
@@ -2648,28 +2652,51 @@ static void save_flip_snapshot(int dir)
     }
 }
 
+static int dir_entry_get_rating(int di)
+{
+    int r;
+    if (di < 0 || di >= g_app.dir_count || !g_app.dir_entries) return 0;
+    if (g_app.zip_arc) return 0;
+    if (g_app.dir_entries[di].rating_val == 0) {
+        r = xmp_read_rating(g_app.dir_entries[di].path);
+        if (r < 0) r = 0;
+        if (r > 5) r = 5;
+        g_app.dir_entries[di].rating_val = (uint8_t)(r + 1);
+    }
+    return (int)g_app.dir_entries[di].rating_val - 1;
+}
+
 static void update_title(void)
 {
     wchar_t title[512];
+    wchar_t rate_tag[16] = L"";
     if (!g_app.has_image) {
         SetWindowTextW(g_app.hwnd, L"PICathunder");
         return;
     }
+    if (g_app.cur_rating > 0) {
+        wchar_t stars[8];
+        xmp_format_stars(g_app.cur_rating, stars, 8);
+        _snwprintf(rate_tag, 15, L" [%ls]", stars);
+        rate_tag[15] = L'\0';
+    }
     if (g_app.zip_arc && g_app.zip_path[0]) {
-        _snwprintf(title, 511, L"[\u66F8\u5EAB: %ls] %ls (%d/%d) [%dx%d]%ls - PICathunder",
+        _snwprintf(title, 511, L"[\u66F8\u5EAB: %ls] %ls (%d/%d) [%dx%d]%ls%ls - PICathunder",
             basename_w(g_app.zip_path),
             get_display_name(),
             g_app.dir_index + 1,
             g_app.dir_count > 0 ? g_app.dir_count : 1,
             g_app.loaded.w, g_app.loaded.h,
-            g_app.spread_showing_two ? L" [2P]" : L"");
+            g_app.spread_showing_two ? L" [2P]" : L"",
+            rate_tag);
     } else {
-        _snwprintf(title, 511, L"%ls (%d/%d) [%dx%d]%ls - PICathunder",
+        _snwprintf(title, 511, L"%ls (%d/%d) [%dx%d]%ls%ls - PICathunder",
             get_display_name(),
             g_app.dir_index + 1,
             g_app.dir_count > 0 ? g_app.dir_count : 1,
             g_app.loaded.w, g_app.loaded.h,
-            g_app.spread_showing_two ? L" [2P]" : L"");
+            g_app.spread_showing_two ? L" [2P]" : L"",
+            rate_tag);
     }
     title[511] = L'\0';
     SetWindowTextW(g_app.hwnd, title);
@@ -5474,6 +5501,8 @@ static void draw_hud(HDC hdc, int cw, int ch)
         SelectObject(hdc, g_app.hfont_small);
 
         if (g_app.has_image) {
+            wchar_t stars[8];
+            xmp_format_stars(g_app.cur_rating, stars, 8);
             if (g_app.zip_arc && g_app.zip_path[0]) {
                 _snwprintf(info, 511,
                     L"  [\u66F8\u5EAB: %ls]  %ls   |   %d / %d   |   %dx%d   |   %ls   |   Cache: %d",
@@ -5485,8 +5514,9 @@ static void draw_hud(HDC hdc, int cw, int ch)
                     img_cache_count());
             } else {
                 _snwprintf(info, 511,
-                    L"  %ls   |   %d / %d   |   %dx%d   |   %ls   |   Cache: %d",
+                    L"  %ls   |   %ls   |   %d / %d   |   %dx%d   |   %ls   |   Cache: %d",
                     get_display_name(),
+                    stars,
                     g_app.dir_index + 1, g_app.dir_count > 0 ? g_app.dir_count : 1,
                     g_app.loaded.w, g_app.loaded.h,
                     g_app.loaded.source_info,
@@ -5500,7 +5530,8 @@ static void draw_hud(HDC hdc, int cw, int ch)
     }
 
     draw_info_overlay(hdc, cw, ch);
-    if (g_app.cur_rating > 0 && !g_app.filer_active && !g_app.gal_active) {
+    if (g_app.cur_rating > 0 && !g_app.filer_active && !g_app.gal_active &&
+        !(!is_fitwin_image_only() && (g_app.top_bar_visible || g_app.top_bar_always))) {
         wchar_t stars[8];
         RECT rb;
         xmp_format_stars(g_app.cur_rating, stars, 8);
@@ -6653,10 +6684,11 @@ static void gal_ensure_buffers(void)
         gal_free_buffers();
         return;
     }
-    if (g_app.gal_tile_cnt != n) {
+    if (g_app.gal_tile_cap != n) {
         free(g_app.gal_tiles);
         g_app.gal_tiles = (GalTile *)calloc((size_t)n, sizeof(GalTile));
-        g_app.gal_tile_cnt = g_app.gal_tiles ? n : 0;
+        g_app.gal_tile_cap = g_app.gal_tiles ? n : 0;
+        g_app.gal_tile_cnt = g_app.gal_tile_cap;
     }
     if (g_app.gal_aspect_cnt != n) {
         int i;
@@ -6885,31 +6917,48 @@ static void gal_rebuild_layout(int cw)
     if (avail_w < 160) avail_w = 160;
 
     if (g_app.gal_group_mode == GAL_GRP_NONE) {
-        for (i = 0; i < n; i++)
-            g_app.gal_tiles[i].dir_idx = i;
-        gal_layout_range(0, n, avail_w, left_x, gap, target_h, &y);
+        int vis = 0;
+        for (i = 0; i < n; i++) {
+            if (g_app.gal_min_rating > 0 && dir_entry_get_rating(i) < g_app.gal_min_rating)
+                continue;
+            g_app.gal_tiles[vis++].dir_idx = i;
+        }
+        g_app.gal_tile_cnt = vis;
+        if (vis > 0)
+            gal_layout_range(0, vis, avail_w, left_x, gap, target_h, &y);
     } else {
         GalSortItem *items = (GalSortItem *)malloc((size_t)n * sizeof(GalSortItem));
         int hdr_cap = 32;
-        int pos = 0;
+        int pos = 0, vis = 0;
         if (!items) {
-            for (i = 0; i < n; i++) g_app.gal_tiles[i].dir_idx = i;
-            gal_layout_range(0, n, avail_w, left_x, gap, target_h, &y);
+            for (i = 0; i < n; i++) {
+                if (g_app.gal_min_rating > 0 && dir_entry_get_rating(i) < g_app.gal_min_rating)
+                    continue;
+                g_app.gal_tiles[vis++].dir_idx = i;
+            }
+            g_app.gal_tile_cnt = vis;
+            if (vis > 0)
+                gal_layout_range(0, vis, avail_w, left_x, gap, target_h, &y);
             g_app.gal_total_h = y + margin;
             return;
         }
         for (i = 0; i < n; i++) {
-            items[i].dir_idx = i;
-            gal_make_group_key(i, items[i].key, 64, &items[i].sort_num);
+            if (g_app.gal_min_rating > 0 && dir_entry_get_rating(i) < g_app.gal_min_rating)
+                continue;
+            items[vis].dir_idx = i;
+            gal_make_group_key(i, items[vis].key, 64, &items[vis].sort_num);
+            vis++;
         }
-        qsort(items, (size_t)n, sizeof(GalSortItem), cmp_gal_sort_item);
-        for (i = 0; i < n; i++)
+        if (vis > 1)
+            qsort(items, (size_t)vis, sizeof(GalSortItem), cmp_gal_sort_item);
+        for (i = 0; i < vis; i++)
             g_app.gal_tiles[i].dir_idx = items[i].dir_idx;
+        g_app.gal_tile_cnt = vis;
 
         g_app.gal_headers = (GalHeader *)malloc((size_t)hdr_cap * sizeof(GalHeader));
-        while (pos < n) {
+        while (pos < vis) {
             int end = pos + 1;
-            while (end < n && wcscmp(items[end].key, items[pos].key) == 0)
+            while (end < vis && wcscmp(items[end].key, items[pos].key) == 0)
                 end++;
             if (g_app.gal_headers) {
                 if (g_app.gal_hdr_cnt >= hdr_cap) {
@@ -6935,6 +6984,8 @@ static void gal_rebuild_layout(int cw)
         free(items);
     }
 
+    if (g_app.gal_focus >= g_app.gal_tile_cnt)
+        g_app.gal_focus = g_app.gal_tile_cnt > 0 ? g_app.gal_tile_cnt - 1 : 0;
     g_app.gal_total_h = y + margin;
     g_app.gal_layout_dirty = 0;
     g_app.gal_layout_cw = cw;
@@ -7303,20 +7354,20 @@ static void paint_gallery(HDC hdc, int cw, int ch)
 
     SetRect(&title_r, tree_ox + 80, y0, cw, top_h);
     _snwprintf(hdr, 255,
-        L_(L"\u30AE\u30E3\u30E9\u30EA\u30FC%ls   |   %d \u679A   |   \u9078\u629E: %d",
-           L"Gallery%ls   |   %d items   |   Selected: %d"),
+        L_(L"\u30AE\u30E3\u30E9\u30EA\u30FC%ls   |   %d / %d \u679A   |   \u9078\u629E: %d",
+           L"Gallery%ls   |   %d / %d items   |   Selected: %d"),
         g_app.zip_arc ? L_(L" [\u66F8\u5EAB]", L" [Archive]") : L"",
-        g_app.dir_count, gal_selected_count());
+        g_app.gal_tile_cnt, g_app.dir_count, gal_selected_count());
     hdr[255] = L'\0';
     SelectObject(hdc, g_app.hfont_ui);
     SetTextColor(hdc, RGB(238, 244, 255));
     DrawTextW(hdc, hdr, -1, &title_r, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-    /* Right-side controls in header: [表示: XX] [並び: XX] [グループ: XX] [小 ──●── 大] */
+    /* Right-side controls in header: [★フィルタ] [表示: XX] [並び: XX] [グループ: XX] [小 ──●── 大] */
     {
         int right_margin = g_app.windowed_mode ? 12 : 96;
-        int sz_w = (cw >= 1100) ? 280 : (cw >= 900 ? 220 : 170);
-        int grp_w = 110, sort_w = 104, mode_w = 96;
+        int sz_w = (cw >= 1100) ? 260 : (cw >= 900 ? 200 : 150);
+        int grp_w = 108, sort_w = 100, mode_w = 92, rate_w = 68;
         int sz_r = cw - right_margin;
         int sz_l = sz_r - sz_w;
         int grp_r = sz_l - 8;
@@ -7325,10 +7376,35 @@ static void paint_gallery(HDC hdc, int cw, int ch)
         int sort_l = sort_r - sort_w;
         int mode_r = sort_l - 8;
         int mode_l = mode_r - mode_w;
+        int rate_r = mode_l - 8;
+        int rate_l = rate_r - rate_w;
         RECT tr, fill_r, lbl_l, lbl_r;
         int track_l, track_r, track_cy, knob_x, knob_r;
         double ratio;
-        wchar_t grp_lbl[48], sort_lbl[48];
+        wchar_t grp_lbl[48], sort_lbl[48], rate_lbl[24];
+
+        SetRect(&g_app.gal_rate_btn_rect, rate_l, y0 + 6, rate_r, top_h - 6);
+        fill_alpha_rect(hdc, &g_app.gal_rate_btn_rect,
+            g_app.gal_min_rating > 0 ? RGB(118, 86, 22) : RGB(38, 44, 58), 225);
+        {
+            HPEN pen = CreatePen(PS_SOLID, 1,
+                g_app.gal_min_rating > 0 ? RGB(235, 192, 64) : RGB(80, 100, 135));
+            HGDIOBJ op = SelectObject(hdc, pen);
+            HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            Rectangle(hdc, g_app.gal_rate_btn_rect.left, g_app.gal_rate_btn_rect.top,
+                      g_app.gal_rate_btn_rect.right, g_app.gal_rate_btn_rect.bottom);
+            SelectObject(hdc, op);
+            SelectObject(hdc, ob);
+            DeleteObject(pen);
+        }
+        if (g_app.gal_min_rating > 0)
+            _snwprintf(rate_lbl, 23, g_app.gal_min_rating == 5 ? L"\u26055" : L"\u2605%d+", g_app.gal_min_rating);
+        else
+            wcsncpy(rate_lbl, L_(L"\u2605\u3059\u3079\u3066", L"\u2605All"), 23);
+        rate_lbl[23] = L'\0';
+        SelectObject(hdc, g_app.hfont_small);
+        SetTextColor(hdc, g_app.gal_min_rating > 0 ? RGB(255, 224, 96) : RGB(220, 228, 242));
+        DrawTextW(hdc, rate_lbl, -1, &g_app.gal_rate_btn_rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
         SetRect(&g_app.gal_mode_btn_rect, mode_l, y0 + 6, mode_r, top_h - 6);
         fill_alpha_rect(hdc, &g_app.gal_mode_btn_rect,
@@ -7555,6 +7631,24 @@ static void paint_gallery(HDC hdc, int cw, int ch)
             SelectObject(hdc, g_app.hfont_small);
             SetTextColor(hdc, RGB(255, 255, 255));
             DrawTextW(hdc, L"\u2713", -1, &br, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
+
+        /* XMP rating badge: only peek when thumbnails are enlarged */
+        if (g_app.gal_row_h >= 200 && t->w >= 140 && t->h >= 120) {
+            int rt = dir_entry_get_rating(di);
+            if (rt > 0) {
+                wchar_t stars[8];
+                int j, bw = rt * 11 + 10;
+                RECT sr;
+                if (bw > t->w - 12) bw = t->w - 12;
+                for (j = 0; j < rt && j < 5; j++) stars[j] = L'\u2605';
+                stars[j] = L'\0';
+                SetRect(&sr, tr.left + 5, tr.top + 5, tr.left + 5 + bw, tr.top + 22);
+                fill_alpha_rect(hdc, &sr, RGB(14, 16, 24), 195);
+                SelectObject(hdc, g_app.hfont_small);
+                SetTextColor(hdc, RGB(255, 214, 64));
+                DrawTextW(hdc, stars, -1, &sr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            }
         }
     }
         DeleteObject(pbr_empty);
@@ -13127,6 +13221,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 InvalidateRect(hwnd, NULL, FALSE);
                 return 0;
             }
+            if (!IsRectEmpty(&g_app.gal_rate_btn_rect) && PtInRect(&g_app.gal_rate_btn_rect, pt_g)) {
+                g_app.gal_min_rating = (g_app.gal_min_rating + 1) % 6;
+                g_app.gal_layout_dirty = 1;
+                g_app.gal_scroll_y = 0;
+                gal_rebuild_layout(rc_g.right - rc_g.left);
+                gal_clamp_scroll(rc_g.bottom - rc_g.top);
+                gal_schedule_prefetch(rc_g.bottom - rc_g.top);
+                InvalidateRect(hwnd, NULL, FALSE);
+                return 0;
+            }
             if (!IsRectEmpty(&g_app.gal_sort_btn_rect) && PtInRect(&g_app.gal_sort_btn_rect, pt_g)) {
                 POINT sp = { g_app.gal_sort_btn_rect.left, g_app.gal_sort_btn_rect.bottom };
                 ClientToScreen(hwnd, &sp);
@@ -13928,6 +14032,9 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             } else if (xmp_write_rating(p, r)) {
                 wchar_t stars[8], msg[96];
                 g_app.cur_rating = r;
+                if (g_app.dir_entries && g_app.dir_index >= 0 && g_app.dir_index < g_app.dir_count)
+                    g_app.dir_entries[g_app.dir_index].rating_val = (uint8_t)(r + 1);
+                update_title();
                 xmp_format_stars(r, stars, 8);
                 _snwprintf(msg, 95, L"XMP %ls: %ls (%d/5)",
                            L_(L"\u30EC\u30FC\u30C6\u30A3\u30F3\u30B0", L"Rating"), stars, r);

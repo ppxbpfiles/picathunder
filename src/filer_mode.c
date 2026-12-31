@@ -625,6 +625,8 @@ int filer_set_dir(FilerState *fs, const wchar_t *dir_path, const wchar_t *select
                 e.is_image = filer_is_image_ext(e.name);
                 e.is_archive = filer_is_archive_ext(e.name);
                 if (e.is_image) e.rating = xmp_read_rating(e.path);
+                if (fs->min_rating > 0 && (!e.is_image || e.rating < fs->min_rating))
+                    continue;
             }
             filer_push_entry(fs, &e);
         } while (FindNextFileW(hf, &fd));
@@ -1463,6 +1465,22 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
                    : L_(L"\u8868\u793A:\u30BF\u30A4\u30EB(T)", L"View:Tile(T)"),
               -1, &fs->rc_thumb_style_btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
+    SetRect(&fs->rc_rate_filter_btn, cw - 446, top_y + 5, cw - 378, top_y + FILER_TOOLBAR_H - 5);
+    fill_solid(hdc, &fs->rc_rate_filter_btn,
+               fs->min_rating > 0 ? RGB(118, 86, 22) : RGB(38, 44, 58));
+    draw_box_border(hdc, &fs->rc_rate_filter_btn,
+                    fs->min_rating > 0 ? RGB(235, 192, 64) : RGB(78, 96, 130));
+    {
+        wchar_t rlbl[24];
+        if (fs->min_rating > 0)
+            _snwprintf(rlbl, 23, fs->min_rating == 5 ? L"\u26055" : L"\u2605%d+", fs->min_rating);
+        else
+            wcsncpy(rlbl, L_(L"\u2605\u3059\u3079\u3066", L"\u2605All"), 23);
+        rlbl[23] = L'\0';
+        SetTextColor(hdc, fs->min_rating > 0 ? RGB(255, 224, 96) : RGB(220, 228, 242));
+        DrawTextW(hdc, rlbl, -1, &fs->rc_rate_filter_btn, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
     {
         RECT rp;
         wchar_t path_hdr[MAX_PATH * 2 + 128];
@@ -1481,7 +1499,7 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
                        sort_names[fs->sort_mode & 3], fs->sort_desc ? L"\u2193" : L"\u2191");
         }
         path_hdr[MAX_PATH * 2 + 127] = L'\0';
-        SetRect(&rp, left_x + 84, top_y, cw - 364, top_y + FILER_TOOLBAR_H);
+        SetRect(&rp, left_x + 84, top_y, cw - 454, top_y + FILER_TOOLBAR_H);
         SelectObject(hdc, hfont_ui);
         SetTextColor(hdc, RGB(230, 238, 255));
         DrawTextW(hdc, path_hdr, -1, &rp, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
@@ -1848,7 +1866,7 @@ void filer_paint(FilerState *fs, HDC hdc, HFONT hfont_ui, HFONT hfont_small,
                         draw_box_border(hdc, &b2, RGB(120, 235, 145));
                     }
 
-                    if (e->rating > 0 && tw >= 56 && th_h >= 36) {
+                    if (e->rating > 0 && tw >= 140 && th_h >= 110) {
                         wchar_t stars[8];
                         int j;
                         RECT sr;
@@ -2544,6 +2562,18 @@ int filer_on_keydown(FilerState *fs, HWND hwnd, WPARAM vk, wchar_t *out_path, si
     case '3':
     case '4':
     case '5':
+        if (ctrl && shift && vk >= '0' && vk <= '5') {
+            int mr = (int)(vk - '0');
+            fs->min_rating = mr;
+            filer_refresh(fs);
+            if (mr > 0)
+                _snwprintf(fs->status_msg, 127, L"%ls: \u2605%d+",
+                           L_(L"\u2605\u30D5\u30A3\u30EB\u30BF", L"Rating Filter"), mr);
+            else
+                wcsncpy(fs->status_msg, L_(L"\u2605\u30D5\u30A3\u30EB\u30BF: \u89E3\u9664", L"Rating Filter: All"), 127);
+            fs->status_msg[127] = L'\0';
+            return FILER_ACT_REDRAW;
+        }
         if ((vk >= VK_NUMPAD0 && vk <= VK_NUMPAD5) || (shift && !ctrl && vk >= '0' && vk <= '5')) {
             int r = (vk >= VK_NUMPAD0) ? (int)(vk - VK_NUMPAD0) : (int)(vk - '0');
             int marked_cnt = 0, applied = 0;
@@ -2806,6 +2836,18 @@ int filer_on_lbuttondown(FilerState *fs, HWND hwnd, int x, int y, int left_x, in
 
     if (PtInRect(&fs->rc_tree_btn, pt))
         return FILER_ACT_TOGGLE_TREE;
+
+    if (PtInRect(&fs->rc_rate_filter_btn, pt)) {
+        fs->min_rating = (fs->min_rating + 1) % 6;
+        filer_refresh(fs);
+        if (fs->min_rating > 0)
+            _snwprintf(fs->status_msg, 127, L"%ls: \u2605%d+",
+                       L_(L"\u2605\u30D5\u30A3\u30EB\u30BF", L"Rating Filter"), fs->min_rating);
+        else
+            wcsncpy(fs->status_msg, L_(L"\u2605\u30D5\u30A3\u30EB\u30BF: \u89E3\u9664", L"Rating Filter: All"), 127);
+        fs->status_msg[127] = L'\0';
+        return FILER_ACT_REDRAW;
+    }
 
     if (PtInRect(&fs->rc_thumb_style_btn, pt)) {
         if (fs->right_pane_mode != 0) {
