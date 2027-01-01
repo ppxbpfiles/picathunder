@@ -13425,44 +13425,53 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
 
     /* Common Mode Switcher submenu */
     AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_VIEW ? MF_CHECKED : 0),
-        IDM_VIEW_MODE,    L_(L"\u8868\u793A\u30E2\u30FC\u30C9 (Ctrl+1)", L"View Mode (Ctrl+1)"));
+        IDM_VIEW_MODE,    L_(L"\u8868\u793A (Ctrl+1)", L"View (Ctrl+1)"));
     AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_GALLERY ? MF_CHECKED : 0),
-        IDM_GALLERY,      L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB [\u30AE\u30E3\u30E9\u30EA\u30FC] (Ctrl+2)", L"Thumbnails / Gallery (Ctrl+2)"));
+        IDM_GALLERY,      L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB (Ctrl+2)", L"Thumbnails (Ctrl+2)"));
     AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_BOOK ? MF_CHECKED : 0),
-        IDM_BOOK_MODE,    L_(L"\u8AAD\u66F8\u30E2\u30FC\u30C9 [\u898B\u958B\u304D/\u30B3\u30DF\u30C3\u30AF] (Ctrl+3)", L"Book Mode [Spread/Comic] (Ctrl+3)"));
+        IDM_BOOK_MODE,    L_(L"\u8AAD\u66F8 (Ctrl+3)", L"Book (Ctrl+3)"));
     AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_EDIT ? MF_CHECKED : 0),
-        IDM_EDIT_MODE,    L_(L"\u7DE8\u96C6\u30E2\u30FC\u30C9 (Ctrl+4)", L"Edit Mode (Ctrl+4)"));
+        IDM_EDIT_MODE,    L_(L"\u7DE8\u96C6 (Ctrl+4)", L"Edit (Ctrl+4)"));
     AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_SELECT ? MF_CHECKED : 0),
-        IDM_SELECT_MODE,  L_(L"\u9078\u5225\u30E2\u30FC\u30C9 [\u52DD\u3061\u629C\u304D\u6BD4\u8F03] (Ctrl+5)", L"Select Mode [Tournament] (Ctrl+5)"));
+        IDM_SELECT_MODE,  L_(L"\u9078\u5225 [\u52DD\u3061\u629C\u304D] (Ctrl+5)", L"Select [Tournament] (Ctrl+5)"));
     AppendMenuW(hMode, MF_STRING | (mode == APP_MODE_FILER ? MF_CHECKED : 0),
-        IDM_FILER_MODE,   L_(L"\u30D5\u30A1\u30A4\u30E9 [FD/MIEL] (Ctrl+6)", L"File Manager [FD/MIEL] (Ctrl+6)"));
+        IDM_FILER_MODE,   L_(L"\u30D5\u30A1\u30A4\u30E9 (Ctrl+6)", L"File Manager (Ctrl+6)"));
     AppendMenuW(hm, MF_POPUP, (UINT_PTR)hMode, L_(L"\u30E2\u30FC\u30C9\u5207\u66FF", L"Switch Mode"));
     AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
 
     if (mode == APP_MODE_FILER) {
         HMENU hOps = CreatePopupMenu();
+        HMENU hWin = CreatePopupMenu();
         AppendMenuW(hOps, MF_STRING, IDM_FILER_COPY,   L_(L"\u30B3\u30D4\u30FC (C)...", L"Copy (C)..."));
         AppendMenuW(hOps, MF_STRING, IDM_FILER_MOVE,   L_(L"\u79FB\u52D5 (M)...", L"Move (M)..."));
         AppendMenuW(hOps, MF_STRING, IDM_FILER_DEL,    L_(L"\u524A\u9664 / \u3054\u307F\u7BB1 (D)...", L"Delete / Recycle (D)..."));
         AppendMenuW(hOps, MF_STRING, IDM_FILER_REN,    L_(L"\u540D\u524D\u5909\u66F4 (R)...", L"Rename (R)..."));
         AppendMenuW(hOps, MF_STRING, IDM_FILER_MKDIR,  L_(L"\u65B0\u898F\u30D5\u30A9\u30EB\u30C0\u4F5C\u6210 (K)...", L"New Folder (K)..."));
         AppendMenuW(hOps, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hOps, MF_STRING, IDM_FILER_ATTRIB, L_(L"\u5C5E\u6027\u5909\u66F4 Attrib (A)...", L"Attributes (A)..."));
+        AppendMenuW(hOps, MF_STRING, IDM_FILER_ATTRIB, L_(L"\u5C5E\u6027\u5909\u66F4 (A)...", L"Attributes (A)..."));
+
+        AppendMenuW(hWin, MF_STRING, IDM_FILER_SWAP,    L_(L"\u76F8\u624B\u7A93\u3078\u79FB\u52D5 (Tab)", L"Focus Partner Window (Tab)"));
+        AppendMenuW(hWin, MF_STRING, IDM_FILER_PAIR,    L_(L"\u76F8\u624B\u7A93\u3092\u96A3\u306B\u8D77\u52D5 (Shift+N)", L"Open Partner Window (Shift+N)"));
+        AppendMenuW(hWin, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hWin, MF_STRING | (g_app.tree_visible ? MF_CHECKED : 0),
+            IDM_FOLDER_TREE, L_(L"\u30D5\u30A9\u30EB\u30C0\u30C4\u30EA\u30FC (N)", L"Folder Tree (N)"));
+        AppendMenuW(hWin, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
+            IDM_WINDOWED, L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
 
         AppendMenuW(hm, MF_POPUP, (UINT_PTR)hOps, L_(L"\u30D5\u30A1\u30A4\u30EB\u64CD\u4F5C", L"File Operations"));
-        AppendMenuW(hm, MF_STRING, IDM_FILER_LOGDISK, L_(L"\u30C9\u30E9\u30A4\u30D6\u5207\u66FF Logdisk (L)", L"Change Drive (L)"));
+        AppendMenuW(hm, MF_STRING, IDM_FILER_LOGDISK, L_(L"\u30C9\u30E9\u30A4\u30D6\u5207\u66FF (L)", L"Change Drive (L)"));
         AppendMenuW(hm, MF_STRING, IDM_FILER_FILTER,  L_(L"\u30D5\u30A3\u30EB\u30BF (F)...", L"Filter (F)..."));
         AppendMenuW(hm, MF_STRING, IDM_FILER_SORT,    L_(L"\u4E26\u3073\u66FF\u3048\u5207\u66FF (S)", L"Sort Order (S)"));
         AppendMenuW(hm, MF_STRING, IDM_FILER_REFRESH, L_(L"\u6700\u65B0\u306E\u72B6\u614B\u306B\u66F4\u65B0 (F5)", L"Refresh (F5)"));
         AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hm, MF_STRING, IDM_FILER_SWAP,    L_(L"\u76F8\u624B\u7A93\u3078\u30D5\u30A9\u30FC\u30AB\u30B9\u79FB\u52D5 (Tab)", L"Focus Partner Window (Tab)"));
-        AppendMenuW(hm, MF_STRING, IDM_FILER_PAIR,    L_(L"\u76F8\u624B\u7A93\u3092\u96A3\u306B\u8D77\u52D5 (Shift+N)", L"Open Partner Window (Shift+N)"));
-        AppendMenuW(hm, MF_STRING | (g_app.tree_visible ? MF_CHECKED : 0),
-            IDM_FOLDER_TREE, L_(L"\u30D5\u30A9\u30EB\u30C0\u30C4\u30EA\u30FC\u3092\u8868\u793A (N)", L"Show Folder Tree (N)"));
-        AppendMenuW(hm, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
-            IDM_WINDOWED, L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hWin, L_(L"2\u7A93\u30FB\u8868\u793A", L"Windows & View"));
     } else if (mode == APP_MODE_EDIT) {
-        HMENU hTone = CreatePopupMenu();
+        HMENU hXform = CreatePopupMenu();
+        HMENU hTone  = CreatePopupMenu();
+        AppendMenuW(hXform, MF_STRING, IDM_EDIT_RESIZE, L_(L"\u30EA\u30B5\u30A4\u30BA... (Ctrl+R)", L"Resize... (Ctrl+R)"));
+        AppendMenuW(hXform, MF_STRING, IDM_EDIT_FLIP_H, L_(L"\u5DE6\u53F3\u53CD\u8EE2", L"Flip Horizontal"));
+        AppendMenuW(hXform, MF_STRING, IDM_EDIT_FLIP_V, L_(L"\u4E0A\u4E0B\u53CD\u8EE2", L"Flip Vertical"));
+
         AppendMenuW(hTone, MF_STRING, IDM_EDIT_AUTO,   L_(L"\u81EA\u52D5\u30EC\u30D9\u30EB\u88DC\u6B63 (Shift+U)", L"Auto Levels (Shift+U)"));
         AppendMenuW(hTone, MF_STRING, IDM_EDIT_BRI_UP, L_(L"\u660E\u308B\u3055 +10", L"Brightness +10"));
         AppendMenuW(hTone, MF_STRING, IDM_EDIT_BRI_DN, L_(L"\u660E\u308B\u3055 -10", L"Brightness -10"));
@@ -13477,17 +13486,24 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
             IDM_EDIT_TILT,   L_(L"\u50BE\u304D\u88DC\u6B63 (Ctrl+T)", L"Straighten (Ctrl+T)"));
         AppendMenuW(hm, MF_STRING | (g_app.edit_tool >= EDIT_TOOL_LINE ? MF_CHECKED : 0),
             IDM_EDIT_DRAW,   L_(L"\u63CF\u753B\u30C4\u30FC\u30EB (Ctrl+D)", L"Draw Tools (Ctrl+D)"));
-        AppendMenuW(hm, MF_STRING, IDM_EDIT_RESIZE, L_(L"\u30EA\u30B5\u30A4\u30BA... (Ctrl+R)", L"Resize... (Ctrl+R)"));
-        AppendMenuW(hm, MF_STRING, IDM_EDIT_FLIP_H, L_(L"\u5DE6\u53F3\u53CD\u8EE2", L"Flip Horizontal"));
-        AppendMenuW(hm, MF_STRING, IDM_EDIT_FLIP_V, L_(L"\u4E0A\u4E0B\u53CD\u8EE2", L"Flip Vertical"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hXform, L_(L"\u5909\u5F62\u30FB\u30EA\u30B5\u30A4\u30BA", L"Transform & Resize"));
         AppendMenuW(hm, MF_POPUP, (UINT_PTR)hTone,  L_(L"\u8272\u8ABF\u30FB\u30EC\u30D9\u30EB\u88DC\u6B63", L"Tone & Levels"));
         AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
         AppendMenuW(hm, MF_STRING | (g_app.undo_cnt > 0 ? 0 : MF_GRAYED),
             IDM_EDIT_UNDO,   L_(L"\u5143\u306B\u623B\u3059 (Ctrl+Z)", L"Undo (Ctrl+Z)"));
-        AppendMenuW(hm, MF_STRING, IDM_EDIT_COPY,   L_(L"\u753B\u50CF\u3092\u30AF\u30EA\u30C3\u30D7\u30DC\u30FC\u30C9\u3078\u30B3\u30D4\u30FC (Ctrl+Shift+C)", L"Copy Image to Clipboard (Ctrl+Shift+C)"));
+        AppendMenuW(hm, MF_STRING, IDM_EDIT_COPY,   L_(L"\u753B\u50CF\u3092\u30B3\u30D4\u30FC (Ctrl+Shift+C)", L"Copy Image (Ctrl+Shift+C)"));
         AppendMenuW(hm, MF_STRING, IDM_EDIT_SAVE,   L_(L"\u540D\u524D\u3092\u4ED8\u3051\u3066\u4FDD\u5B58... (Ctrl+S)", L"Save As... (Ctrl+S)"));
+    } else if (mode == APP_MODE_SELECT) {
+        AppendMenuW(hm, MF_STRING, IDM_VIEW_MODE,
+            L_(L"\u9078\u5225\u3092\u7D42\u4E86\u3057\u3066\u8868\u793A\u3078\u623B\u308B (Esc)", L"Exit Select Mode (Esc)"));
+        AppendMenuW(hm, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
+            IDM_WINDOWED, L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
     } else if (mode == APP_MODE_GALLERY) {
-        HMENU hSort = CreatePopupMenu();
+        HMENU hSort   = CreatePopupMenu();
+        HMENU hSearch = CreatePopupMenu();
+        HMENU hBatch  = CreatePopupMenu();
+        HMENU hBasket = CreatePopupMenu();
+
         AppendMenuW(hSort, MF_STRING | (cur_sort_mode() == SORT_NAME ? MF_CHECKED : 0), IDM_SORT_NAME, L_(L"\u540D\u524D\u9806 (\u81EA\u7136\u9806)", L"Name (Natural)"));
         AppendMenuW(hSort, MF_STRING | (cur_sort_mode() == SORT_DATE ? MF_CHECKED : 0), IDM_SORT_DATE, L_(L"\u66F4\u65B0\u65E5\u6642\u9806", L"Date Modified"));
         AppendMenuW(hSort, MF_STRING | (cur_sort_mode() == SORT_SIZE ? MF_CHECKED : 0), IDM_SORT_SIZE, L_(L"\u30D5\u30A1\u30A4\u30EB\u30B5\u30A4\u30BA\u9806", L"File Size"));
@@ -13496,78 +13512,90 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
         AppendMenuW(hSort, MF_STRING | (cur_sort_desc() ? MF_CHECKED : 0), IDM_SORT_DESC, L_(L"\u964D\u9806 (D)", L"Descending (D)"));
         AppendMenuW(hSort, MF_STRING | (g_app.include_subfolders ? MF_CHECKED : 0), IDM_SUBFOLDERS, L_(L"\u30B5\u30D6\u30D5\u30A9\u30EB\u30C0\u3092\u542B\u3081\u308B (U)", L"Include Subfolders (U)"));
 
-        AppendMenuW(hm, MF_STRING, IDM_GAL_OPEN_FITWIN, L_(L"\u5225\u30A6\u30A3\u30F3\u30C9\u30A6\u3067\u958B\u304F (-fitwin) [\u4E2D\u30AF\u30EA\u30C3\u30AF / Shift+Enter]", L"Open in Fit Window (-fitwin) [Mid-Click / Shift+Enter]"));
+        AppendMenuW(hSearch, MF_STRING, IDM_FIND_SIMILAR,    L_(L"\u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22...", L"Find Similar Images..."));
+        AppendMenuW(hSearch, MF_STRING, IDM_SEARCH_EXIF,     L_(L"Exif / WinComment \u6587\u5B57\u691C\u7D22 (Ctrl+Shift+F)...", L"Search Exif / WinComment (Ctrl+Shift+F)..."));
+        AppendMenuW(hSearch, MF_STRING, IDM_SEARCH_COLOR,    L_(L"\u8272\u3067\u753B\u50CF\u3092\u691C\u7D22...", L"Search Images by Color..."));
+        AppendMenuW(hSearch, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hSearch, MF_STRING, IDM_FOLDER_DFS_NEXT, L_(L"\u6B21\u306E\u30D5\u30A9\u30EB\u30C0\u3078 (Ctrl+\u2193)", L"Next Folder (Ctrl+Down)"));
+        AppendMenuW(hSearch, MF_STRING, IDM_FOLDER_DFS_PREV, L_(L"\u524D\u306E\u30D5\u30A9\u30EB\u30C0\u3078 (Ctrl+\u2191)", L"Prev Folder (Ctrl+Up)"));
+
+        AppendMenuW(hBatch, MF_STRING, IDM_BATCH_THUMBS,     L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u3092\u4E00\u62EC\u4F5C\u6210...", L"Batch-Build Folder Thumbnails..."));
+        AppendMenuW(hBatch, MF_STRING, IDM_BATCH_AUTOLEVEL,  L_(L"\u81EA\u52D5\u30EC\u30D9\u30EB\u4E00\u62EC\u9069\u7528 (Ctrl+Shift+U)...", L"Batch Auto Levels (Ctrl+Shift+U)..."));
+
+        AppendMenuW(hBasket, MF_STRING | (g_app.basket_visible ? MF_CHECKED : 0),
+            IDM_BASKET_TOGGLE, L_(L"\u753B\u50CF\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u8868\u793A (Shift+B)", L"Show Image Basket (Shift+B)"));
+        AppendMenuW(hBasket, MF_STRING, IDM_BASKET_ADD,    L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u306B\u8FFD\u52A0 / \u89E3\u9664 (Insert)", L"Toggle in Image Basket (Insert)"));
+        AppendMenuW(hBasket, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hBasket, MF_STRING | (g_app.basket_count > 0 ? 0 : MF_GRAYED),
+            IDM_BASKET_OPEN,  L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u4E00\u89A7\u3067\u958B\u304F", L"Open Basket as List"));
+        AppendMenuW(hBasket, MF_STRING | (g_app.basket_count > 0 ? 0 : MF_GRAYED),
+            IDM_BASKET_SAVE,  L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Basket as List..."));
+        AppendMenuW(hBasket, MF_STRING, IDM_SAVE_SEL_LIST, L_(L"\u9078\u629E\u753B\u50CF\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Selected as List..."));
+        AppendMenuW(hBasket, MF_STRING, IDM_SAVE_LIST,     L_(L"\u73FE\u5728\u306E\u4E00\u89A7\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Current List..."));
+
+        AppendMenuW(hm, MF_STRING, IDM_GAL_OPEN_FITWIN, L_(L"\u5225\u30A6\u30A3\u30F3\u30C9\u30A6\u3067\u958B\u304F (\u4E2D\u30AF\u30EA\u30C3\u30AF / Shift+Enter)", L"Open in Fit Window (Mid-Click / Shift+Enter)"));
         AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort, L_(L"\u4E26\u3073\u66FF\u3048 (S)", L"Sort (S)"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort,   L_(L"\u4E26\u3073\u66FF\u3048 (S)", L"Sort (S)"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSearch, L_(L"\u691C\u7D22\u30FB\u30D5\u30A9\u30EB\u30C0", L"Search & Folders"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hBatch,  L_(L"\u4E00\u62EC\u51E6\u7406", L"Batch Tools"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hBasket, L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u30FB\u30EA\u30B9\u30C8", L"Basket & Lists"));
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
         AppendMenuW(hm, MF_STRING | (g_app.tree_visible ? MF_CHECKED : 0),
             IDM_FOLDER_TREE, L_(L"\u30D5\u30A9\u30EB\u30C0\u30C4\u30EA\u30FC\u3092\u8868\u793A (N)", L"Show Folder Tree (N)"));
-        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hm, MF_STRING, IDM_FIND_SIMILAR,    L_(L"\u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22...", L"Find Similar Images..."));
-        AppendMenuW(hm, MF_STRING, IDM_SEARCH_EXIF,     L_(L"Exif / WinComment \u6587\u5B57\u691C\u7D22 (Ctrl+Shift+F)...", L"Search Exif / WinComment (Ctrl+Shift+F)..."));
-        AppendMenuW(hm, MF_STRING, IDM_SEARCH_COLOR,    L_(L"\u8272\u3067\u753B\u50CF\u3092\u691C\u7D22...", L"Search Images by Color..."));
-        AppendMenuW(hm, MF_STRING, IDM_BATCH_THUMBS,    L_(L"\u3053\u306E\u30D5\u30A9\u30EB\u30C0\u306E\u30B5\u30E0\u30CD\u30A4\u30EB\u3092\u4E00\u62EC\u4F5C\u6210...", L"Batch-Build Folder Thumbnails..."));
-        AppendMenuW(hm, MF_STRING, IDM_FOLDER_DFS_NEXT, L_(L"\u6B21\u306E\u30D5\u30A9\u30EB\u30C0\u3078 [\u6DF1\u3055\u512A\u5148] (Ctrl+\u2193)", L"Next Folder [DFS] (Ctrl+Down)"));
-        AppendMenuW(hm, MF_STRING, IDM_FOLDER_DFS_PREV, L_(L"\u524D\u306E\u30D5\u30A9\u30EB\u30C0\u3078 [\u6DF1\u3055\u512A\u5148] (Ctrl+\u2191)", L"Prev Folder [DFS] (Ctrl+Up)"));
-        AppendMenuW(hm, MF_STRING | (g_app.tour_active ? MF_CHECKED : 0),
-            IDM_TOURNAMENT, L_(L"\u5199\u771F\u6BD4\u8F03 \u52DD\u3061\u629C\u304D\u30E2\u30FC\u30C9 (V)", L"Photo Tournament Mode (V)"));
-        AppendMenuW(hm, MF_STRING, IDM_BATCH_AUTOLEVEL, L_(L"\u81EA\u52D5\u30EC\u30D9\u30EB\u4E00\u62EC\u9069\u7528 (Ctrl+Shift+U)...", L"Batch Auto Levels (Ctrl+Shift+U)..."));
-        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hm, MF_STRING | (g_app.basket_visible ? MF_CHECKED : 0),
-            IDM_BASKET_TOGGLE, L_(L"\u753B\u50CF\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u8868\u793A (Shift+B)", L"Show Image Basket (Shift+B)"));
-        AppendMenuW(hm, MF_STRING, IDM_BASKET_ADD,    L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u306B\u8FFD\u52A0 / \u89E3\u9664 (Insert)", L"Toggle in Image Basket (Insert)"));
-        AppendMenuW(hm, MF_STRING | (g_app.basket_count > 0 ? 0 : MF_GRAYED),
-            IDM_BASKET_OPEN,  L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u4E00\u89A7\u3067\u958B\u304F", L"Open Basket as List"));
-        AppendMenuW(hm, MF_STRING | (g_app.basket_count > 0 ? 0 : MF_GRAYED),
-            IDM_BASKET_SAVE,  L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Basket as List..."));
-        AppendMenuW(hm, MF_STRING, IDM_SAVE_SEL_LIST, L_(L"\u9078\u629E\u753B\u50CF\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Selected as List..."));
-        AppendMenuW(hm, MF_STRING, IDM_SAVE_LIST,     L_(L"\u73FE\u5728\u306E\u4E00\u89A7\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Current List..."));
-        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
         AppendMenuW(hm, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
             IDM_WINDOWED, L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
         AppendMenuW(hm, MF_STRING, IDM_OPEN, L_(L"\u30D5\u30A1\u30A4\u30EB\u3092\u958B\u304F (O)...", L"Open File (O)..."));
     } else if (mode == APP_MODE_BOOK) {
         HMENU hSort = CreatePopupMenu();
+        HMENU hOpt  = CreatePopupMenu();
         AppendMenuW(hSort, MF_STRING | (cur_sort_mode() == SORT_NAME ? MF_CHECKED : 0), IDM_SORT_NAME, L_(L"\u540D\u524D\u9806 (\u81EA\u7136\u9806)", L"Name (Natural)"));
         AppendMenuW(hSort, MF_STRING | (cur_sort_mode() == SORT_DATE ? MF_CHECKED : 0), IDM_SORT_DATE, L_(L"\u66F4\u65B0\u65E5\u6642\u9806", L"Date Modified"));
         AppendMenuW(hSort, MF_STRING | (cur_sort_mode() == SORT_SIZE ? MF_CHECKED : 0), IDM_SORT_SIZE, L_(L"\u30D5\u30A1\u30A4\u30EB\u30B5\u30A4\u30BA\u9806", L"File Size"));
         AppendMenuW(hSort, MF_SEPARATOR, 0, NULL);
         AppendMenuW(hSort, MF_STRING | (cur_sort_desc() ? MF_CHECKED : 0), IDM_SORT_DESC, L_(L"\u964D\u9806 (D)", L"Descending (D)"));
 
+        AppendMenuW(hOpt, MF_STRING | (g_app.cover_single_page ? MF_CHECKED : 0),
+            IDM_COVER_SINGLE, L_(L"\u8868\u7D19(1\u679A\u76EE)\u3092\u5358\u72EC\u8868\u793A", L"Single-Page Cover"));
+        AppendMenuW(hOpt, MF_STRING | (g_app.auto_trim_margins ? MF_CHECKED : 0),
+            IDM_AUTO_TRIM, L_(L"\u4F59\u767D\u3092\u81EA\u52D5\u30AB\u30C3\u30C8 (Shift+W)", L"Auto-Trim White Margins (Shift+W)"));
+        AppendMenuW(hOpt, MF_STRING | (g_app.page_flip_fx ? MF_CHECKED : 0),
+            IDM_PAGE_FLIP, L_(L"\u30DA\u30FC\u30B8\u3081\u304F\u308A\u6F14\u51FA (A)", L"Page Flip FX (A)"));
+        AppendMenuW(hOpt, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hOpt, MF_STRING | (g_app.filmstrip_enabled ? MF_CHECKED : 0),
+            IDM_FILMSTRIP, L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7 (B)", L"Filmstrip (B)"));
+        AppendMenuW(hOpt, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),
+            IDM_INFO_OVL,  L_(L"\u753B\u50CF\u60C5\u5831 (I)", L"Image Info (I)"));
+        AppendMenuW(hOpt, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
+            IDM_WINDOWED,  L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
+
         AppendMenuW(hm, MF_STRING | (g_app.spread_mode ? MF_CHECKED : 0),
             IDM_SPREAD,    L_(L"\u898B\u958B\u304D2\u30DA\u30FC\u30B8\u8868\u793A (W)", L"2-Page Spread (W)"));
-        AppendMenuW(hm, MF_STRING | (g_app.cover_single_page ? MF_CHECKED : 0),
-            IDM_COVER_SINGLE, L_(L"\u8868\u7D19(1\u679A\u76EE)\u3092\u5358\u72EC\u8868\u793A", L"Single-Page Cover"));
+        AppendMenuW(hm, MF_STRING | (g_app.manga_rtl ? MF_CHECKED : 0),
+            IDM_MANGA_RTL, L_(L"\u53F3\u7DB4\u3058 (M)", L"Right-to-Left (M)"));
         AppendMenuW(hm, MF_STRING,
             IDM_SPREAD_SHIFT, L_(L"\u898B\u958B\u304D\u30921\u30DA\u30FC\u30B8\u305A\u3089\u3059 (Shift+\u2190/\u2192)", L"Shift Spread by 1 Page (Shift+Left/Right)"));
-        AppendMenuW(hm, MF_STRING | (g_app.manga_rtl ? MF_CHECKED : 0),
-            IDM_MANGA_RTL, L_(L"\u53F3\u7DB4\u3058 (\u65E5\u672C\u6F2B\u753B\u9806) (M)", L"Right-to-Left (M)"));
-        AppendMenuW(hm, MF_STRING | (g_app.auto_trim_margins ? MF_CHECKED : 0),
-            IDM_AUTO_TRIM, L_(L"\u4F59\u767D\u3092\u81EA\u52D5\u30AB\u30C3\u30C8 (\u8868\u793A\u306E\u307F) (Shift+W)", L"Auto-Trim White Margins (Shift+W)"));
-        AppendMenuW(hm, MF_STRING | (g_app.page_flip_fx ? MF_CHECKED : 0),
-            IDM_PAGE_FLIP, L_(L"\u30DA\u30FC\u30B8\u3081\u304F\u308A\u6F14\u51FA (A)", L"Page Flip FX (A)"));
         if (g_app.zip_arc) {
-            AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-            AppendMenuW(hm, MF_STRING, IDM_PREV_ARC, L_(L"\u524D\u306E\u66F8\u5EAB\u3078 (Ctrl+\u2190)", L"Previous Archive (Ctrl+Left)"));
-            AppendMenuW(hm, MF_STRING, IDM_NEXT_ARC, L_(L"\u6B21\u306E\u66F8\u5EAB\u3078 (Ctrl+\u2192)", L"Next Archive (Ctrl+Right)"));
-            AppendMenuW(hm, MF_STRING, IDM_EXIT_ARC, L_(L"\u66F8\u5EAB\u3092\u51FA\u3066\u30D5\u30A9\u30EB\u30C0\u3078 (Shift+BackSpace)", L"Exit Archive to Folder (Shift+BackSpace)"));
+            HMENU hArc = CreatePopupMenu();
+            AppendMenuW(hArc, MF_STRING, IDM_PREV_ARC, L_(L"\u524D\u306E\u66F8\u5EAB\u3078 (Ctrl+\u2190)", L"Previous Archive (Ctrl+Left)"));
+            AppendMenuW(hArc, MF_STRING, IDM_NEXT_ARC, L_(L"\u6B21\u306E\u66F8\u5EAB\u3078 (Ctrl+\u2192)", L"Next Archive (Ctrl+Right)"));
+            AppendMenuW(hArc, MF_SEPARATOR, 0, NULL);
+            AppendMenuW(hArc, MF_STRING, IDM_EXIT_ARC, L_(L"\u66F8\u5EAB\u3092\u51FA\u3066\u30D5\u30A9\u30EB\u30C0\u3078 (Shift+BS)", L"Exit Archive to Folder (Shift+BS)"));
+            AppendMenuW(hm, MF_POPUP, (UINT_PTR)hArc, L_(L"\u66F8\u5EAB\u64CD\u4F5C", L"Archive"));
         }
         AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hOpt,  L_(L"\u8AAD\u66F8\u30FB\u8868\u793A\u30AA\u30D7\u30B7\u30E7\u30F3", L"Book & View Options"));
         AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort, L_(L"\u4E26\u3073\u66FF\u3048 (S)", L"Sort (S)"));
-        AppendMenuW(hm, MF_STRING | (g_app.filmstrip_enabled ? MF_CHECKED : 0),
-            IDM_FILMSTRIP, L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7\u8868\u793A (B)", L"Show Filmstrip (B)"));
-        AppendMenuW(hm, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),
-            IDM_INFO_OVL,  L_(L"\u753B\u50CF\u60C5\u5831\u3092\u8868\u793A (I)", L"Image Info (I)"));
-        AppendMenuW(hm, MF_STRING | (g_app.windowed_mode ? MF_CHECKED : 0),
-            IDM_WINDOWED,  L_(L"\u30A6\u30A3\u30F3\u30C9\u30A6\u67A0\u3092\u8868\u793A (F)", L"Windowed Mode (F)"));
         AppendMenuW(hm, MF_STRING, IDM_OPEN, L_(L"\u30D5\u30A1\u30A4\u30EB\u3092\u958B\u304F (O)...", L"Open File (O)..."));
     } else {
         /* APP_MODE_VIEW: clean categorized viewer menu */
-        HMENU hSort = CreatePopupMenu();
-        HMENU hFx   = CreatePopupMenu();
-        HMENU hCol  = CreatePopupMenu();
-        HMENU hCmp  = CreatePopupMenu();
-        HMENU hDisp = CreatePopupMenu();
-        HMENU hFile = CreatePopupMenu();
+        HMENU hSort   = CreatePopupMenu();
+        HMENU hFx     = CreatePopupMenu();
+        HMENU hCol    = CreatePopupMenu();
+        HMENU hCmp    = CreatePopupMenu();
+        HMENU hSearch = CreatePopupMenu();
+        HMENU hBasket = CreatePopupMenu();
+        HMENU hDisp   = CreatePopupMenu();
+        HMENU hFile   = CreatePopupMenu();
 
         AppendMenuW(hSort, MF_STRING | (cur_sort_mode() == SORT_NAME ? MF_CHECKED : 0), IDM_SORT_NAME, L_(L"\u540D\u524D\u9806 (\u81EA\u7136\u9806)", L"Name (Natural)"));
         AppendMenuW(hSort, MF_STRING | (cur_sort_mode() == SORT_DATE ? MF_CHECKED : 0), IDM_SORT_DATE, L_(L"\u66F4\u65B0\u65E5\u6642\u9806", L"Date Modified"));
@@ -13595,21 +13623,26 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
 
         AppendMenuW(hCmp, MF_STRING | (g_app.slide_active ? MF_CHECKED : 0),    IDM_SLIDESHOW,   L_(L"\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC (F6)", L"Slideshow (F6)"));
         AppendMenuW(hCmp, MF_STRING | (g_app.multi_count > 0 ? MF_CHECKED : 0), IDM_MULTI_CMP,   L_(L"\u30DE\u30EB\u30C1\u6BD4\u8F03 2/3/4\u679A (F8)", L"Multi-Compare 2/3/4 (F8)"));
-        AppendMenuW(hCmp, MF_STRING | (g_app.tour_active ? MF_CHECKED : 0),     IDM_TOURNAMENT,  L_(L"\u5199\u771F\u6BD4\u8F03 \u52DD\u3061\u629C\u304D\u30E2\u30FC\u30C9 (V)", L"Photo Tournament Mode (V)"));
-        AppendMenuW(hCmp, MF_STRING, IDM_FIND_SIMILAR,  L_(L"\u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22...", L"Find Similar Images..."));
-        AppendMenuW(hCmp, MF_STRING, IDM_SEARCH_EXIF,   L_(L"Exif / WinComment \u6587\u5B57\u691C\u7D22 (Ctrl+Shift+F)...", L"Search Exif / WinComment (Ctrl+Shift+F)..."));
-        AppendMenuW(hCmp, MF_STRING, IDM_SEARCH_COLOR,  L_(L"\u8272\u3067\u753B\u50CF\u3092\u691C\u7D22...", L"Search Images by Color..."));
-        AppendMenuW(hCmp, MF_STRING, IDM_BATCH_THUMBS,  L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u3092\u4E00\u62EC\u4F5C\u6210...", L"Batch-Build Folder Thumbnails..."));
-        AppendMenuW(hCmp, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hCmp, MF_STRING | (g_app.basket_visible ? MF_CHECKED : 0),
+
+        AppendMenuW(hSearch, MF_STRING, IDM_FIND_SIMILAR, L_(L"\u985E\u4F3C\u753B\u50CF\u3092\u691C\u7D22...", L"Find Similar Images..."));
+        AppendMenuW(hSearch, MF_STRING, IDM_SEARCH_EXIF,  L_(L"Exif / WinComment \u6587\u5B57\u691C\u7D22 (Ctrl+Shift+F)...", L"Search Exif / WinComment (Ctrl+Shift+F)..."));
+        AppendMenuW(hSearch, MF_STRING, IDM_SEARCH_COLOR, L_(L"\u8272\u3067\u753B\u50CF\u3092\u691C\u7D22...", L"Search Images by Color..."));
+        AppendMenuW(hSearch, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hSearch, MF_STRING, IDM_FOLDER_DFS_NEXT, L_(L"\u6B21\u306E\u30D5\u30A9\u30EB\u30C0\u3078 (Ctrl+\u2193)", L"Next Folder (Ctrl+Down)"));
+        AppendMenuW(hSearch, MF_STRING, IDM_FOLDER_DFS_PREV, L_(L"\u524D\u306E\u30D5\u30A9\u30EB\u30C0\u3078 (Ctrl+\u2191)", L"Prev Folder (Ctrl+Up)"));
+        AppendMenuW(hSearch, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hSearch, MF_STRING, IDM_BATCH_THUMBS, L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u3092\u4E00\u62EC\u4F5C\u6210...", L"Batch-Build Folder Thumbnails..."));
+
+        AppendMenuW(hBasket, MF_STRING | (g_app.basket_visible ? MF_CHECKED : 0),
             IDM_BASKET_TOGGLE, L_(L"\u753B\u50CF\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u8868\u793A (Shift+B)", L"Show Image Basket (Shift+B)"));
-        AppendMenuW(hCmp, MF_STRING, IDM_BASKET_ADD,   L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u306B\u8FFD\u52A0 / \u89E3\u9664 (Insert)", L"Toggle in Image Basket (Insert)"));
-        AppendMenuW(hCmp, MF_STRING | (g_app.basket_count > 0 ? 0 : MF_GRAYED),
+        AppendMenuW(hBasket, MF_STRING, IDM_BASKET_ADD,   L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u306B\u8FFD\u52A0 / \u89E3\u9664 (Insert)", L"Toggle in Image Basket (Insert)"));
+        AppendMenuW(hBasket, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hBasket, MF_STRING | (g_app.basket_count > 0 ? 0 : MF_GRAYED),
             IDM_BASKET_OPEN,   L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u4E00\u89A7\u3067\u958B\u304F", L"Open Basket as List"));
-        AppendMenuW(hCmp, MF_STRING | (g_app.basket_count > 0 ? 0 : MF_GRAYED),
+        AppendMenuW(hBasket, MF_STRING | (g_app.basket_count > 0 ? 0 : MF_GRAYED),
             IDM_BASKET_SAVE,   L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Basket as List..."));
-        AppendMenuW(hCmp, MF_STRING, IDM_BASKET_LOAD,  L_(L"\u30EA\u30B9\u30C8\u3092\u30D0\u30B9\u30B1\u30C3\u30C8\u306B\u8AAD\u8FBC...", L"Load List into Basket..."));
-        AppendMenuW(hCmp, MF_STRING, IDM_SAVE_LIST,    L_(L"\u73FE\u5728\u306E\u4E00\u89A7\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Current List..."));
+        AppendMenuW(hBasket, MF_STRING, IDM_BASKET_LOAD,  L_(L"\u30EA\u30B9\u30C8\u3092\u30D0\u30B9\u30B1\u30C3\u30C8\u306B\u8AAD\u8FBC...", L"Load List into Basket..."));
+        AppendMenuW(hBasket, MF_STRING, IDM_SAVE_LIST,    L_(L"\u73FE\u5728\u306E\u4E00\u89A7\u3092\u30EA\u30B9\u30C8\u4FDD\u5B58...", L"Save Current List..."));
 
         AppendMenuW(hDisp, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),      IDM_INFO_OVL,       L_(L"\u753B\u50CF\u60C5\u5831 (I)", L"Image Info (I)"));
         AppendMenuW(hDisp, MF_STRING | (g_app.hist_mode ? MF_CHECKED : 0),         IDM_HIST_MODE,      L_(L"RGB\u30D2\u30B9\u30C8\u30B0\u30E9\u30E0 3\u6BB5\u8868\u793A (Shift+I)", L"RGB Histogram 3-Row Parade (Shift+I)"));
@@ -13655,24 +13688,31 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
         AppendMenuW(hm, MF_STRING, IDM_ROT_RIGHT, L_(L"\u53F3\u306B90\u5EA6\u56DE\u8EE2 (R)", L"Rotate Right 90\u00B0 (R)"));
         AppendMenuW(hm, MF_POPUP, (UINT_PTR)hRate, L_(L"\u30EC\u30FC\u30C6\u30A3\u30F3\u30B0 (XMP)", L"Rating (XMP)"));
         AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hCmp,  L_(L"\u6BD4\u8F03\u30FB\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC", L"Compare & Slideshow"));
-        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hFx,   L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8\u30FB\u753B\u8CEA", L"Effects & Color"));
-        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hDisp, L_(L"\u8868\u793A\u30AA\u30D7\u30B7\u30E7\u30F3", L"View Options"));
-        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort, L_(L"\u4E26\u3073\u66FF\u3048 (S)", L"Sort (S)"));
-        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hFile, L_(L"\u30D5\u30A1\u30A4\u30EB\u30FB\u5916\u90E8\u9023\u643A", L"File & External Apps"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hCmp,    L_(L"\u6BD4\u8F03\u30FB\u30B9\u30E9\u30A4\u30C9\u30B7\u30E7\u30FC", L"Compare & Slideshow"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSearch, L_(L"\u691C\u7D22\u30FB\u30C4\u30FC\u30EB", L"Search & Tools"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hBasket, L_(L"\u30D0\u30B9\u30B1\u30C3\u30C8\u30FB\u30EA\u30B9\u30C8", L"Basket & Lists"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hFx,     L_(L"\u30A8\u30D5\u30A7\u30AF\u30C8\u30FB\u753B\u8CEA", L"Effects & Color"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hDisp,   L_(L"\u8868\u793A\u30AA\u30D7\u30B7\u30E7\u30F3", L"View Options"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hSort,   L_(L"\u4E26\u3073\u66FF\u3048 (S)", L"Sort (S)"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hFile,   L_(L"\u30D5\u30A1\u30A4\u30EB\u30FB\u5916\u90E8\u9023\u643A", L"File & External Apps"));
     }
 
-    AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hm, MF_STRING, IDM_SHELL_CTXMENU,
-        L_(L"Windows \u30B7\u30A7\u30EB\u30E1\u30CB\u30E5\u30FC (Shift+\u53F3\u30AF\u30EA\u30C3\u30AF / Shift+F10)",
-           L"Windows Shell Menu (Shift+Right-Click / Shift+F10)"));
-    AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
-    AppendMenuW(hm, MF_STRING, IDM_SETTINGS, L_(L"\u8A2D\u5B9A... (Ctrl+,)", L"Settings... (Ctrl+,)"));
-    AppendMenuW(hm, MF_STRING | (g_app.help_overlay ? MF_CHECKED : 0),
-        IDM_HELP, L_(L"\u30AD\u30FC\u64CD\u4F5C\u30D8\u30EB\u30D7 (F1)", L"Keyboard Help (F1)"));
-    AppendMenuW(hm, MF_STRING,
-        IDM_HELP_HTML, L_(L"\u8A73\u7D30\u30D8\u30EB\u30D7\u3092\u958B\u304F (help_ja.html)", L"Open Full Help (help_en.html)"));
-    AppendMenuW(hm, MF_STRING, IDM_EXIT, L_(L"\u7D42\u4E86 (Esc)", L"Exit (Esc)"));
+    {
+        HMENU hHelp = CreatePopupMenu();
+        AppendMenuW(hHelp, MF_STRING | (g_app.help_overlay ? MF_CHECKED : 0),
+            IDM_HELP, L_(L"\u30AD\u30FC\u64CD\u4F5C\u30D8\u30EB\u30D7 (F1)", L"Keyboard Help (F1)"));
+        AppendMenuW(hHelp, MF_STRING,
+            IDM_HELP_HTML, L_(L"\u8A73\u7D30\u30D8\u30EB\u30D7\u3092\u958B\u304F", L"Open Full Help"));
+
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_STRING, IDM_SHELL_CTXMENU,
+            L_(L"Windows \u30B7\u30A7\u30EB\u30E1\u30CB\u30E5\u30FC (Shift+\u53F3\u30AF\u30EA\u30C3\u30AF)",
+               L"Windows Shell Menu (Shift+Right-Click)"));
+        AppendMenuW(hm, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hm, MF_STRING, IDM_SETTINGS, L_(L"\u8A2D\u5B9A... (Ctrl+,)", L"Settings... (Ctrl+,)"));
+        AppendMenuW(hm, MF_POPUP, (UINT_PTR)hHelp, L_(L"\u30D8\u30EB\u30D7", L"Help"));
+        AppendMenuW(hm, MF_STRING, IDM_EXIT, L_(L"\u7D42\u4E86 (Esc)", L"Exit (Esc)"));
+    }
 
     if (g_app.flip_active) {
         g_app.flip_active = 0;
