@@ -3335,6 +3335,13 @@ static void flush_nav_keydown_queue(HWND hwnd, WPARAM only_vk)
             break;
         }
     }
+    while (PeekMessageW(&qmsg, hwnd, WM_CHAR, WM_CHAR, PM_NOREMOVE)) {
+        if (qmsg.wParam == L' ' || qmsg.wParam == L'\b') {
+            PeekMessageW(&qmsg, hwnd, WM_CHAR, WM_CHAR, PM_REMOVE);
+        } else {
+            break;
+        }
+    }
 }
 
 static void navigate_dir_ex(int delta, int force_single)
@@ -3386,11 +3393,14 @@ static void navigate_dir_ex(int delta, int force_single)
 
     while (tried < g_app.dir_count) {
         if (load_image_file(g_app.dir_entries[target].path, 0)) {
-            /* Force immediate paint, drop buffered nav keydowns, and stamp completion time */
+            /* Force immediate paint, drop buffered nav keydowns, and check if key was released during load */
             UpdateWindow(g_app.hwnd);
             flush_nav_keydown_queue(g_app.hwnd, 0);
-            g_app.nav_done_tick = GetTickCount();
-            g_app.nav_done_valid = 1;
+            if (g_app.nav_hold_vk != 0 && !(GetAsyncKeyState((int)g_app.nav_hold_vk) & 0x8000)) {
+                g_app.nav_hold_last_vk = g_app.nav_hold_vk;
+                g_app.nav_hold_release_ms = now_ms();
+                g_app.nav_hold_vk = 0;
+            }
             return;
         }
         target = (target + (delta > 0 ? 1 : -1) + g_app.dir_count) % g_app.dir_count;
@@ -14130,8 +14140,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 if (!still_down) {
                     g_app.nav_hold_last_vk = g_app.nav_hold_vk;
                     g_app.nav_hold_release_ms = now;
-                    g_app.nav_keyup_tick = GetTickCount();
-                    g_app.nav_keyup_valid = 1;
                     g_app.nav_hold_vk = 0;
                     g_app.rapid_nav_active = 0;
                     flush_nav_keydown_queue(hwnd, 0);
@@ -14145,8 +14153,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     if (!(GetAsyncKeyState((int)vk) & 0x8000)) {
                         g_app.nav_hold_last_vk = vk;
                         g_app.nav_hold_release_ms = now_ms();
-                        g_app.nav_keyup_tick = GetTickCount();
-                        g_app.nav_keyup_valid = 1;
                         g_app.nav_hold_vk = 0;
                         g_app.rapid_nav_active = 0;
                     } else {
@@ -16386,13 +16392,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             double now_k = now_ms();
             DWORD msg_tick = (DWORD)GetMessageTime();
             int phys_down = (GetAsyncKeyState((int)wParam) & 0x8000) ? 1 : 0;
-            /* 0. Drop any stale keydown timestamped before the last keyup or before previous load finished */
+            /* 0. Drop any stale keydown timestamped at or before the last keyup (same GetMessageTime clock) */
             if (g_app.nav_keyup_valid && (LONG)(msg_tick - g_app.nav_keyup_tick) <= 0) {
-                flush_nav_keydown_queue(hwnd, wParam);
-                return 0;
-            }
-            if (g_app.nav_done_valid && (LONG)(msg_tick - g_app.nav_done_tick) <= 0 &&
-                ((lParam & 0x40000000) || !phys_down || g_app.rapid_nav_active)) {
                 flush_nav_keydown_queue(hwnd, wParam);
                 return 0;
             }
@@ -16402,12 +16403,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 return 0;
             }
             /* 2. Drop delayed OS/X11 repeat remnants arriving after physical release */
-            if ((lParam & 0x40000000) ||
-                (g_app.nav_hold_last_vk == wParam && (now_k - g_app.nav_hold_release_ms) < 800.0)) {
-                if (!phys_down) {
-                    flush_nav_keydown_queue(hwnd, wParam);
-                    return 0;
-                }
+            if (!phys_down &&
+                ((lParam & 0x40000000) || g_app.rapid_nav_active ||
+                 (g_app.nav_hold_last_vk == wParam && (now_k - g_app.nav_hold_release_ms) < 800.0))) {
+                flush_nav_keydown_queue(hwnd, wParam);
+                return 0;
             }
             /* 3. Genuine new press: start self-timer tracking if still held */
             if (phys_down) {
@@ -17501,12 +17501,11 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         /* Immediately stop self-timer repeat if physical key is up */
         if (is_nav_repeat_key(wParam)) {
             if (!(GetAsyncKeyState((int)wParam) & 0x8000)) {
-                if (g_app.nav_hold_vk == wParam) {
-                    g_app.nav_hold_last_vk = wParam;
-                    g_app.nav_hold_release_ms = now_ms();
+                if (g_app.nav_hold_vk == wParam)
                     g_app.nav_hold_vk = 0;
-                }
-                g_app.nav_keyup_tick = GetTickCount();
+                g_app.nav_hold_last_vk = wParam;
+                g_app.nav_hold_release_ms = now_ms();
+                g_app.nav_keyup_tick = (DWORD)GetMessageTime();
                 g_app.nav_keyup_valid = 1;
                 flush_nav_keydown_queue(hwnd, wParam);
                 g_app.rapid_nav_active = 0;
