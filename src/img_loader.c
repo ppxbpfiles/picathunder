@@ -1332,6 +1332,95 @@ static int load_via_susie(const wchar_t *path, int max_dim, LoadedImage *out)
  * libjpeg-turbo direct JPEG decoder (fast DCT scaling, bypasses WIC)
  * ------------------------------------------------------------------------- */
 
+static uint16_t exif_rd16(const uint8_t *p, int be)
+{
+    return be ? (uint16_t)(((uint16_t)p[0] << 8) | p[1])
+              : (uint16_t)(((uint16_t)p[1] << 8) | p[0]);
+}
+
+static uint32_t exif_rd32(const uint8_t *p, int be)
+{
+    return be ? (((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3])
+              : (((uint32_t)p[3] << 24) | ((uint32_t)p[2] << 16) | ((uint32_t)p[1] << 8) | p[0]);
+}
+
+static int decode_jpeg_mem(const uint8_t *data, size_t size, int max_dim, const wchar_t *src_tag, LoadedImage *out);
+
+/* Fast EXIF IFD1 embedded thumbnail extractor from the first 64KB of a JPEG.
+ * Avoids reading multi-MB JPEG payloads over NAS when generating thumbnails. */
+static int try_extract_jpeg_exif_thumb(const uint8_t *buf, size_t len, int max_dim, LoadedImage *out)
+{
+    size_t pos = 2;
+    if (!buf || len < 32 || buf[0] != 0xFF || buf[1] != 0xD8)
+        return 0;
+
+    while (pos + 4 <= len) {
+        uint8_t mk;
+        uint16_t seg_len;
+        while (pos < len && buf[pos] == 0xFF) pos++;
+        if (pos >= len) break;
+        mk = buf[pos++];
+        if (mk == 0xDA || mk == 0xD9) break; /* SOS or EOI */
+        if (mk == 0x01 || (mk >= 0xD0 && mk <= 0xD7)) continue;
+        if (pos + 2 > len) break;
+        seg_len = (uint16_t)(((uint16_t)buf[pos] << 8) | buf[pos + 1]);
+        if (seg_len < 2 || pos + seg_len > len) break;
+
+        if (mk == 0xE1 && seg_len > 16 && memcmp(buf + pos + 2, "Exif\0\0", 6) == 0) {
+            const uint8_t *tiff = buf + pos + 8;
+            size_t tiff_len = (size_t)seg_len - 8;
+            int be;
+            uint32_t ifd0_off, ifd1_off;
+            uint16_t cnt0, cnt1, i;
+            uint32_t thumb_off = 0, thumb_len = 0;
+
+            if (tiff_len < 16) return 0;
+            if (tiff[0] == 'I' && tiff[1] == 'I') be = 0;
+            else if (tiff[0] == 'M' && tiff[1] == 'M') be = 1;
+            else return 0;
+            if (exif_rd16(tiff + 2, be) != 0x002A) return 0;
+
+            ifd0_off = exif_rd32(tiff + 4, be);
+            if ((size_t)ifd0_off + 2 > tiff_len) return 0;
+            cnt0 = exif_rd16(tiff + ifd0_off, be);
+            if ((size_t)ifd0_off + 2 + (size_t)cnt0 * 12 + 4 > tiff_len) return 0;
+            ifd1_off = exif_rd32(tiff + ifd0_off + 2 + (size_t)cnt0 * 12, be);
+            if (ifd1_off == 0 || (size_t)ifd1_off + 2 > tiff_len) return 0;
+
+            cnt1 = exif_rd16(tiff + ifd1_off, be);
+            if ((size_t)ifd1_off + 2 + (size_t)cnt1 * 12 > tiff_len) return 0;
+            for (i = 0; i < cnt1; i++) {
+                const uint8_t *e = tiff + ifd1_off + 2 + (size_t)i * 12;
+                uint16_t tag = exif_rd16(e, be);
+                uint16_t typ = exif_rd16(e + 2, be);
+                uint32_t val = (typ == 3) ? exif_rd16(e + 8, be) : exif_rd32(e + 8, be);
+                if (tag == 0x0201) thumb_off = val;
+                else if (tag == 0x0202) thumb_len = val;
+            }
+            if (thumb_off > 0 && thumb_len >= 512 &&
+                (size_t)thumb_off + (size_t)thumb_len <= tiff_len &&
+                tiff[thumb_off] == 0xFF && tiff[thumb_off + 1] == 0xD8 && tiff[thumb_off + 2] == 0xFF) {
+                tjhandle tj = tjInitDecompress();
+                int tw = 0, th = 0, sub = 0, cs = 0;
+                int good = 0;
+                if (tj) {
+                    if (tjDecompressHeader3(tj, tiff + thumb_off, (unsigned long)thumb_len,
+                                            &tw, &th, &sub, &cs) == 0 &&
+                        tw >= 120 && th >= 90) {
+                        good = 1;
+                    }
+                    tjDestroy(tj);
+                }
+                if (good)
+                    return decode_jpeg_mem(tiff + thumb_off, (size_t)thumb_len, max_dim, L"EXIF-Thumb", out);
+            }
+            return 0;
+        }
+        pos += seg_len;
+    }
+    return 0;
+}
+
 static int load_via_libjpeg_turbo(const wchar_t *path, int max_dim, LoadedImage *out)
 {
     HANDLE hf;
@@ -1343,6 +1432,8 @@ static int load_via_libjpeg_turbo(const wchar_t *path, int max_dim, LoadedImage 
     int tw, th, stride;
     uint8_t *bgr = NULL;
     int ok = 0;
+    size_t pre_read = 0;
+    uint8_t peek_buf[65536];
 
     hf = CreateFileW(path, GENERIC_READ,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
@@ -1356,14 +1447,26 @@ static int load_via_libjpeg_turbo(const wchar_t *path, int max_dim, LoadedImage 
         return 0;
     }
 
-    /* Quick magic check (SOI = FF D8 FF) before allocating full buffer */
-    {
-        uint8_t sig[3];
-        if (!ReadFile(hf, sig, 3, &got, NULL) || got < 3 ||
-            sig[0] != 0xFF || sig[1] != 0xD8 || sig[2] != 0xFF) {
+    /* Fast path for thumbnails: read only first 64KB and check for EXIF IFD1 thumbnail */
+    if (max_dim > 0 && max_dim <= 384 && fsize.QuadPart > (LONGLONG)sizeof(peek_buf)) {
+        if (!ReadFile(hf, peek_buf, (DWORD)sizeof(peek_buf), &got, NULL) || got < 3 ||
+            peek_buf[0] != 0xFF || peek_buf[1] != 0xD8 || peek_buf[2] != 0xFF) {
             CloseHandle(hf);
             return 0;
         }
+        if (try_extract_jpeg_exif_thumb(peek_buf, (size_t)got, max_dim, out)) {
+            CloseHandle(hf);
+            return 1;
+        }
+        pre_read = (size_t)got;
+    } else {
+        /* Quick magic check (SOI = FF D8 FF) before allocating full buffer */
+        if (!ReadFile(hf, peek_buf, 3, &got, NULL) || got < 3 ||
+            peek_buf[0] != 0xFF || peek_buf[1] != 0xD8 || peek_buf[2] != 0xFF) {
+            CloseHandle(hf);
+            return 0;
+        }
+        pre_read = 3;
     }
 
     file_buf = (uint8_t *)malloc((size_t)fsize.QuadPart);
@@ -1371,11 +1474,9 @@ static int load_via_libjpeg_turbo(const wchar_t *path, int max_dim, LoadedImage 
         CloseHandle(hf);
         return 0;
     }
-    file_buf[0] = 0xFF;
-    file_buf[1] = 0xD8;
-    file_buf[2] = 0xFF;
+    memcpy(file_buf, peek_buf, pre_read);
     {
-        size_t total = 3;
+        size_t total = pre_read;
         size_t target = (size_t)fsize.QuadPart;
         while (total < target) {
             DWORD chunk = (target - total > 0x1000000u) ? 0x1000000u : (DWORD)(target - total);

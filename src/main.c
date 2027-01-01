@@ -14084,12 +14084,27 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
         }
         if (g_app.filer_active) {
-            if (g_app.filer.right_pane_mode == 0 || filer_poll_preview(&g_app.filer))
-                InvalidateRect(hwnd, NULL, FALSE);
+            if (g_app.filer.right_pane_mode == 0 || filer_poll_preview(&g_app.filer)) {
+                static double s_last_filer_paint = 0.0;
+                double now = now_ms();
+                if (now - s_last_filer_paint >= 40.0) {
+                    s_last_filer_paint = now;
+                    InvalidateRect(hwnd, NULL, FALSE);
+                } else {
+                    g_app.gal_dirty = 1;
+                }
+            }
         } else if (g_app.gal_active) {
             g_app.gal_dirty = 1;
         } else if (g_app.hud_visible && g_app.filmstrip_enabled) {
-            InvalidateRect(hwnd, NULL, FALSE);
+            static double s_last_strip_paint = 0.0;
+            double now = now_ms();
+            if (now - s_last_strip_paint >= 40.0) {
+                s_last_strip_paint = now;
+                InvalidateRect(hwnd, NULL, FALSE);
+            } else {
+                g_app.gal_dirty = 1;
+            }
         }
         return 0;
 
@@ -14100,14 +14115,23 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             if (g_app.filer_active && filer_poll_preview(&g_app.filer)) {
                 need_paint = 1;
             }
+            if (g_app.gal_dirty && !g_app.gal_active) {
+                g_app.gal_dirty = 0;
+                need_paint = 1;
+            }
             poll_gamepad_input(hwnd, now);
             /* Self-timed nav key repeat: stops instantaneously when physical key is released */
             if (g_app.nav_hold_vk != 0) {
-                int still_down = (GetForegroundWindow() == hwnd &&
+                MSG um;
+                int has_keyup = PeekMessageW(&um, hwnd, WM_KEYUP, WM_KEYUP, PM_NOREMOVE) &&
+                                (um.wParam == g_app.nav_hold_vk);
+                int still_down = (!has_keyup && GetForegroundWindow() == hwnd &&
                                   (GetAsyncKeyState((int)g_app.nav_hold_vk) & 0x8000)) ? 1 : 0;
                 if (!still_down) {
                     g_app.nav_hold_last_vk = g_app.nav_hold_vk;
                     g_app.nav_hold_release_ms = now;
+                    g_app.nav_keyup_tick = GetTickCount();
+                    g_app.nav_keyup_valid = 1;
                     g_app.nav_hold_vk = 0;
                     g_app.rapid_nav_active = 0;
                     flush_nav_keydown_queue(hwnd, 0);
@@ -14121,6 +14145,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     if (!(GetAsyncKeyState((int)vk) & 0x8000)) {
                         g_app.nav_hold_last_vk = vk;
                         g_app.nav_hold_release_ms = now_ms();
+                        g_app.nav_keyup_tick = GetTickCount();
+                        g_app.nav_keyup_valid = 1;
                         g_app.nav_hold_vk = 0;
                         g_app.rapid_nav_active = 0;
                     } else {
@@ -16358,7 +16384,18 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
          * Ignore OS/X11 auto-repeat bursts and drop any stale post-release queue remnants. */
         if (is_nav_repeat_key(wParam) && !g_app.nav_from_timer && !InSendMessage()) {
             double now_k = now_ms();
+            DWORD msg_tick = (DWORD)GetMessageTime();
             int phys_down = (GetAsyncKeyState((int)wParam) & 0x8000) ? 1 : 0;
+            /* 0. Drop any stale keydown timestamped before the last keyup or before previous load finished */
+            if (g_app.nav_keyup_valid && (LONG)(msg_tick - g_app.nav_keyup_tick) <= 0) {
+                flush_nav_keydown_queue(hwnd, wParam);
+                return 0;
+            }
+            if (g_app.nav_done_valid && (LONG)(msg_tick - g_app.nav_done_tick) <= 0 &&
+                ((lParam & 0x40000000) || !phys_down || g_app.rapid_nav_active)) {
+                flush_nav_keydown_queue(hwnd, wParam);
+                return 0;
+            }
             /* 1. While holding this key, self-timer handles all repeats; drop OS/X11 repeats */
             if (g_app.nav_hold_vk == wParam) {
                 flush_nav_keydown_queue(hwnd, wParam);
@@ -17469,6 +17506,8 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     g_app.nav_hold_release_ms = now_ms();
                     g_app.nav_hold_vk = 0;
                 }
+                g_app.nav_keyup_tick = GetTickCount();
+                g_app.nav_keyup_valid = 1;
                 flush_nav_keydown_queue(hwnd, wParam);
                 g_app.rapid_nav_active = 0;
             }

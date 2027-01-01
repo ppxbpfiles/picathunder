@@ -971,8 +971,8 @@ static HWND init_settings_tooltips(HWND hDlg)
         L_(L"\u8AAD\u307F\u8FBC\u3080Susie\u30D7\u30E9\u30B0\u30A4\u30F3(*.sph)\u306E\u6709\u52B9/\u7121\u52B9\u3001\u512A\u5148\u9806\u4F4D\u3001\u62C5\u5F53\u3059\u308B\u62E1\u5F35\u5B50\u3092\u4E00\u89A7\u3067\u8A2D\u5B9A\u3057\u307E\u3059\u3002",
            L"Configure Susie plugins (*.sph): enable/disable, priority order, and extension rules."));
     add_dlg_tooltip(hTT, hDlg, IDC_CHK_DISK_CACHE,
-        L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u3092SQLite\u30C7\u30FC\u30BF\u30D9\u30FC\u30B9(thumbcache.db)\u306B\u4FDD\u5B58\u3057\u3001\u6B21\u56DE\u304B\u3089\u306E\u8868\u793A\u3092\u901F\u304F\u3057\u307E\u3059\u3002",
-           L"Store thumbnails in a persistent SQLite database (thumbcache.db) for faster reloads."));
+        L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u3092\u72EC\u81EA\u30AD\u30E3\u30C3\u30B7\u30E5(thumbcache.dat/idx)\u306B\u4FDD\u5B58\u3057\u3001\u6B21\u56DE\u304B\u3089\u306E\u8868\u793A\u3092\u901F\u304F\u3057\u307E\u3059\u3002",
+           L"Store thumbnails in a fast binary pack cache (thumbcache.dat/idx) for faster reloads."));
     add_dlg_tooltip(hTT, hDlg, IDC_BTN_CLR_CACHE,
         L_(L"\u4FDD\u5B58\u6E08\u307F\u306E\u30E1\u30E2\u30EA\u30AD\u30E3\u30C3\u30B7\u30E5\u3068\u30B5\u30E0\u30CD\u30A4\u30EBDB\u3092\u3059\u3079\u3066\u524A\u9664\u3057\u307E\u3059\u3002",
            L"Clear both in-memory image cache and disk thumbnail database."));
@@ -980,8 +980,8 @@ static HWND init_settings_tooltips(HWND hDlg)
         L_(L"\u753B\u50CF\u306E\u5148\u8AAD\u307F\u7528\u30E1\u30E2\u30EA\u30AD\u30E3\u30C3\u30B7\u30E5\u306E\u4E0A\u9650\uFF0832\u301C2048 MB\uFF09\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
            L"Memory budget for preloaded full-resolution images (32-2048 MB)."));
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_DISK_MB,
-        L_(L"\u30B5\u30E0\u30CD\u30A4\u30EBDB(thumbcache.db)\u306E\u6700\u5927\u30B5\u30A4\u30BA\uFF0832\u301C4096 MB\uFF09\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
-           L"Maximum size of the SQLite thumbnail cache database (32-4096 MB)."));
+        L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u30AD\u30E3\u30C3\u30B7\u30E5(thumbcache.dat)\u306E\u6700\u5927\u30B5\u30A4\u30BA\uFF0832\u301C4096 MB\uFF09\u3092\u6307\u5B9A\u3057\u307E\u3059\u3002",
+           L"Maximum size of the disk thumbnail cache (32-4096 MB)."));
 
     add_dlg_tooltip(hTT, hDlg, IDC_EDIT_SELECT,
         L_(L"K / F10\u30AD\u30FC\u3067\u9078\u5B9A\u3057\u305F\u753B\u50CF\u306E\u79FB\u52D5\u5148\u30D5\u30A9\u30EB\u30C0\u3067\u3059\u3002\u76F8\u5BFE\u540D\u306A\u3089\u5143\u753B\u50CF\u3068\u540C\u3058\u30D5\u30A9\u30EB\u30C0\u5185\u306B\u4F5C\u3089\u308C\u307E\u3059\u3002",
@@ -1551,7 +1551,7 @@ int settings_dlg_show(HWND parent, PicaSettings *s)
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 334, y + 30, 174, 15, IDC_BTN_SUSIE_MGR, ATOM_BUTTON, L_(L"\u30D7\u30E9\u30B0\u30A4\u30F3\u7BA1\u7406 (\u6709\u52B9/\u9806\u5E8F/\u62E1\u5F35\u5B50)...", L"Plugin Manager (Enable/Order/Ext)...")); item_count++;
     db_add_item(&b, SS_LEFT, 334, y + 48, 174, 10, IDC_LBL_SUSIE_STAT, ATOM_STATIC, L""); item_count++;
 
-    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, y + 64, 152, 12, IDC_CHK_DISK_CACHE, ATOM_BUTTON, L_(L"\u81EA\u524D\u30AD\u30E3\u30C3\u30B7\u30E5DB (SQLite)", L"Disk Thumb Cache (SQLite)")); item_count++;
+    db_add_item(&b, BS_AUTOCHECKBOX | WS_TABSTOP, 274, y + 64, 152, 12, IDC_CHK_DISK_CACHE, ATOM_BUTTON, L_(L"\u81EA\u524D\u30AD\u30E3\u30C3\u30B7\u30E5 (\u72EC\u81EA\u9AD8\u901F)", L"Disk Thumb Cache (Fast Pack)")); item_count++;
     db_add_item(&b, BS_PUSHBUTTON | WS_TABSTOP, 434, y + 63, 74, 13, IDC_BTN_CLR_CACHE, ATOM_BUTTON, L_(L"\u30AD\u30E3\u30C3\u30B7\u30E5\u524A\u9664", L"Clear Cache")); item_count++;
 
     db_add_item(&b, SS_LEFT, 274, y + 83, 62, 10, 0xFFFF, ATOM_STATIC, L_(L"RAM\u4E0A\u9650(MB):", L"RAM Cap(MB):")); item_count++;
