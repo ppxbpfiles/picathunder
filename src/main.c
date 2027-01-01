@@ -7304,12 +7304,12 @@ static int is_remote_or_unc_path(const wchar_t *path)
 
 static void gal_schedule_prefetch(int ch)
 {
-    const wchar_t *jobs[120];
+    const wchar_t *jobs[256];
     int nj = 0, i;
     int is_heavy_src = (zip_reader_is_7z(g_app.zip_arc) ||
                         g_app.dir_count >= 1000 ||
                         (g_app.dir_count > 0 && is_remote_or_unc_path(g_app.dir_entries[0].path))) ? 1 : 0;
-    int max_jobs = is_heavy_src ? 24 : 100;
+    int max_jobs = is_heavy_src ? 64 : 200;
     int view_h = ch - 38 - 28;
     /* During active fast scroll, focus workers strictly on visible tiles only */
     int pad_top = (g_app.gal_scrolling || is_heavy_src) ? 0 : ((g_app.gal_row_h <= 72) ? 80 : 240);
@@ -14129,14 +14129,24 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 }
             }
             if (g_app.gal_active && g_app.gal_scrolling && (now - g_app.gal_last_scroll_ms) >= 220.0) {
+                RECT rc_g;
                 g_app.gal_scrolling = 0;
+                GetClientRect(hwnd, &rc_g);
+                gal_schedule_prefetch(rc_g.bottom - rc_g.top);
                 need_paint = 1;
             }
             if (g_app.gal_active && g_app.gal_dirty) {
                 double gal_iv = (g_app.gal_row_h < 72) ? 320.0 : (g_app.gal_row_h < 120 ? 180.0 : 100.0);
                 if ((now - g_app.gal_last_paint_ms) >= gal_iv) {
+                    int tpending = 0;
                     g_app.gal_dirty = 0;
                     g_app.gal_last_paint_ms = now;
+                    img_cache_get_thumb_progress(NULL, NULL, &tpending, NULL, 0);
+                    if (tpending == 0) {
+                        RECT rc_g;
+                        GetClientRect(hwnd, &rc_g);
+                        gal_schedule_prefetch(rc_g.bottom - rc_g.top);
+                    }
                     need_paint = 1;
                 }
             }

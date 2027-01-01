@@ -12,7 +12,7 @@
 #define THUMB_MAX_SLOTS   900
 #define THUMB_MAX_DIM     384
 #define PREFETCH_MAX_Q    8
-#define THUMB_MAX_Q       128
+#define THUMB_MAX_Q       256
 #define PREFETCH_WORKERS  16
 
 typedef struct CacheEntry {
