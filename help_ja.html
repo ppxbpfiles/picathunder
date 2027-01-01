@@ -194,7 +194,9 @@
         <tr><td><kbd>L</kbd> / <kbd>R</kbd>（または <kbd>[</kbd> / <kbd>]</kbd>）</td><td>左 / 右へ 90 度回転</td></tr>
         <tr><td><kbd>F</kbd></td><td>枠なし全画面 ⇔ 通常ウィンドウ切替</td></tr>
         <tr><td><kbd>T</kbd></td><td>背景切替（半透明 → 透過風キャプチャ → チェック柄 → 不透明黒）</td></tr>
-        <tr><td><kbd>I</kbd> / <kbd>B</kbd> / <kbd>N</kbd></td><td>画像情報・ヒストグラム / フィルムストリップ / フォルダツリー表示切替</td></tr>
+        <tr><td><kbd>I</kbd> / <kbd>Shift</kbd>+<kbd>I</kbd></td><td>画像情報・ヒストグラム表示切替 / RGB ヒストグラム 3段パレード切替</td></tr>
+        <tr><td><kbd>B</kbd> / <kbd>N</kbd></td><td>フィルムストリップ / フォルダツリー表示切替</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>↓</kbd> / <kbd>Ctrl</kbd>+<kbd>↑</kbd></td><td>次 / 前のフォルダへ移動（サブフォルダを含む深さ優先巡回）</td></tr>
         <tr><td><kbd>S</kbd> / <kbd>D</kbd> / <kbd>U</kbd></td><td>並び替え順切替 / 降順切替 / サブフォルダを含める切替</td></tr>
         <tr><td><kbd>F6</kbd></td><td>スライドショー開始 / 停止</td></tr>
         <tr><td><kbd>Shift</kbd>+<kbd>M</kbd></td><td>次のモニターへ移動</td></tr>
@@ -202,6 +204,8 @@
       </table>
       <h3>縮小ウィンドウ表示（<code>-fitwin</code>）</h3>
       <p>ファイラやギャラリーから <kbd>中クリック</kbd> または <kbd>Shift</kbd>+<kbd>Enter</kbd>、あるいはコマンドライン引数 <code>--fitwin</code> で開くと、画像サイズに合わせた枠付きウィンドウで開きます。</p>
+      <h3>ゲームパッド操作</h3>
+      <p>XInput / DirectInput 対応ゲームパッドを接続すると、閲覧・読書・ギャラリー・選別モードで十字キー／スティック／各ボタンによる画像送り・ズーム・パン・選別操作が行えます。</p>
     </section>
 
     <section id="sec-gallery">
@@ -216,6 +220,7 @@
         <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>全選択 / 全解除</td></tr>
         <tr><td><kbd>K</kbd> / <kbd>F10</kbd></td><td>選択した画像を選定用フォルダ（<code>_selected</code>）へ移動</td></tr>
         <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd></td><td>選択した画像に一括自動レベル補正を適用（<code>_autolevel</code> フォルダへ出力、未選択時は現在の一覧全体）</td></tr>
+        <tr><td>右クリック → 一括処理 → サムネイルを一括作成...</td><td>現在のフォルダ内のサムネイルをまとめて事前生成し、キャッシュに保存</td></tr>
       </table>
       <h3>星評価（Adobe XMP 互換 0〜5）</h3>
       <ul>
@@ -277,12 +282,13 @@
         <tr><td><kbd>K</kbd> / <kbd>Shift</kbd>+<kbd>K</kbd></td><td>LOCK 側（または左）を選定移動 / 生存画像をすべて選定移動</td></tr>
       </table>
 
-      <h3>類似画像検索</h3>
+      <h3>類似画像検索・Exif 検索・色検索</h3>
       <ul>
-        <li>右クリックメニュー（比較・検索 → 類似画像を検索...）から実行します。</li>
-        <li>現在のフォルダ内（最大 4,000 枚、書庫除く）を dHash で解析し、似ている画像同士をグループ順に並べたギャラリーを開きます。</li>
-        <li>検索中は画面中央に進捗バーが表示され、<kbd>Esc</kbd> で途中キャンセルできます。</li>
-        <li>検出結果は右クリックメニューからリストファイルに保存して後から開き直せます。</li>
+        <li>右クリックメニュー（表示モードは「検索・ツール」、ギャラリーでは「検索・フォルダ」）から実行します。</li>
+        <li><strong>類似画像を検索...</strong>: 現在のフォルダ内（最大 4,000 枚、書庫除く）を dHash で解析し、似ている画像同士をグループ順に並べたギャラリーを開きます。</li>
+        <li><strong>Exif / WinComment 文字検索（<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>）</strong>: カメラ機種・レンズ・撮影情報・コメントなどのメタデータ文字列で画像を絞り込みます。</li>
+        <li><strong>色で画像を検索...</strong>: 指定した色に近い代表色を持つ画像を検索してギャラリーに表示します。</li>
+        <li>検索中は画面中央に進捗バーが表示され、<kbd>Esc</kbd> で途中キャンセルできます。検出結果は「バスケット・リスト」からリストファイルに保存して後から開き直せます。</li>
       </ul>
     </section>
 

@@ -194,7 +194,9 @@
         <tr><td><kbd>L</kbd> / <kbd>R</kbd> (or <kbd>[</kbd> / <kbd>]</kbd>)</td><td>Rotate 90 degrees left / right</td></tr>
         <tr><td><kbd>F</kbd></td><td>Toggle borderless fullscreen / windowed mode</td></tr>
         <tr><td><kbd>T</kbd></td><td>Cycle backdrop (translucent, pseudo-transparent capture, checkerboard, opaque black)</td></tr>
-        <tr><td><kbd>I</kbd> / <kbd>B</kbd> / <kbd>N</kbd></td><td>Toggle image info &amp; histogram / filmstrip / folder tree</td></tr>
+        <tr><td><kbd>I</kbd> / <kbd>Shift</kbd>+<kbd>I</kbd></td><td>Toggle image info &amp; histogram / toggle RGB 3-row parade histogram</td></tr>
+        <tr><td><kbd>B</kbd> / <kbd>N</kbd></td><td>Toggle filmstrip / folder tree</td></tr>
+        <tr><td><kbd>Ctrl</kbd>+<kbd>↓</kbd> / <kbd>Ctrl</kbd>+<kbd>↑</kbd></td><td>Move to next / previous folder (depth-first traversal including subfolders)</td></tr>
         <tr><td><kbd>S</kbd> / <kbd>D</kbd> / <kbd>U</kbd></td><td>Cycle sort order / toggle descending / toggle include subfolders</td></tr>
         <tr><td><kbd>F6</kbd></td><td>Start / stop slideshow</td></tr>
         <tr><td><kbd>Shift</kbd>+<kbd>M</kbd></td><td>Move window to next monitor</td></tr>
@@ -202,6 +204,8 @@
       </table>
       <h3>Fit-to-Image Compact Window (<code>--fitwin</code>)</h3>
       <p>Opening an image via <kbd>Middle-Click</kbd> or <kbd>Shift</kbd>+<kbd>Enter</kbd> in File Manager / Gallery, or launching with <code>--fitwin</code>, opens a framed compact window sized to the image.</p>
+      <h3>Gamepad Support</h3>
+      <p>When a gamepad is connected, D-pad, sticks, and buttons can be used for navigation, zooming, panning, and selection in View, Book, Gallery, and Select modes.</p>
     </section>
 
     <section id="sec-gallery">
@@ -216,6 +220,7 @@
         <tr><td><kbd>Ctrl</kbd>+<kbd>A</kbd></td><td>Select all / clear selection</td></tr>
         <tr><td><kbd>K</kbd> / <kbd>F10</kbd></td><td>Move selected images to the pick folder (<code>_selected</code>)</td></tr>
         <tr><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>U</kbd></td><td>Batch auto levels on selected images (outputs to <code>_autolevel</code>; applies to entire current list when nothing is selected)</td></tr>
+        <tr><td>Right-Click &rarr; Batch Tools &rarr; Batch-Build Folder Thumbnails...</td><td>Pre-build thumbnails for all images in the current folder into the disk cache</td></tr>
       </table>
       <h3>Star Ratings (Adobe XMP Compatible, 0–5)</h3>
       <ul>
@@ -277,12 +282,13 @@
         <tr><td><kbd>K</kbd> / <kbd>Shift</kbd>+<kbd>K</kbd></td><td>Move locked (or left) image to pick folder / move all surviving images</td></tr>
       </table>
 
-      <h3>Similar Image Search</h3>
+      <h3>Similar Image, Exif &amp; Color Search</h3>
       <ul>
-        <li>Run from the right-click menu (Compare &amp; Search &rarr; Find Similar Images...).</li>
-        <li>Analyzes images in the current folder (up to 4,000 images, excluding archives) using dHash and opens a Gallery view grouped by similarity.</li>
-        <li>A progress bar is shown during scanning; press <kbd>Esc</kbd> to cancel.</li>
-        <li>Results can be saved to a list file from the right-click menu and reopened later.</li>
+        <li>Run from the right-click menu ("Search &amp; Tools" in View mode, or "Search &amp; Folders" in Gallery mode).</li>
+        <li><strong>Find Similar Images...</strong>: Analyzes images in the current folder (up to 4,000 images, excluding archives) using dHash and opens a Gallery view grouped by similarity.</li>
+        <li><strong>Search Exif / WinComment (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>)</strong>: Filters images by Exif metadata or comment text.</li>
+        <li><strong>Search Images by Color...</strong>: Finds images matching a selected dominant color.</li>
+        <li>A progress bar is shown during scanning; press <kbd>Esc</kbd> to cancel. Results can be saved to a list file under "Basket &amp; Lists" and reopened later.</li>
       </ul>
     </section>
 
