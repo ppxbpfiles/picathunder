@@ -188,6 +188,9 @@
         <tr><td><kbd>←</kbd> / <kbd>→</kbd>, <kbd>Space</kbd>, <kbd>PageUp</kbd> / <kbd>PageDown</kbd></td><td>Previous / Next image (pans when zoomed in)</td></tr>
         <tr><td><kbd>Home</kbd> / <kbd>End</kbd></td><td>Jump to first / last image</td></tr>
         <tr><td><kbd>Z</kbd> / <kbd>+</kbd>, <kbd>X</kbd> / <kbd>-</kbd>, Mouse Wheel</td><td>Zoom in / out</td></tr>
+        <tr><td>Hold <kbd>Left Button</kbd> + <kbd>Wheel</kbd> (or <kbd>Ctrl</kbd>+Wheel)</td><td>Previous / next image (the click / drag action on button release is suppressed)</td></tr>
+        <tr><td><kbd>G</kbd></td><td>Toggle Pseudo 4-Color effect (also in the right-click menu: "Effects &amp; Color", or "Book &amp; View Options" in Book mode)</td></tr>
+        <tr><td><kbd>H</kbd></td><td>Toggle Focus Peaking (same menus as above)</td></tr>
         <tr><td><kbd>C</kbd> / <kbd>0</kbd> / Middle-Click</td><td>Toggle Fit-to-Window / 100% actual size</td></tr>
         <tr><td>Hold <kbd>Shift</kbd></td><td>Temporarily zoom to fit short edge (move mouse or press <kbd>Shift</kbd>+<kbd>Arrows</kbd> to pan)</td></tr>
         <tr><td>Right-Drag (or Left-Drag while fitted)</td><td>Box-zoom into selected region (repeatable up to 3200%)</td></tr>
@@ -297,7 +300,7 @@
       <p>Read ZIP / CBZ / RAR / CBR / 7z / CB7 / TAR / LZH / EPUB / PDF files directly without extracting them.</p>
       <table>
         <tr><th>Action</th><th>Behavior</th></tr>
-        <tr><td><kbd>W</kbd></td><td>Toggle single page / 2-page spread</td></tr>
+        <tr><td><kbd>W</kbd></td><td>Toggle single page / 2-page spread (an archive or PDF launched directly at startup begins in Book mode with a spread)</td></tr>
         <tr><td><kbd>M</kbd></td><td>Toggle right-to-left (manga) / left-to-right page order</td></tr>
         <tr><td><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd></td><td>Shift spread pairing by 1 page</td></tr>
         <tr><td><kbd>Shift</kbd>+<kbd>W</kbd></td><td>Toggle automatic white margin trim (display only; files are not modified)</td></tr>
@@ -352,6 +355,7 @@
         <tr><td><code>--opaque</code></td><td>Start with an opaque black backdrop</td></tr>
         <tr><td><code>--new-window</code></td><td>Ignore single-instance mode and launch a new window</td></tr>
         <tr><td><code>--monitor &lt;index|cursor|primary&gt;</code></td><td>Specify the target monitor on startup</td></tr>
+        <tr><td><code>--no-on-exit</code></td><td>Do not run the on-exit command (<code>OnExitCommand</code> / <code>--on-exit</code>); added automatically when opening a compact window from File Manager / Gallery</td></tr>
         <tr><td><code>--on-exit "command"</code></td><td>Run a command on exit with <code>%s</code> / <code>%1</code> replaced by the last viewed file path</td></tr>
       </table>
 

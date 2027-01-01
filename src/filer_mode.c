@@ -1195,7 +1195,7 @@ static void filer_open_separate_viewer(const wchar_t *path)
     PROCESS_INFORMATION pi;
     if (!path || !path[0]) return;
     if (GetModuleFileNameW(NULL, exe, MAX_PATH * 2) == 0) return;
-    _snwprintf(cmd, MAX_PATH * 4 - 1, L"\"%ls\" --new-window --fitwin \"%ls\"", exe, path);
+    _snwprintf(cmd, MAX_PATH * 4 - 1, L"\"%ls\" --new-window --fitwin --no-on-exit \"%ls\"", exe, path);
     cmd[MAX_PATH * 4 - 1] = L'\0';
     memset(&si, 0, sizeof(si));
     si.cb = sizeof(si);

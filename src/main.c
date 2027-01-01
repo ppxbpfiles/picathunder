@@ -378,6 +378,7 @@ typedef struct AppState {
     wchar_t     on_exit_cmd[MAX_PATH * 4];     /* INI OnExitCommand (uses %s or %1 for last file path) */
     int         on_exit_condition;             /* 0=always, 1=target running, 2=target NOT running */
     wchar_t     cli_on_exit_cmd[MAX_PATH * 4]; /* CLI --on-exit override */
+    int         cli_no_on_exit;                /* CLI --no-on-exit: disable exit callback entirely */
 
     /* ZIP archive browsing state */
     ZipArchive *zip_arc;
@@ -397,6 +398,7 @@ typedef struct AppState {
     double      last_nav_ms;
     int         last_nav_dir;     /* +1=forward, -1=backward for directional prefetch */
     int         rapid_nav_active;
+    int         meta_pending;
     DWORD       nav_done_tick;
     int         nav_done_valid;
     DWORD       nav_keyup_tick;
@@ -585,6 +587,7 @@ typedef struct AppState {
     int         dragging;
     int         drag_mode;        /* 0=none, 1=pan, 2=box-zoom (left), 3=box-zoom (right) */
     int         drag_moved;
+    int         lbtn_wheel_used;  /* 1=left-button + wheel page flip used; suppress click/drag action on LBUTTONUP */
     int         rbtn_wheel_used;  /* 1=right-button + wheel zoom used; suppress context menu on RBUTTONUP */
     POINT       drag_start;
     POINT       drag_cur;
@@ -719,6 +722,7 @@ typedef struct AppState {
     int         busy_prog_done;
     int         busy_prog_total;
     double      busy_prog_last_ms;
+    RECT        busy_prog_cancel_rc;
     wchar_t     busy_prog_title[160];
     wchar_t     busy_prog_sub[260];
 
@@ -2933,6 +2937,29 @@ static void edit_cmp_clear(void);
 static void edit_clear_undo(void);
 static void fit_window_to_current_image(HWND hwnd);
 
+static void refresh_cur_metadata(void)
+{
+    const wchar_t *stat_path = get_real_current_path();
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    g_app.cur_file_size = 0;
+    memset(&g_app.cur_file_mtime, 0, sizeof(g_app.cur_file_mtime));
+    if (g_app.zip_arc && g_app.dir_index >= 0 && g_app.dir_index < g_app.dir_count) {
+        g_app.cur_file_size = g_app.dir_entries[g_app.dir_index].size;
+        memset(&g_app.cur_exif, 0, sizeof(g_app.cur_exif));
+        g_app.cur_rating = 0;
+    } else if (GetFileAttributesExW(stat_path, GetFileExInfoStandard, &fad)) {
+        g_app.cur_file_size = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
+        g_app.cur_file_mtime = fad.ftLastWriteTime;
+        g_app.cur_rating = xmp_read_rating(stat_path);
+        if (g_app.info_overlay)
+            fx_read_jpeg_exif(stat_path, &g_app.cur_exif);
+        else
+            memset(&g_app.cur_exif, 0, sizeof(g_app.cur_exif));
+    } else {
+        g_app.cur_rating = 0;
+    }
+}
+
 static int load_image_file(const wchar_t *path, int rebuild_dir)
 {
     LoadedImage tmp;
@@ -3115,26 +3142,12 @@ loaded_image_ok:
         }
     }
 
-    {
-        const wchar_t *stat_path = get_real_current_path();
-        WIN32_FILE_ATTRIBUTE_DATA fad;
-        g_app.cur_file_size = 0;
-        memset(&g_app.cur_file_mtime, 0, sizeof(g_app.cur_file_mtime));
-        if (g_app.zip_arc && g_app.dir_index >= 0 && g_app.dir_index < g_app.dir_count) {
-            g_app.cur_file_size = g_app.dir_entries[g_app.dir_index].size;
-            memset(&g_app.cur_exif, 0, sizeof(g_app.cur_exif));
-            g_app.cur_rating = 0;
-        } else if (GetFileAttributesExW(stat_path, GetFileExInfoStandard, &fad)) {
-            g_app.cur_file_size = ((uint64_t)fad.nFileSizeHigh << 32) | (uint64_t)fad.nFileSizeLow;
-            g_app.cur_file_mtime = fad.ftLastWriteTime;
-            g_app.cur_rating = xmp_read_rating(stat_path);
-            if (g_app.info_overlay)
-                fx_read_jpeg_exif(stat_path, &g_app.cur_exif);
-            else
-                memset(&g_app.cur_exif, 0, sizeof(g_app.cur_exif));
-        } else {
-            g_app.cur_rating = 0;
-        }
+    if (g_app.rapid_nav_active) {
+        /* Skip per-image disk I/O (stat / XMP / EXIF) while key-repeat flipping; refresh once it settles */
+        g_app.meta_pending = 1;
+        g_app.cur_rating = 0;
+    } else {
+        refresh_cur_metadata();
     }
 
     rebuild_fx_buffer();
@@ -3325,6 +3338,14 @@ static int is_nav_repeat_key(WPARAM vk)
             vk == VK_NEXT  || vk == VK_PRIOR);
 }
 
+static int nav_keyup_pending(HWND hwnd, WPARAM vk)
+{
+    MSG m;
+    if (PeekMessageW(&m, hwnd, WM_KEYUP, WM_KEYUP, PM_NOREMOVE))
+        return m.wParam == vk;
+    return 0;
+}
+
 static void flush_nav_keydown_queue(HWND hwnd, WPARAM only_vk)
 {
     MSG qmsg;
@@ -3393,14 +3414,9 @@ static void navigate_dir_ex(int delta, int force_single)
 
     while (tried < g_app.dir_count) {
         if (load_image_file(g_app.dir_entries[target].path, 0)) {
-            /* Force immediate paint, drop buffered nav keydowns, and check if key was released during load */
+            /* Force immediate paint and drop all buffered auto-repeat nav keydowns */
             UpdateWindow(g_app.hwnd);
             flush_nav_keydown_queue(g_app.hwnd, 0);
-            if (g_app.nav_hold_vk != 0 && !(GetAsyncKeyState((int)g_app.nav_hold_vk) & 0x8000)) {
-                g_app.nav_hold_last_vk = g_app.nav_hold_vk;
-                g_app.nav_hold_release_ms = now_ms();
-                g_app.nav_hold_vk = 0;
-            }
             return;
         }
         target = (target + (delta > 0 ? 1 : -1) + g_app.dir_count) % g_app.dir_count;
@@ -7466,7 +7482,7 @@ static void gal_open_pos_fitwin(int pos)
     }
     if (GetModuleFileNameW(NULL, exe, MAX_PATH * 2) == 0)
         return;
-    _snwprintf(cmd, MAX_PATH * 4 - 1, L"\"%ls\" --new-window --fitwin \"%ls\"",
+    _snwprintf(cmd, MAX_PATH * 4 - 1, L"\"%ls\" --new-window --fitwin --no-on-exit \"%ls\"",
                exe, g_app.dir_entries[idx].path);
     cmd[MAX_PATH * 4 - 1] = L'\0';
     memset(&si, 0, sizeof(si));
@@ -9304,6 +9320,8 @@ static void busy_progress_begin(HWND hwnd, const wchar_t *title, int total)
     g_app.busy_prog_done = 0;
     g_app.busy_prog_total = total;
     g_app.busy_prog_last_ms = 0.0;
+    SetRectEmpty(&g_app.busy_prog_cancel_rc);
+    GetAsyncKeyState(VK_ESCAPE); /* clear prior Esc latched bit */
     wcsncpy(g_app.busy_prog_title, title ? title : L"", 159);
     g_app.busy_prog_title[159] = L'\0';
     g_app.busy_prog_sub[0] = L'\0';
@@ -9329,17 +9347,33 @@ static int busy_progress_pump(HWND hwnd, const wchar_t *title, const wchar_t *su
     g_app.busy_prog_done = done;
     g_app.busy_prog_total = total;
 
+    if (hwnd && GetForegroundWindow() == hwnd && (GetAsyncKeyState(VK_ESCAPE) & 0x8001)) {
+        g_app.busy_prog_cancel = 1;
+    }
+
     while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
         if (msg.message == WM_QUIT) {
             PostQuitMessage((int)msg.wParam);
             g_app.busy_prog_cancel = 1;
             break;
         }
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+        if ((msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) && msg.wParam == VK_ESCAPE) {
             g_app.busy_prog_cancel = 1;
             continue;
         }
-        if (msg.message == WM_PAINT || msg.message == WM_ERASEBKGND || msg.message == WM_TIMER) {
+        if (msg.message == WM_CLOSE) {
+            g_app.busy_prog_cancel = 1;
+            continue;
+        }
+        if ((msg.message == WM_LBUTTONDOWN || msg.message == WM_LBUTTONUP) && msg.hwnd == hwnd) {
+            POINT pt = { (short)LOWORD(msg.lParam), (short)HIWORD(msg.lParam) };
+            if (PtInRect(&g_app.busy_prog_cancel_rc, pt)) {
+                g_app.busy_prog_cancel = 1;
+                continue;
+            }
+        }
+        if (msg.message == WM_PAINT || msg.message == WM_ERASEBKGND || msg.message == WM_TIMER ||
+            msg.message == WM_KEYUP || msg.message == WM_SYSKEYUP) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
@@ -9426,10 +9460,21 @@ static void paint_busy_progress(HDC hdc, int cw, int ch)
         }
     }
 
-    SetTextColor(hdc, RGB(145, 160, 185));
-    SetRect(&r_hint, bx + 16, by + 80, bx + bw - 16, by + 98);
-    DrawTextW(hdc, L_(L"[Esc] \u30AD\u30E3\u30F3\u30BB\u30EB", L"[Esc] Cancel"),
-              -1, &r_hint, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    SetRect(&r_hint, bx + bw - 138, by + 78, bx + bw - 16, by + 99);
+    g_app.busy_prog_cancel_rc = r_hint;
+    fill_alpha_rect(hdc, &r_hint, RGB(58, 66, 86), 245);
+    {
+        HPEN bp = CreatePen(PS_SOLID, 1, RGB(120, 140, 175));
+        HGDIOBJ op = SelectObject(hdc, bp);
+        HGDIOBJ ob = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        Rectangle(hdc, r_hint.left, r_hint.top, r_hint.right, r_hint.bottom);
+        SelectObject(hdc, op);
+        SelectObject(hdc, ob);
+        DeleteObject(bp);
+    }
+    SetTextColor(hdc, RGB(230, 238, 250));
+    DrawTextW(hdc, L_(L"\u30AD\u30E3\u30F3\u30BB\u30EB (Esc)", L"Cancel (Esc)"),
+              -1, &r_hint, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 static void batch_apply_auto_levels(HWND hwnd)
@@ -9797,7 +9842,7 @@ static void step_folder_dfs(HWND hwnd, int dir_step)
 
 static void batch_generate_thumbs(HWND hwnd)
 {
-    int i, done = 0;
+    int i, done = 0, canceled = 0;
     wchar_t msg[256];
     if (g_app.dir_count <= 0 || g_app.zip_arc) {
         show_toast(L_(L"\u5BFE\u8C61\u306E\u753B\u50CF\u304C\u3042\u308A\u307E\u305B\u3093", L"No images to cache"));
@@ -9807,17 +9852,26 @@ static void batch_generate_thumbs(HWND hwnd)
         L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u3092\u4E00\u62EC\u4F5C\u6210\u4E2D...", L"Batch-building thumbnails..."),
         g_app.dir_count);
     for (i = 0; i < g_app.dir_count; i++) {
-        if (busy_progress_pump(hwnd, NULL, g_app.dir_entries[i].name, i + 1, g_app.dir_count, (i == 0 || i + 1 == g_app.dir_count)))
+        if (busy_progress_pump(hwnd, NULL, g_app.dir_entries[i].name, i + 1, g_app.dir_count, (i == 0 || i + 1 == g_app.dir_count))) {
+            canceled = 1;
             break;
+        }
         if (img_cache_generate_thumb_sync(g_app.dir_entries[i].path, 1))
             done++;
     }
     busy_progress_end(hwnd);
-    _snwprintf(msg, 255,
-        L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u4E00\u62EC\u4F5C\u6210\u5B8C\u4E86: %d / %d \u679A",
-           L"Batch thumbnails done: %d / %d"), done, g_app.dir_count);
+    if (canceled) {
+        _snwprintf(msg, 255,
+            L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u4E00\u62EC\u4F5C\u6210\u3092\u30AD\u30E3\u30F3\u30BB\u30EB\u3057\u307E\u3057\u305F: %d / %d \u679A",
+               L"Batch thumbnails canceled: %d / %d"), done, g_app.dir_count);
+    } else {
+        _snwprintf(msg, 255,
+            L_(L"\u30B5\u30E0\u30CD\u30A4\u30EB\u4E00\u62EC\u4F5C\u6210\u5B8C\u4E86: %d / %d \u679A",
+               L"Batch thumbnails done: %d / %d"), done, g_app.dir_count);
+    }
     msg[255] = L'\0';
     show_toast(msg);
+    update_title();
     InvalidateRect(hwnd, NULL, FALSE);
 }
 
@@ -13571,6 +13625,10 @@ static void show_context_menu(HWND hwnd, int sx, int sy)
         AppendMenuW(hOpt, MF_STRING | (g_app.page_flip_fx ? MF_CHECKED : 0),
             IDM_PAGE_FLIP, L_(L"\u30DA\u30FC\u30B8\u3081\u304F\u308A\u6F14\u51FA (A)", L"Page Flip FX (A)"));
         AppendMenuW(hOpt, MF_SEPARATOR, 0, NULL);
+        AppendMenuW(hOpt, MF_STRING | (g_app.pseudo4_enabled ? MF_CHECKED : 0), IDM_PSEUDO4,
+            L_(L"\u7591\u4F3C4\u8272\u5857\u308A (G)", L"Pseudo 4-Color (G)"));
+        AppendMenuW(hOpt, MF_STRING | (g_app.focus_peaking ? MF_CHECKED : 0), IDM_FOCUS_PEAK,
+            L_(L"\u30D4\u30F3\u30C8\u7740\u8272 (H)", L"Focus Peaking (H)"));
         AppendMenuW(hOpt, MF_STRING | (g_app.filmstrip_enabled ? MF_CHECKED : 0),
             IDM_FILMSTRIP, L_(L"\u30D5\u30A3\u30EB\u30E0\u30B9\u30C8\u30EA\u30C3\u30D7 (B)", L"Filmstrip (B)"));
         AppendMenuW(hOpt, MF_STRING | (g_app.info_overlay ? MF_CHECKED : 0),
@@ -14130,36 +14188,6 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                 need_paint = 1;
             }
             poll_gamepad_input(hwnd, now);
-            /* Self-timed nav key repeat: stops instantaneously when physical key is released */
-            if (g_app.nav_hold_vk != 0) {
-                MSG um;
-                int has_keyup = PeekMessageW(&um, hwnd, WM_KEYUP, WM_KEYUP, PM_NOREMOVE) &&
-                                (um.wParam == g_app.nav_hold_vk);
-                int still_down = (!has_keyup && GetForegroundWindow() == hwnd &&
-                                  (GetAsyncKeyState((int)g_app.nav_hold_vk) & 0x8000)) ? 1 : 0;
-                if (!still_down) {
-                    g_app.nav_hold_last_vk = g_app.nav_hold_vk;
-                    g_app.nav_hold_release_ms = now;
-                    g_app.nav_hold_vk = 0;
-                    g_app.rapid_nav_active = 0;
-                    flush_nav_keydown_queue(hwnd, 0);
-                } else if (now >= g_app.nav_hold_next_ms) {
-                    WPARAM vk = g_app.nav_hold_vk;
-                    g_app.nav_from_timer = 1;
-                    SendMessageW(hwnd, WM_KEYDOWN, vk, 0);
-                    g_app.nav_from_timer = 0;
-                    flush_nav_keydown_queue(hwnd, vk);
-                    /* Re-check physical key right after heavy decode/paint */
-                    if (!(GetAsyncKeyState((int)vk) & 0x8000)) {
-                        g_app.nav_hold_last_vk = vk;
-                        g_app.nav_hold_release_ms = now_ms();
-                        g_app.nav_hold_vk = 0;
-                        g_app.rapid_nav_active = 0;
-                    } else {
-                        g_app.nav_hold_next_ms = now_ms() + 16.0;
-                    }
-                }
-            }
             if (g_app.gal_active && g_app.gal_scrolling && (now - g_app.gal_last_scroll_ms) >= 220.0) {
                 RECT rc_g;
                 g_app.gal_scrolling = 0;
@@ -14277,6 +14305,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             }
             if (g_app.rapid_nav_active && (now - g_app.last_nav_ms) >= 180.0) {
                 g_app.rapid_nav_active = 0;
+                if (g_app.meta_pending) { g_app.meta_pending = 0; refresh_cur_metadata(); }
                 need_paint = 1;
                 if (g_app.thumb_prefetch_pending) {
                     g_app.thumb_prefetch_pending = 0;
@@ -14961,6 +14990,7 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     }
 
     case WM_LBUTTONDOWN: {
+        g_app.lbtn_wheel_used = 0;
         int x = (short)LOWORD(lParam);
         int y = (short)HIWORD(lParam);
         int wb = hit_test_win_btns(x, y);
@@ -15494,6 +15524,14 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_LBUTTONUP: {
         int x = (short)LOWORD(lParam);
         int y = (short)HIWORD(lParam);
+        if (g_app.lbtn_wheel_used) {
+            g_app.lbtn_wheel_used = 0;
+            g_app.dragging = 0;
+            g_app.drag_mode = 0;
+            ReleaseCapture();
+            InvalidateRect(hwnd, NULL, FALSE);
+            return 0;
+        }
         if (g_app.tree_resizing || g_app.tree_sb_dragging) {
             g_app.tree_resizing = 0;
             g_app.tree_sb_dragging = 0;
@@ -15969,16 +16007,16 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
             return 0;
         }
         /* Wheel controls:
-         * - Ctrl + wheel or Right-button + wheel anywhere -> prev / next image
+         * - Ctrl + wheel or Left-button + wheel anywhere -> prev / next image
          * - Plain wheel over filmstrip / HUD bar -> prev / next image
          * - Plain wheel over image / backdrop -> zoom at cursor */
         {
-            int rbtn = (LOWORD(wParam) & MK_RBUTTON) ? 1 : 0;
+            int lbtn = (LOWORD(wParam) & MK_LBUTTON) ? 1 : 0;
             int ctrl = ((LOWORD(wParam) & MK_CONTROL) || (GetKeyState(VK_CONTROL) & 0x8000)) ? 1 : 0;
-            if (rbtn || ctrl) {
-                if (rbtn) {
-                    g_app.rbtn_wheel_used = 1;
-                    if (g_app.dragging && g_app.drag_mode == 3) {
+            if (lbtn || ctrl) {
+                if (lbtn) {
+                    g_app.lbtn_wheel_used = 1;
+                    if (g_app.dragging) {
                         g_app.dragging = 0;
                         g_app.drag_mode = 0;
                         ReleaseCapture();
@@ -16386,33 +16424,20 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         break;
 
     case WM_KEYDOWN:
-        /* Self-timed repeat for nav keys (Right/Left/Space/Back/PgUp/PgDn):
-         * Ignore OS/X11 auto-repeat bursts and drop any stale post-release queue remnants. */
-        if (is_nav_repeat_key(wParam) && !g_app.nav_from_timer && !InSendMessage()) {
-            double now_k = now_ms();
+        /* Drop stale/buffered nav key repeats (Right/Left/Space/Back/PgUp/PgDn) without synthetic timer */
+        if (is_nav_repeat_key(wParam) && !InSendMessage()) {
             DWORD msg_tick = (DWORD)GetMessageTime();
-            int phys_down = (GetAsyncKeyState((int)wParam) & 0x8000) ? 1 : 0;
-            /* 0. Drop any stale keydown timestamped at or before the last keyup (same GetMessageTime clock) */
+            /* 1. Drop any stale keydown timestamped at or before the last WM_KEYUP */
             if (g_app.nav_keyup_valid && (LONG)(msg_tick - g_app.nav_keyup_tick) <= 0) {
                 flush_nav_keydown_queue(hwnd, wParam);
                 return 0;
             }
-            /* 1. While holding this key, self-timer handles all repeats; drop OS/X11 repeats */
-            if (g_app.nav_hold_vk == wParam) {
+            /* 2. Drop OS auto-repeat if key is no longer physically pressed,
+                  or if its WM_KEYUP is already waiting in the queue */
+            if ((lParam & 0x40000000) &&
+                (!(GetAsyncKeyState((int)wParam) & 0x8000) || nav_keyup_pending(hwnd, wParam))) {
                 flush_nav_keydown_queue(hwnd, wParam);
                 return 0;
-            }
-            /* 2. Drop delayed OS/X11 repeat remnants arriving after physical release */
-            if (!phys_down &&
-                ((lParam & 0x40000000) || g_app.rapid_nav_active ||
-                 (g_app.nav_hold_last_vk == wParam && (now_k - g_app.nav_hold_release_ms) < 800.0))) {
-                flush_nav_keydown_queue(hwnd, wParam);
-                return 0;
-            }
-            /* 3. Genuine new press: start self-timer tracking if still held */
-            if (phys_down) {
-                g_app.nav_hold_vk = wParam;
-                g_app.nav_hold_next_ms = now_k + 180.0;
             }
         }
         if ((GetKeyState(VK_CONTROL) & 0x8000) && !(GetKeyState(VK_MENU) & 0x8000)) {
@@ -17498,18 +17523,13 @@ static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         break;
 
     case WM_KEYUP:
-        /* Immediately stop self-timer repeat if physical key is up */
+        /* Record keyup message timestamp unconditionally and flush any queued nav repeats */
         if (is_nav_repeat_key(wParam)) {
-            if (!(GetAsyncKeyState((int)wParam) & 0x8000)) {
-                if (g_app.nav_hold_vk == wParam)
-                    g_app.nav_hold_vk = 0;
-                g_app.nav_hold_last_vk = wParam;
-                g_app.nav_hold_release_ms = now_ms();
-                g_app.nav_keyup_tick = (DWORD)GetMessageTime();
-                g_app.nav_keyup_valid = 1;
-                flush_nav_keydown_queue(hwnd, wParam);
-                g_app.rapid_nav_active = 0;
-            }
+            g_app.nav_keyup_tick = (DWORD)GetMessageTime();
+            g_app.nav_keyup_valid = 1;
+            flush_nav_keydown_queue(hwnd, wParam);
+            g_app.rapid_nav_active = 0;
+            if (g_app.meta_pending) { g_app.meta_pending = 0; refresh_cur_metadata(); InvalidateRect(hwnd, NULL, FALSE); }
         }
         if (wParam == VK_SHIFT) {
             if (g_app.edit_cmp_active && g_app.edit_cmp_loupe && g_app.edit_cmp_loupe_src == 1) {
@@ -18222,6 +18242,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
                 g_app.cli_fitwin = 1;
                 continue;
             }
+            if (_wcsicmp(argv[ai], L"--no-on-exit") == 0 || _wcsicmp(argv[ai], L"-no-on-exit") == 0 || _wcsicmp(argv[ai], L"/no-on-exit") == 0) {
+                g_app.cli_no_on_exit = 1;
+                continue;
+            }
             if (_wcsicmp(argv[ai], L"--on-exit") == 0 || _wcsicmp(argv[ai], L"-on-exit") == 0 || _wcsicmp(argv[ai], L"/on-exit") == 0) {
                 if (ai + 1 < argc && argv[ai + 1][0]) {
                     wcsncpy(g_app.cli_on_exit_cmd, argv[++ai], MAX_PATH * 4 - 1);
@@ -18361,6 +18385,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
     } else if (force_list_cli && cli_pcnt >= 1 && cli_paths) {
         load_response_file(cli_paths[0]);
     } else if (cli_pcnt == 1 && cli_paths) {
+        {
+            /* PDF / archive opened directly at startup: begin in Book mode (2-page spread) */
+            if (is_zip_ext_w(cli_paths[0])) {
+                g_app.book_mode = 1;
+                g_app.spread_mode = 1;
+                g_app.page_flip_fx = 1;
+            }
+        }
         g_app.startup_defer_dir = 1;
         open_path_or_list(cli_paths[0]);
         g_app.startup_defer_dir = 0;
@@ -18408,6 +18440,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpCmdLine, int nCmd
         const wchar_t *tmpl = g_app.cli_on_exit_cmd[0] ? g_app.cli_on_exit_cmd : g_app.on_exit_cmd;
         int cond = g_app.cli_on_exit_cmd[0] ? 0 : g_app.on_exit_condition;
         int allow_run = 1;
+        if (g_app.cli_no_on_exit) tmpl = NULL;
         if (tmpl && tmpl[0] && (cond == 1 || cond == 2)) {
             /* Extract target executable basename from start of command line */
             const wchar_t *p = tmpl;
